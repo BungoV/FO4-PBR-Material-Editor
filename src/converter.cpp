@@ -513,7 +513,16 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
             bgem ? QJsonObject{{QStringLiteral("tint"),
                 QColor::fromRgbF(material.baseColor.x(), material.baseColor.y(), material.baseColor.z()).name()}} : QJsonObject{});
     if (!normalPortable.isEmpty()) {
-        QJsonObject values{{QStringLiteral("alphaCarries"), QStringLiteral("Curvature")}};
+        // Claim curvature only when A holds some: the derivation produced it, or
+        // a graph's packed alpha is not the 128 no-curvature fill.
+        bool carriesCurvature = !options.supplied.active && !derived.curvature.isNull();
+        for (int y = 0; options.supplied.active && y < packedNormal.height() && !carriesCurvature; ++y) {
+            const uchar* line = packedNormal.constScanLine(y);
+            for (int x = 0; x < packedNormal.width(); ++x)
+                if (line[x * 4 + 3] != 128) { carriesCurvature = true; break; }
+        }
+        QJsonObject values{{QStringLiteral("alphaCarries"),
+            carriesCurvature ? QStringLiteral("Curvature") : QStringLiteral("None")}};
         if (options.heightInBlue) values.insert(QStringLiteral("heightInBlue"), true);
         wireSlot(&document, QStringLiteral("primaryNormal"), normalPortable, values);
     }
