@@ -468,11 +468,22 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
         cache->rmaosBySignature, &result.notes, &result.errors);
     recordTexture(rmaosPortable);
     QString normalPortable;
+    // Claim curvature only when A holds some: the derivation produced it, or
+    // a graph's packed alpha is not the 128 no-curvature fill.
+    bool carriesCurvature = !options.supplied.active && !derived.curvature.isNull();
+    for (int y = 0; options.supplied.active && !packedNormal.isNull() && y < packedNormal.height() && !carriesCurvature; ++y) {
+        const uchar* line = packedNormal.constScanLine(y);
+        for (int x = 0; x < packedNormal.width(); ++x)
+            if (line[x * 4 + 3] != 128) { carriesCurvature = true; break; }
+    }
     if (!packedNormal.isNull()) {
         const QString normalSignature = material.normalTexture.toLower() + QStringLiteral("#n")
             + QString::number(options.heightInBlue) + (options.uncompressed ? QStringLiteral("u") : QString());
+        // A lossless normal without curvature carries no alpha channel at all (B8G8R8X8, dxgi 88).
+        const TextureWriter::DdsFormat normalFormat = options.uncompressed && !carriesCurvature
+            ? TextureWriter::DdsFormat::Bgrx8 : TextureWriter::DdsFormat::Bc7;
         normalPortable = writeConverted(packedNormal, normalSignature, portableDirectory, baseName,
-            QStringLiteral("_N.dds"), TextureWriter::DdsFormat::Bc7, QImage(), options, cache,
+            QStringLiteral("_N.dds"), normalFormat, QImage(), options, cache,
             cache->normalBySignature, &result.notes, &result.errors);
         recordTexture(normalPortable);
     }
@@ -513,14 +524,6 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
             bgem ? QJsonObject{{QStringLiteral("tint"),
                 QColor::fromRgbF(material.baseColor.x(), material.baseColor.y(), material.baseColor.z()).name()}} : QJsonObject{});
     if (!normalPortable.isEmpty()) {
-        // Claim curvature only when A holds some: the derivation produced it, or
-        // a graph's packed alpha is not the 128 no-curvature fill.
-        bool carriesCurvature = !options.supplied.active && !derived.curvature.isNull();
-        for (int y = 0; options.supplied.active && y < packedNormal.height() && !carriesCurvature; ++y) {
-            const uchar* line = packedNormal.constScanLine(y);
-            for (int x = 0; x < packedNormal.width(); ++x)
-                if (line[x * 4 + 3] != 128) { carriesCurvature = true; break; }
-        }
         QJsonObject values{{QStringLiteral("alphaCarries"),
             carriesCurvature ? QStringLiteral("Curvature") : QStringLiteral("None")}};
         if (options.heightInBlue) values.insert(QStringLiteral("heightInBlue"), true);

@@ -32,7 +32,8 @@ enum class DdsFormat {
     Rgba8,      // uncompressed, linear (legacy masked header)
     Rgba8Srgb,  // uncompressed, sRGB (DX10 header, dxgi 29)
     R8,         // uncompressed single channel (R), linear (DX10 header, dxgi 61)
-    Rgba8Dx10   // uncompressed, linear (DX10 header, dxgi 28)
+    Rgba8Dx10,  // uncompressed, linear (DX10 header, dxgi 28)
+    Bgrx8       // uncompressed, linear, NO alpha channel (DX10 header, dxgi 88): normal maps
 };
 
 // The lossless twin of a block format: BC7 sRGB -> RGBA8 sRGB, BC7 -> RGBA8,

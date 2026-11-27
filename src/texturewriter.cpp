@@ -158,7 +158,7 @@ void applyToksvigToMips(QVector<QImage>& mips, const QImage& normalMap)
 bool isBlockCompressed(DdsFormat format)
 {
     return format != DdsFormat::Rgba8 && format != DdsFormat::Rgba8Srgb
-        && format != DdsFormat::R8 && format != DdsFormat::Rgba8Dx10;
+        && format != DdsFormat::R8 && format != DdsFormat::Rgba8Dx10 && format != DdsFormat::Bgrx8;
 }
 
 // Plain Rgba8 keeps the legacy masked header; every other format names its
@@ -185,6 +185,7 @@ quint32 dxgiFormat(DdsFormat format)
     case DdsFormat::Rgba8Srgb: return 29; // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
     case DdsFormat::R8: return 61;        // DXGI_FORMAT_R8_UNORM
     case DdsFormat::Rgba8Dx10: return 28; // DXGI_FORMAT_R8G8B8A8_UNORM
+    case DdsFormat::Bgrx8: return 88;     // DXGI_FORMAT_B8G8R8X8_UNORM
     }
     return 28;
 }
@@ -216,6 +217,20 @@ QByteArray encodeMipLevel(const QImage& mip, DdsFormat format)
             const uchar* line = source.constScanLine(y);
             char* out = data.data() + y * source.width();
             for (int x = 0; x < source.width(); ++x) out[x] = char(line[x * 4]);
+        }
+        return data;
+    }
+    if (format == DdsFormat::Bgrx8) {
+        QByteArray data(source.width() * source.height() * 4, Qt::Uninitialized);
+        for (int y = 0; y < source.height(); ++y) {
+            const uchar* line = source.constScanLine(y);
+            uchar* out = reinterpret_cast<uchar*>(data.data()) + y * source.width() * 4;
+            for (int x = 0; x < source.width(); ++x) {
+                out[x * 4] = line[x * 4 + 2];
+                out[x * 4 + 1] = line[x * 4 + 1];
+                out[x * 4 + 2] = line[x * 4];
+                out[x * 4 + 3] = 255;
+            }
         }
         return data;
     }

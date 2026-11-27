@@ -1826,6 +1826,44 @@ int main(int argc, char* argv[])
             checkOutput(suppliedStem, QStringLiteral("_N"), 28u, 4, supplied.supplied.normal);
             checkOutput(suppliedStem, QStringLiteral("_SSS"), 61u, 1, supplied.supplied.subsurface);
 
+            // A supplied normal whose alpha is the 128 no-curvature fill ships with NO alpha channel:
+            // B8G8R8X8 (dxgi 88), BGR byte order, X = 255, and the reader returns the RGB with alpha 255.
+            {
+                Converter::JobOptions flat = supplied;
+                QTemporaryDir flatOut;
+                flat.outputRoot = flatOut.path();
+                QImage flatNormal = patternImage(16, 16, 7);
+                for (int y = 0; y < 16; ++y)
+                    for (int x = 0; x < 16; ++x) {
+                        QColor c = flatNormal.pixelColor(x, y);
+                        c.setAlpha(128);
+                        flatNormal.setPixelColor(x, y, c);
+                    }
+                flat.supplied.normal = flatNormal;
+                flat.supplied.signature = QStringLiteral("pbrmfoliage4-flat-normal");
+                Converter::TextureCache flatCache;
+                const Converter::JobResult flatResult =
+                    Converter::convertMaterial(buildConvMaterial(QStringLiteral("noalpha.bgsm")), flat, &flatCache);
+                const QString flatN = flatOut.path() + QStringLiteral("/Textures/armor/conv_N.dds");
+                const QByteArray bytes = fileBytes(flatN);
+                bool bgrx = flatResult.converted && bytes.size() == 148 + chainBytes(16, 16, 4)
+                    && bytes.mid(84, 4) == QByteArrayLiteral("DX10") && le32(bytes, 128) == 88u;
+                const QImage rgba = flatNormal.convertToFormat(QImage::Format_RGBA8888);
+                for (int y = 0; bgrx && y < 16; ++y)
+                    for (int x = 0; x < 16; ++x) {
+                        const uchar* t = reinterpret_cast<const uchar*>(bytes.constData()) + 148 + (y * 16 + x) * 4;
+                        const uchar* s = rgba.constScanLine(y) + x * 4;
+                        if (t[0] != s[2] || t[1] != s[1] || t[2] != s[0] || t[3] != 255) { bgrx = false; break; }
+                    }
+                const QImage back = TextureImage::load(flatN, QString(), nullptr);
+                const bool readBack = !back.isNull() && back.pixelColor(3, 5).red() == flatNormal.pixelColor(3, 5).red()
+                    && back.pixelColor(3, 5).blue() == flatNormal.pixelColor(3, 5).blue()
+                    && back.pixelColor(3, 5).alpha() == 255;
+                check(bgrx && readBack,
+                    QStringLiteral("no-curvature lossless normal: dxgi %1 (want 88), BGR + X=255 %2, read back %3")
+                        .arg(le32(bytes, 128)).arg(bgrx).arg(readBack));
+            }
+
             // Automatic mode: the editor-derived maps (curvature in N.A, detail
             // AO in RMAOS.B) still ride the lossless files.
             QTemporaryDir bumpRoot;

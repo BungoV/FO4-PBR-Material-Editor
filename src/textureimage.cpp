@@ -209,14 +209,15 @@ QImage decodeDds(const QByteArray& data, QString* error)
         return image;
     }
 
-    // DX10 uncompressed: RGBA8 / BGRA8 (UNORM and sRGB) and R8 (as grey).
-    if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 91 || dxgi == 61) {
+    // DX10 uncompressed: RGBA8 / BGRA8 / BGRX8 (UNORM and sRGB) and R8 (as grey).
+    if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 88 || dxgi == 91 || dxgi == 61) {
         const int texelBytes = dxgi == 61 ? 1 : 4;
         if (offset + qint64(width) * height * texelBytes > data.size()) {
             if (error) *error = QStringLiteral("Truncated DDS image data.");
             return {};
         }
-        const bool bgra = dxgi == 87 || dxgi == 91;
+        const bool bgra = dxgi == 87 || dxgi == 88 || dxgi == 91;
+        const bool noAlpha = dxgi == 88;
         for (int y = 0; y < height; ++y) {
             const uchar* source = reinterpret_cast<const uchar*>(data.constData()) + offset + qint64(y) * width * texelBytes;
             uchar* line = image.scanLine(y);
@@ -230,7 +231,7 @@ QImage decodeDds(const QByteArray& data, QString* error)
                     texel[0] = bgra ? in[2] : in[0];
                     texel[1] = in[1];
                     texel[2] = bgra ? in[0] : in[2];
-                    texel[3] = in[3];
+                    texel[3] = noAlpha ? 255 : in[3];
                 }
             }
         }
@@ -727,6 +728,8 @@ Diagnostics inspect(const QString& authoredPath, const QString& textureRoot)
             result.format = QStringLiteral("BC7"); result.channels = {"R","G","B","A"};
         } else if (dxgi == 61) {
             result.format = QStringLiteral("R8"); result.channels = {"R"};
+        } else if (dxgi == 88) {
+            result.format = QStringLiteral("BGRX8"); result.channels = {"R","G","B"};
         } else if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 91) {
             result.format = QStringLiteral("RGBA32"); result.channels = {"R","G","B","A"};
         } else {
