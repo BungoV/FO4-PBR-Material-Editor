@@ -209,6 +209,34 @@ QImage decodeDds(const QByteArray& data, QString* error)
         return image;
     }
 
+    // DX10 uncompressed: RGBA8 / BGRA8 (UNORM and sRGB) and R8 (as grey).
+    if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 91 || dxgi == 61) {
+        const int texelBytes = dxgi == 61 ? 1 : 4;
+        if (offset + qint64(width) * height * texelBytes > data.size()) {
+            if (error) *error = QStringLiteral("Truncated DDS image data.");
+            return {};
+        }
+        const bool bgra = dxgi == 87 || dxgi == 91;
+        for (int y = 0; y < height; ++y) {
+            const uchar* source = reinterpret_cast<const uchar*>(data.constData()) + offset + qint64(y) * width * texelBytes;
+            uchar* line = image.scanLine(y);
+            for (int x = 0; x < width; ++x) {
+                uchar* texel = line + x * 4;
+                if (texelBytes == 1) {
+                    texel[0] = texel[1] = texel[2] = source[x];
+                    texel[3] = 255;
+                } else {
+                    const uchar* in = source + x * 4;
+                    texel[0] = bgra ? in[2] : in[0];
+                    texel[1] = in[1];
+                    texel[2] = bgra ? in[0] : in[2];
+                    texel[3] = in[3];
+                }
+            }
+        }
+        return image;
+    }
+
     const quint32 bits = u32(data, 88);
     const quint32 rMask = u32(data, 92), gMask = u32(data, 96), bMask = u32(data, 100), aMask = u32(data, 104);
     if (bits != 32 || offset + width * height * 4 > data.size()) {
@@ -530,8 +558,9 @@ QImage loadArraySlice(const QString& authoredPath, int slice, const QString& tex
     int blockBytes = 0;
     if (fourCc == QByteArrayLiteral("DXT1") || fourCc == QByteArrayLiteral("ATI1")) blockBytes = 8;
     else if (!fourCc.isEmpty()) blockBytes = 16;
-    const auto levelBytes = [blockBytes](int w, int h) {
-        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * 4;
+    const int texelBytes = dxgi == 61 ? 1 : 4;
+    const auto levelBytes = [blockBytes, texelBytes](int w, int h) {
+        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * texelBytes;
     };
     const qint64 baseBytes = levelBytes(width, height);
     qint64 sliceStride = 0;
@@ -585,8 +614,9 @@ QVector<QImage> loadCubemapFaces(const QString& authoredPath, const QString& tex
     int blockBytes = 0;
     if (fourCc == QByteArrayLiteral("DXT1") || fourCc == QByteArrayLiteral("ATI1") || fourCc == QByteArrayLiteral("BC4U") || fourCc == QByteArrayLiteral("BC4S")) blockBytes = 8;
     else if (fourCc == QByteArrayLiteral("DXT3") || fourCc == QByteArrayLiteral("DXT5") || fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U") || fourCc == QByteArrayLiteral("BC5S") || fourCc == QByteArrayLiteral("BC7 ")) blockBytes = 16;
-    const auto levelBytes = [blockBytes](int w, int h) {
-        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * 4;
+    const int texelBytes = dxgi == 61 ? 1 : 4;
+    const auto levelBytes = [blockBytes, texelBytes](int w, int h) {
+        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * texelBytes;
     };
     const int baseBytes = levelBytes(width, height);
     qint64 faceStride = 0;
@@ -695,11 +725,15 @@ Diagnostics inspect(const QString& authoredPath, const QString& textureRoot)
             result.format = QStringLiteral("BC5"); result.channels = {"R","G"};
         } else if (dxgi == 98 || dxgi == 99) {
             result.format = QStringLiteral("BC7"); result.channels = {"R","G","B","A"};
+        } else if (dxgi == 61) {
+            result.format = QStringLiteral("R8"); result.channels = {"R"};
+        } else if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 91) {
+            result.format = QStringLiteral("RGBA32"); result.channels = {"R","G","B","A"};
         } else {
             result.format = fourCc.trimmed().isEmpty() ? QStringLiteral("RGBA32") : QString::fromLatin1(fourCc);
             result.channels = {"R","G","B","A"};
         }
-        const bool srgb = dxgi == 72 || dxgi == 75 || dxgi == 78 || dxgi == 99;
+        const bool srgb = dxgi == 72 || dxgi == 75 || dxgi == 78 || dxgi == 99 || dxgi == 29 || dxgi == 91;
         result.colorSpace = srgb ? QStringLiteral("sRGB") : QStringLiteral("Linear/unspecified");
         result.valid = result.width > 0 && result.height > 0;
         if (!result.valid) result.error = QStringLiteral("Invalid DDS dimensions");

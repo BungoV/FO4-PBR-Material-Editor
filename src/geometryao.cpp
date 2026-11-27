@@ -1,5 +1,11 @@
 #include "geometryao.h"
 
+#include "bgsmreader.h"
+#include "textureimage.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QVector3D>
 
@@ -87,7 +93,56 @@ struct DepthView {
     }
 };
 
-DepthView renderDepth(const PreviewMesh& mesh, const QVector3D& direction, int size)
+// Owning submesh per triangle; a mesh without submeshes is one surface (0).
+QVector<int> triangleSubmeshes(const PreviewMesh& mesh)
+{
+    QVector<int> owner(int(mesh.indices.size() / 3), mesh.submeshes.isEmpty() ? 0 : -1);
+    for (int index = 0; index < mesh.submeshes.size(); ++index) {
+        const PreviewSubmesh& submesh = mesh.submeshes[index];
+        const int first = submesh.firstIndex / 3;
+        const int last = std::min(int(owner.size()), (submesh.firstIndex + submesh.indexCount) / 3);
+        for (int triangle = std::max(0, first); triangle < last; ++triangle) owner[triangle] = index;
+    }
+    return owner;
+}
+
+// Alpha-test coverage for one surface: nearest texel, wrapped UVs, the
+// material's UV transform, FO4's GREATER test.
+struct Coverage {
+    QImage image;  // RGBA8888
+    int alphaRef = -1;
+    float uOffset = 0, vOffset = 0, uScale = 1, vScale = 1;
+    bool active() const { return alphaRef >= 0 && !image.isNull(); }
+    bool passes(double u, double v) const
+    {
+        const double su = u * uScale + uOffset, sv = v * vScale + vOffset;
+        const int width = image.width(), height = image.height();
+        int x = int(std::floor((su - std::floor(su)) * width));
+        int y = int(std::floor((sv - std::floor(sv)) * height));
+        x = std::clamp(x, 0, width - 1);
+        y = std::clamp(y, 0, height - 1);
+        return image.constScanLine(y)[x * 4 + 3] > alphaRef;
+    }
+};
+
+QVector<Coverage> prepareCoverage(const PreviewMesh& mesh, const Options& options)
+{
+    QVector<Coverage> coverage(std::max(int(mesh.submeshes.size()), 1));
+    for (int index = 0; index < coverage.size() && index < options.surfaces.size(); ++index) {
+        const Options::Surface& surface = options.surfaces[index];
+        if (surface.alphaRef < 0 || surface.coverage.isNull()) continue;
+        coverage[index].image = surface.coverage.convertToFormat(QImage::Format_RGBA8888);
+        coverage[index].alphaRef = std::clamp(surface.alphaRef, 0, 255);
+        coverage[index].uOffset = surface.uOffset;
+        coverage[index].vOffset = surface.vOffset;
+        coverage[index].uScale = surface.uScale;
+        coverage[index].vScale = surface.vScale;
+    }
+    return coverage;
+}
+
+DepthView renderDepth(const PreviewMesh& mesh, const QVector3D& direction, int size,
+    const QVector<int>& owners, const QVector<Coverage>& coverage)
 {
     DepthView view;
     view.size = size;
@@ -122,6 +177,11 @@ DepthView renderDepth(const PreviewMesh& mesh, const QVector3D& direction, int s
         const int maxX = std::min(size - 1, int(std::ceil(std::max({p[0].x(), p[1].x(), p[2].x()}))));
         const int minY = std::max(0, int(std::floor(std::min({p[0].y(), p[1].y(), p[2].y()}))));
         const int maxY = std::min(size - 1, int(std::ceil(std::max({p[0].y(), p[1].y(), p[2].y()}))));
+        const int owner = owners.value(int(i / 3), -1);
+        const Coverage* cutout = (owner >= 0 && owner < coverage.size() && coverage[owner].active())
+            ? &coverage[owner] : nullptr;
+        const QVector2D* uv[3] = {&mesh.vertices[int(mesh.indices[i])].uv0,
+            &mesh.vertices[int(mesh.indices[i + 1])].uv0, &mesh.vertices[int(mesh.indices[i + 2])].uv0};
         for (int y = minY; y <= maxY; ++y) {
             for (int x = minX; x <= maxX; ++x) {
                 const double px = x + 0.5, py = y + 0.5;
@@ -131,6 +191,12 @@ DepthView renderDepth(const PreviewMesh& mesh, const QVector3D& direction, int s
                     - (double(p[0].x()) - px) * (double(p[2].y()) - py);
                 const double w2 = area - w0 - w1;
                 if ((w0 < 0 || w1 < 0 || w2 < 0) && (w0 > 0 || w1 > 0 || w2 > 0)) continue;
+                if (cutout) {
+                    // Cut-out texels of an alpha-tested card cast nothing.
+                    const double u = (w0 * uv[0]->x() + w1 * uv[1]->x() + w2 * uv[2]->x()) / area;
+                    const double v = (w0 * uv[0]->y() + w1 * uv[1]->y() + w2 * uv[2]->y()) / area;
+                    if (!cutout->passes(u, v)) continue;
+                }
                 const float z = float((w0 * p[0].z() + w1 * p[1].z() + w2 * p[2].z()) / area);
                 float& stored = view.depth[y * size + x];
                 stored = std::min(stored, z);
@@ -149,11 +215,15 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
 
     int islandCount = 0;
     const QVector<int> islands = triangleIslands(mesh, &islandCount);
+    const QVector<int> owners = triangleSubmeshes(mesh);
+    const QVector<Coverage> coverage = prepareCoverage(mesh, options);
 
     // ---- UV-space G-buffer (world position + normal + island id) ----
     QVector<Texel> texels(size * size);
     QVector<float> priority(size * size, -1e30f); // later islands do NOT silently win; see canonical pass
     for (qsizetype i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        // Only the chosen shapes receive; every shape still casts.
+        if (!options.receivers.isEmpty() && !options.receivers.contains(owners.value(int(i / 3), -1))) continue;
         QPointF uv[3];
         const PreviewVertex* corner[3];
         for (int c = 0; c < 3; ++c) {
@@ -197,7 +267,7 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
     QVector<float> occlusion(size * size, 0.0f);
     QVector<float> weight(size * size, 0.0f);
     for (const QVector3D& direction : directions) {
-        const DepthView view = renderDepth(mesh, direction, std::clamp(options.depthSize, 64, 2048));
+        const DepthView view = renderDepth(mesh, direction, std::clamp(options.depthSize, 64, 2048), owners, coverage);
         for (int index = 0; index < texels.size(); ++index) {
             const Texel& texel = texels[index];
             if (!texel.valid) continue;
@@ -292,6 +362,90 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
         notes->append(QStringLiteral("geometry AO: %1 islands, %2 directions at %3px")
             .arg(islandCount).arg(directions.size()).arg(size));
     return result;
+}
+
+void resolveSurfaces(const PreviewMesh& mesh, const QString& dataRoot, Options& options, QStringList* notes)
+{
+    const int count = std::max(int(mesh.submeshes.size()), 1);
+    options.surfaces.resize(count);
+    const QString root = QDir::fromNativeSeparators(dataRoot);
+    const auto candidates = [&root](const QString& path) {
+        const QString normalized = QDir::fromNativeSeparators(path.trimmed());
+        QStringList list;
+        if (normalized.isEmpty()) return list;
+        if (QFileInfo(normalized).isAbsolute()) list << normalized;
+        if (!root.isEmpty()) list << root + QLatin1Char('/') + normalized
+                                  << root + QStringLiteral("/materials/") + normalized;
+        return list;
+    };
+    const Bgsm::MaterialLookup lookup = [&candidates](const QString& path, QByteArray* data) {
+        for (const QString& candidate : candidates(path)) {
+            QFile file(candidate);
+            if (file.open(QIODevice::ReadOnly)) { *data = file.readAll(); return true; }
+        }
+        return false;
+    };
+    QHash<QString, QImage> loaded;
+    for (int index = 0; index < count; ++index) {
+        Options::Surface& surface = options.surfaces[index];
+        surface = {};
+        if (mesh.submeshes.isEmpty()) continue;
+        const PreviewSubmesh& submesh = mesh.submeshes[index];
+        bool alphaTest = submesh.alphaTest;
+        int alphaRef = submesh.alphaThreshold;
+        QString texture = submesh.diffuseTexture;
+        QString source = QStringLiteral("nif");
+        for (const QString& candidate : candidates(submesh.materialPath)) {
+            Bgsm::Material material;
+            if (!QFileInfo::exists(candidate) || !Bgsm::readFile(candidate, &material, nullptr)) continue;
+            if (!material.rootMaterialPath.trimmed().isEmpty()) Bgsm::resolveRootChain(&material, lookup, nullptr);
+            alphaTest = material.alphaTest;
+            alphaRef = material.alphaTestRef;
+            const QString materialTexture = material.kind == Bgsm::Kind::Bgem ? material.baseTexture : material.diffuseTexture;
+            if (!materialTexture.trimmed().isEmpty()) texture = materialTexture;
+            surface.uOffset = material.uOffset; surface.vOffset = material.vOffset;
+            surface.uScale = material.uScale; surface.vScale = material.vScale;
+            source = QStringLiteral("material");
+            break;
+        }
+        if (!alphaTest) continue;
+        const QString key = QDir::fromNativeSeparators(texture.trimmed()).toLower();
+        if (!loaded.contains(key)) {
+            QString error;
+            loaded.insert(key, key.isEmpty() ? QImage() : TextureImage::load(texture, dataRoot, &error));
+        }
+        surface.coverage = loaded.value(key);
+        if (surface.coverage.isNull()) {
+            if (notes) notes->append(QStringLiteral("shape %1 (%2): alpha test on, texture '%3' not found, cast as opaque")
+                .arg(index).arg(submesh.name, texture));
+            continue;
+        }
+        surface.alphaRef = alphaRef;
+        if (notes) notes->append(QStringLiteral("shape %1 (%2): alpha test > %3 from %4, coverage %5")
+            .arg(index).arg(submesh.name).arg(alphaRef).arg(source, texture));
+    }
+}
+
+QVector<int> selectSubmeshes(const PreviewMesh& mesh, const QString& shapes, const QString& material)
+{
+    QVector<int> selected;
+    const QStringList tokens = shapes.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    const QString materialNeedle = QDir::fromNativeSeparators(material.trimmed());
+    for (int index = 0; index < mesh.submeshes.size(); ++index) {
+        const PreviewSubmesh& submesh = mesh.submeshes[index];
+        bool match = false;
+        for (const QString& raw : tokens) {
+            const QString token = raw.trimmed();
+            bool isIndex = false;
+            const int number = token.toInt(&isIndex);
+            if (isIndex ? number == index : submesh.name.compare(token, Qt::CaseInsensitive) == 0) match = true;
+        }
+        if (!materialNeedle.isEmpty()
+            && QDir::fromNativeSeparators(submesh.materialPath).contains(materialNeedle, Qt::CaseInsensitive))
+            match = true;
+        if (match) selected.append(index);
+    }
+    return selected;
 }
 
 } // namespace GeometryAO

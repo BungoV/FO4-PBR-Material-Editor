@@ -29,9 +29,15 @@ enum class DdsFormat {
     Bc5,        // two channel (normals), linear
     Bc7,        // packed data, linear
     Bc7Srgb,    // color, sRGB
-    Rgba8,      // uncompressed, linear
-    Rgba8Srgb   // uncompressed, sRGB
+    Rgba8,      // uncompressed, linear (legacy masked header)
+    Rgba8Srgb,  // uncompressed, sRGB (DX10 header, dxgi 29)
+    R8,         // uncompressed single channel (R), linear (DX10 header, dxgi 61)
+    Rgba8Dx10   // uncompressed, linear (DX10 header, dxgi 28)
 };
+
+// The lossless twin of a block format: BC7 sRGB -> RGBA8 sRGB, BC7 -> RGBA8,
+// BC4 -> R8; every other format maps to itself.
+DdsFormat uncompressedTwin(DdsFormat format);
 
 bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     bool generateMips, QString* error = nullptr,

@@ -25,8 +25,31 @@ struct Options {
     float strength = 1.0f;    // final AO = ao^strength
     bool canonicalIslands = true;
     int dilate = 4;           // edge padding passes so bilinear sampling stays clean
+    // Alpha-tested occluders: one entry per submesh (index-matched). A surface
+    // with a coverage image and alphaRef >= 0 occludes only where the image's
+    // alpha passes the test (alpha > alphaRef, FO4's GREATER); others are opaque.
+    struct Surface {
+        QImage coverage;
+        int alphaRef = -1;
+        float uOffset = 0, vOffset = 0, uScale = 1, vScale = 1; // the material's UV transform
+    };
+    QVector<Surface> surfaces;
+    // Receivers: submesh indices whose UVs are baked. Empty = every submesh.
+    // Every submesh still occludes; texels no receiver covers stay 255.
+    QVector<int> receivers;
 };
 
 QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes = nullptr);
+
+// Fills options.surfaces from the mesh's NIF surfaces: the material (.bgsm,
+// with its root chain) under dataRoot gives alphaTest/alphaTestRef and the
+// diffuse texture; a material that cannot be read falls back to the NIF's
+// NiAlphaProperty and texture-set slot 0. Unresolved coverage is reported in
+// notes and the surface stays opaque.
+void resolveSurfaces(const PreviewMesh& mesh, const QString& dataRoot, Options& options, QStringList* notes = nullptr);
+
+// Receiver selection: comma-separated shape names or indices, and/or a
+// material path substring (case-insensitive). Returns the matching indices.
+QVector<int> selectSubmeshes(const PreviewMesh& mesh, const QString& shapes, const QString& material);
 
 } // namespace GeometryAO

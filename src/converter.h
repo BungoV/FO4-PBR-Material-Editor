@@ -47,6 +47,7 @@ struct JobOptions {
     bool detailAo = true;      // FO4 default on; FO76 keeps its shipped AO
     bool heightInBlue = false; // pack derived height into Normal.B
     bool writeMetallicDiagnostic = false;
+    bool uncompressed = false; // lossless DDS: RGBA8 (sRGB/linear) and R8 with full mips instead of BC7/BC4
 };
 
 // Dedup by input-set + options: shared pairings convert once, and a source

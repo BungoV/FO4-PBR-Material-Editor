@@ -141,7 +141,8 @@ QString writeConverted(const QImage& image, const QString& signature, const QStr
     if (!options.dryRun) {
         QDir().mkpath(QFileInfo(absolute).absolutePath());
         QString error;
-        if (!TextureWriter::saveDds(image, absolute, format, true, &error, toksvigNormal)) {
+        const TextureWriter::DdsFormat written = options.uncompressed ? TextureWriter::uncompressedTwin(format) : format;
+        if (!TextureWriter::saveDds(image, absolute, written, true, &error, toksvigNormal)) {
             if (errors) errors->append(portable + QStringLiteral(": ") + error);
             return {};
         }
@@ -441,13 +442,14 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
     // ---- Outputs (dedup'd, collision-safe) ----
     const QString portableDirectory = portableOutputDirectory(diffusePath, materialRelative);
     const QString baseName = baseNameForOutputs(diffusePath);
-    const QString optionsSignature = options.supplied.signature + QStringLiteral("|rs%1|f%2|gc%3|em%4|sp%5|cm%6|ga%7|")
+    const QString optionsSignature = options.supplied.signature + QStringLiteral("|rs%1|f%2|gc%3|em%4|sp%5|cm%6|ga%7|u%8|")
         .arg(options.math.recoveryStrength).arg(fallout76).arg(options.math.glossCurve)
         .arg(material.environmentMappingMaskScale).arg(options.math.specNormalizePercentile)
         .arg(options.correctionMaskPath.isEmpty() ? QString()
             : options.correctionMaskPath.toLower() + QString::number(QFileInfo(options.correctionMaskPath).lastModified().toSecsSinceEpoch()))
         .arg(options.geometryNifPath.isEmpty() ? QString()
-            : options.geometryNifPath.toLower() + QStringLiteral("~%1~%2").arg(options.geometryAoDirections).arg(options.geometryAoStrength));
+            : options.geometryNifPath.toLower() + QStringLiteral("~%1~%2").arg(options.geometryAoDirections).arg(options.geometryAoStrength))
+        .arg(options.uncompressed);
     const QString pairSignature = diffusePath.toLower() + QLatin1Char('+')
         + (bgem ? QString() : material.smoothSpecTexture.toLower()) + QLatin1Char('+')
         + material.specularTexture.toLower() + QLatin1Char('+') + material.lightingTexture.toLower()
@@ -468,7 +470,7 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
     QString normalPortable;
     if (!packedNormal.isNull()) {
         const QString normalSignature = material.normalTexture.toLower() + QStringLiteral("#n")
-            + QString::number(options.heightInBlue);
+            + QString::number(options.heightInBlue) + (options.uncompressed ? QStringLiteral("u") : QString());
         normalPortable = writeConverted(packedNormal, normalSignature, portableDirectory, baseName,
             QStringLiteral("_N.dds"), TextureWriter::DdsFormat::Bc7, QImage(), options, cache,
             cache->normalBySignature, &result.notes, &result.errors);

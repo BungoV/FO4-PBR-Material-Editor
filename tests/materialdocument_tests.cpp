@@ -50,6 +50,7 @@
 #include <QTabWidget>
 #include <QUndoStack>
 #include <QtEndian>
+#include <QtCore/qfloat16.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1555,6 +1556,326 @@ int main(int argc, char* argv[])
             const QImage coveredAo = GeometryAO::bake(covered, aoOptions);
             check(!coveredAo.isNull() && qGray(coveredAo.pixel(16, 32)) < 160,
                 QStringLiteral("a lid above the plate darkens its geometry AO (%1)").arg(qGray(coveredAo.pixel(16, 32))));
+
+            // ---- PBRMEDIT1: alpha-tested occluders and receiver selection.
+            const auto submesh = [](const QString& name, int first, int count, const QString& material) {
+                PreviewSubmesh entry;
+                entry.name = name;
+                entry.firstIndex = first;
+                entry.indexCount = count;
+                entry.materialPath = material;
+                return entry;
+            };
+            covered.submeshes = {submesh(QStringLiteral("Plate"), 0, 6, QStringLiteral("Materials\\Test\\Plate.bgsm")),
+                submesh(QStringLiteral("Lid"), 6, 6, QStringLiteral("Materials\\Test\\LidLeaves.bgsm"))};
+            // Lid UVs run u 0.55-0.95 over x -1..1: coverage opaque for u < 0.75
+            // (texel x < 48) puts the opaque half over the plate's left half.
+            QImage halfCoverage(64, 64, QImage::Format_RGBA8888);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x)
+                    halfCoverage.setPixelColor(x, y, QColor(255, 255, 255, x < 48 ? 255 : 0));
+            GeometryAO::Options alphaOptions = aoOptions;
+            alphaOptions.surfaces.resize(2);
+            alphaOptions.surfaces[1].coverage = halfCoverage;
+            alphaOptions.surfaces[1].alphaRef = 128;
+            const QImage halfAo = GeometryAO::bake(covered, alphaOptions);
+            const int underOpaque = halfAo.isNull() ? -1 : qGray(halfAo.pixel(10, 32));
+            const int underClear = halfAo.isNull() ? -1 : qGray(halfAo.pixel(22, 32));
+            check(!halfAo.isNull() && underClear > underOpaque + 30,
+                QStringLiteral("an alpha-tested lid occludes only where coverage passes (opaque half %1, clear half %2)")
+                    .arg(underOpaque).arg(underClear));
+            QImage clearCoverage = halfCoverage;
+            clearCoverage.fill(QColor(255, 255, 255, 0));
+            alphaOptions.surfaces[1].coverage = clearCoverage;
+            const QImage clearAo = GeometryAO::bake(covered, alphaOptions);
+            check(!clearAo.isNull() && qGray(clearAo.pixel(16, 32)) > 215,
+                QStringLiteral("a fully cut-out lid casts no occlusion (%1)").arg(clearAo.isNull() ? -1 : qGray(clearAo.pixel(16, 32))));
+            QImage solidCoverage = halfCoverage;
+            solidCoverage.fill(QColor(255, 255, 255, 255));
+            alphaOptions.surfaces[1].coverage = solidCoverage;
+            const QImage solidAo = GeometryAO::bake(covered, alphaOptions);
+            check(!solidAo.isNull() && qGray(solidAo.pixel(16, 32)) < 160,
+                QStringLiteral("a fully covered alpha-tested lid still occludes (%1)").arg(solidAo.isNull() ? -1 : qGray(solidAo.pixel(16, 32))));
+
+            GeometryAO::Options lidOnly = aoOptions;
+            lidOnly.receivers = {1};
+            const QImage lidAo = GeometryAO::bake(covered, lidOnly);
+            check(!lidAo.isNull() && qGray(lidAo.pixel(16, 32)) == 255 && qGray(lidAo.pixel(48, 32)) < 200,
+                QStringLiteral("receiver selection bakes only the chosen shape (plate texel %1, lid texel %2)")
+                    .arg(lidAo.isNull() ? -1 : qGray(lidAo.pixel(16, 32))).arg(lidAo.isNull() ? -1 : qGray(lidAo.pixel(48, 32))));
+            check(GeometryAO::selectSubmeshes(covered, QStringLiteral("lid"), QString()) == QVector<int>{1}
+                && GeometryAO::selectSubmeshes(covered, QStringLiteral("0"), QString()) == QVector<int>{0}
+                && GeometryAO::selectSubmeshes(covered, QStringLiteral("Plate,1"), QString()) == QVector<int>({0, 1})
+                && GeometryAO::selectSubmeshes(covered, QString(), QStringLiteral("leaves")) == QVector<int>{1}
+                && GeometryAO::selectSubmeshes(covered, QStringLiteral("trunk"), QString()).isEmpty(),
+                QStringLiteral("shape selection matches names, indices and material substrings"));
+
+            // A synthetic FO4 NIF: two BSTriShapes, BSLightingShaderProperty
+            // (material path, two-sided flag), one NiAlphaProperty (GREATER 100)
+            // and a BSShaderTextureSet.
+            struct NifBytes {
+                QByteArray data;
+                void u8(quint8 v) { data.append(char(v)); }
+                void u16(quint16 v) { u8(quint8(v & 0xFF)); u8(quint8(v >> 8)); }
+                void u32(quint32 v) { for (int i = 0; i < 4; ++i) u8(quint8((v >> (8 * i)) & 0xFF)); }
+                void f32(float v) { quint32 raw; std::memcpy(&raw, &v, 4); u32(raw); }
+                void half(float v) { const qfloat16 h(v); quint16 raw; std::memcpy(&raw, &h, 2); u16(raw); }
+                void sized(const QByteArray& s) { u32(quint32(s.size())); data.append(s); }
+            };
+            const auto triShape = [](quint32 name, quint32 shader, quint32 alpha, float xOffset) {
+                NifBytes b;
+                b.u32(name); b.u32(0); b.u32(0xFFFFFFFFu); b.u32(14);
+                b.f32(xOffset); b.f32(0); b.f32(0);
+                for (float v : {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f}) b.f32(v);
+                b.f32(1.0f); b.u32(0xFFFFFFFFu);
+                b.f32(0); b.f32(0); b.f32(0); b.f32(1);
+                b.u32(0xFFFFFFFFu); b.u32(shader); b.u32(alpha);
+                const quint64 desc = 5ull | (4ull << 8) | (quint64(0x1 | 0x2 | 0x400) << 44);
+                b.u32(quint32(desc)); b.u32(quint32(desc >> 32));
+                b.u32(1); b.u16(3); b.u32(3 * 20 + 6);
+                const float corners[3][3] = {{0, 0, 0}, {1, 0, 1}, {0, 1, 0}}; // x, y, u (v = y)
+                for (const auto& c : corners) { b.f32(c[0]); b.f32(c[1]); b.f32(0); b.f32(0); b.half(c[2]); b.half(c[1]); }
+                b.u16(0); b.u16(1); b.u16(2);
+                return b.data;
+            };
+            const auto lightingShader = [](quint32 name, quint32 flags2, quint32 textureSet) {
+                NifBytes b;
+                b.u32(0); b.u32(name); b.u32(0); b.u32(0xFFFFFFFFu); b.u32(0x80400201u); b.u32(flags2);
+                b.f32(0); b.f32(0); b.f32(1); b.f32(1); b.u32(textureSet);
+                return b.data;
+            };
+            NifBytes alphaBlock;
+            alphaBlock.u32(0xFFFFFFFFu); alphaBlock.u32(0); alphaBlock.u32(0xFFFFFFFFu);
+            alphaBlock.u16(0x12EDu); alphaBlock.u8(100);
+            NifBytes textureSetBlock;
+            textureSetBlock.u32(2);
+            textureSetBlock.sized(QByteArrayLiteral("textures\\armor\\conv_n.png"));
+            textureSetBlock.sized(QByteArray());
+            const QList<QByteArray> nifTypes{QByteArrayLiteral("BSTriShape"), QByteArrayLiteral("BSLightingShaderProperty"),
+                QByteArrayLiteral("NiAlphaProperty"), QByteArrayLiteral("BSShaderTextureSet")};
+            const QList<QByteArray> nifStrings{QByteArrayLiteral("Leaves"), QByteArrayLiteral("Bark"),
+                QByteArrayLiteral("Materials\\armor\\conv.bgsm"), QByteArrayLiteral("Materials\\missing\\bark.bgsm")};
+            const QList<QPair<quint16, QByteArray>> nifBlocks{
+                {quint16(0), triShape(0, 2, 4, 0.0f)}, {quint16(0), triShape(1, 3, 4, 2.0f)},
+                {quint16(1), lightingShader(2, 0x10u, 5)}, {quint16(1), lightingShader(3, 0u, 5)},
+                {quint16(2), alphaBlock.data}, {quint16(3), textureSetBlock.data}};
+            NifBytes nif;
+            nif.data = QByteArrayLiteral("Gamebryo File Format, Version 20.2.0.7\n");
+            nif.u32(0x14020007u); nif.u8(1); nif.u32(12); nif.u32(quint32(nifBlocks.size())); nif.u32(130);
+            for (int i = 0; i < 4; ++i) { nif.u8(1); nif.u8(0); }
+            nif.u16(quint16(nifTypes.size()));
+            for (const QByteArray& type : nifTypes) nif.sized(type);
+            for (const auto& block : nifBlocks) nif.u16(block.first);
+            for (const auto& block : nifBlocks) nif.u32(quint32(block.second.size()));
+            nif.u32(quint32(nifStrings.size())); nif.u32(64);
+            for (const QByteArray& entry : nifStrings) nif.sized(entry);
+            nif.u32(0);
+            for (const auto& block : nifBlocks) nif.data.append(block.second);
+            nif.u32(1); nif.u32(0);
+            QTemporaryDir nifDir;
+            const QString nifPath = nifDir.filePath(QStringLiteral("pbrmedit1.nif"));
+            {
+                QFile nifFile(nifPath);
+                nifFile.open(QIODevice::WriteOnly);
+                nifFile.write(nif.data);
+            }
+            QString nifError;
+            const PreviewMesh foliage = PreviewMeshes::loadStaticNif(nifPath, &nifError);
+            check(foliage.submeshes.size() == 2,
+                QStringLiteral("synthetic FO4 NIF loads two shapes (%1): %2").arg(foliage.submeshes.size()).arg(nifError));
+            if (foliage.submeshes.size() == 2) {
+                const PreviewSubmesh& leaves = foliage.submeshes[0];
+                const PreviewSubmesh& bark = foliage.submeshes[1];
+                check(leaves.name == QLatin1String("Leaves") && leaves.materialPath == QLatin1String("Materials\\armor\\conv.bgsm")
+                    && leaves.alphaTest && leaves.alphaThreshold == 100 && leaves.twoSided
+                    && leaves.diffuseTexture == QLatin1String("textures\\armor\\conv_n.png")
+                    && !bark.twoSided && bark.materialPath == QLatin1String("Materials\\missing\\bark.bgsm"),
+                    QStringLiteral("NIF shapes carry material, alpha test, two-sided and texture set (%1 | %2 | a%3 t%4 2s%5 | %6)")
+                        .arg(leaves.name, leaves.materialPath).arg(leaves.alphaTest).arg(leaves.alphaThreshold)
+                        .arg(leaves.twoSided).arg(leaves.diffuseTexture));
+                GeometryAO::Options resolved;
+                QStringList resolveNotes;
+                GeometryAO::resolveSurfaces(foliage, convRoot.path(), resolved, &resolveNotes);
+                check(resolved.surfaces.size() == 2 && resolved.surfaces[0].alphaRef == 96 && !resolved.surfaces[0].coverage.isNull()
+                    && resolved.surfaces[1].alphaRef == 100 && !resolved.surfaces[1].coverage.isNull(),
+                    QStringLiteral("surfaces resolve: BGSM alpha ref wins, a missing BGSM falls back to the NIF (%1 / %2): %3")
+                        .arg(resolved.surfaces.value(0).alphaRef).arg(resolved.surfaces.value(1).alphaRef)
+                        .arg(resolveNotes.join(QStringLiteral("; "))));
+            }
+        }
+
+        // ---- PBRMEDIT1: lossless DDS (convert --uncompressed).
+        {
+            const auto fileBytes = [](const QString& path) {
+                QFile file(path);
+                return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+            };
+            const auto le32 = [](const QByteArray& bytes, int offset) {
+                return bytes.size() >= offset + 4
+                    ? qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(bytes.constData() + offset)) : 0u;
+            };
+            const auto chainBytes = [](int width, int height, int bpp) {
+                qint64 total = 0;
+                for (;;) {
+                    total += qint64(width) * height * bpp;
+                    if (width == 1 && height == 1) break;
+                    width = qMax(1, width / 2);
+                    height = qMax(1, height / 2);
+                }
+                return total;
+            };
+            const auto mipCount = [](int width, int height) {
+                int count = 1;
+                while (width > 1 || height > 1) { width = qMax(1, width / 2); height = qMax(1, height / 2); ++count; }
+                return count;
+            };
+            const auto mip0Matches = [](const QByteArray& dds, const QImage& image, int bpp) {
+                const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
+                if (dds.size() < 148 + rgba.width() * rgba.height() * bpp) return false;
+                const uchar* data = reinterpret_cast<const uchar*>(dds.constData()) + 148;
+                for (int y = 0; y < rgba.height(); ++y) {
+                    const uchar* line = rgba.constScanLine(y);
+                    for (int x = 0; x < rgba.width(); ++x)
+                        for (int c = 0; c < bpp; ++c)
+                            if (data[(y * rgba.width() + x) * bpp + c] != line[x * 4 + c]) return false;
+                }
+                return true;
+            };
+            const auto patternImage = [](int width, int height, int seed) {
+                QImage image(width, height, QImage::Format_RGBA8888);
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                        image.setPixelColor(x, y, QColor((x * 16 + y * 3 + seed) & 255, (x * 7 + 40 + seed) & 255,
+                            (y * 29 + 5 + seed) & 255, (x * y * 5 + 9 + seed) & 255));
+                return image;
+            };
+            const QImage pattern = patternImage(16, 8, 0);
+
+            check(TextureWriter::uncompressedTwin(TextureWriter::DdsFormat::Bc7Srgb) == TextureWriter::DdsFormat::Rgba8Srgb
+                && TextureWriter::uncompressedTwin(TextureWriter::DdsFormat::Bc7) == TextureWriter::DdsFormat::Rgba8Dx10
+                && TextureWriter::uncompressedTwin(TextureWriter::DdsFormat::Bc4) == TextureWriter::DdsFormat::R8
+                && TextureWriter::uncompressedTwin(TextureWriter::DdsFormat::Bc5) == TextureWriter::DdsFormat::Bc5,
+                QStringLiteral("uncompressed twins: BC7 sRGB -> RGBA8 sRGB, BC7 -> RGBA8, BC4 -> R8"));
+
+            QTemporaryDir lossless;
+            QString writeError;
+            const QString r8Path = lossless.filePath(QStringLiteral("r8.dds"));
+            check(TextureWriter::saveDds(pattern, r8Path, TextureWriter::DdsFormat::R8, true, &writeError),
+                QStringLiteral("R8 DDS saves: %1").arg(writeError));
+            const QByteArray r8 = fileBytes(r8Path);
+            check(r8.mid(84, 4) == QByteArrayLiteral("DX10") && le32(r8, 128) == 61u
+                && le32(r8, 28) == quint32(mipCount(16, 8)) && r8.size() == 148 + chainBytes(16, 8, 1),
+                QStringLiteral("R8 DDS: DX10 dxgi 61, full mips, exact size (dxgi %1, mips %2, %3 bytes)")
+                    .arg(le32(r8, 128)).arg(le32(r8, 28)).arg(r8.size()));
+            check(mip0Matches(r8, pattern, 1), QStringLiteral("R8 mip0 stores the red channel losslessly"));
+            QString readError;
+            const QImage r8Back = TextureImage::load(r8Path, QString(), &readError);
+            bool r8Exact = !r8Back.isNull() && r8Back.size() == pattern.size();
+            for (int y = 0; r8Exact && y < pattern.height(); ++y)
+                for (int x = 0; r8Exact && x < pattern.width(); ++x) {
+                    const QColor back = r8Back.pixelColor(x, y);
+                    r8Exact = back.red() == pattern.pixelColor(x, y).red() && back.green() == back.red() && back.blue() == back.red();
+                }
+            check(r8Exact, QStringLiteral("R8 DDS decodes back to the exact red values as grey: %1").arg(readError));
+
+            const auto checkRgba = [&](TextureWriter::DdsFormat format, quint32 dxgi, const QString& name) {
+                const QString path = lossless.filePath(name + QStringLiteral(".dds"));
+                QString error;
+                check(TextureWriter::saveDds(pattern, path, format, true, &error), QStringLiteral("%1 DDS saves: %2").arg(name, error));
+                const QByteArray bytes = fileBytes(path);
+                check(bytes.mid(84, 4) == QByteArrayLiteral("DX10") && le32(bytes, 128) == dxgi
+                    && le32(bytes, 28) == quint32(mipCount(16, 8)) && bytes.size() == 148 + chainBytes(16, 8, 4)
+                    && mip0Matches(bytes, pattern, 4),
+                    QStringLiteral("%1 DDS: DX10 dxgi %2, full mips, lossless mip0 (dxgi %3, %4 bytes)")
+                        .arg(name).arg(dxgi).arg(le32(bytes, 128)).arg(bytes.size()));
+                QString decodeError;
+                const QImage back = TextureImage::load(path, QString(), &decodeError).convertToFormat(QImage::Format_RGBA8888);
+                check(!back.isNull() && back == pattern, QStringLiteral("%1 DDS decodes back exactly: %2").arg(name, decodeError));
+            };
+            checkRgba(TextureWriter::DdsFormat::Rgba8Srgb, 29u, QStringLiteral("Rgba8Srgb"));
+            checkRgba(TextureWriter::DdsFormat::Rgba8Dx10, 28u, QStringLiteral("Rgba8Dx10"));
+
+            // Supplied (graph) mode: every map lands lossless with full mips.
+            Converter::JobOptions supplied = jobOptions;
+            QTemporaryDir suppliedOut;
+            supplied.outputRoot = suppliedOut.path();
+            supplied.uncompressed = true;
+            supplied.supplied.active = true;
+            supplied.supplied.baseColor = patternImage(16, 16, 1);
+            supplied.supplied.rmaos = patternImage(16, 16, 2);
+            supplied.supplied.normal = patternImage(16, 16, 3);
+            supplied.supplied.subsurface = patternImage(16, 16, 4);
+            supplied.supplied.signature = QStringLiteral("pbrmedit1-supplied");
+            Converter::TextureCache suppliedCache;
+            const Converter::JobResult suppliedResult =
+                Converter::convertMaterial(buildConvMaterial(QStringLiteral("lossless.bgsm")), supplied, &suppliedCache);
+            check(suppliedResult.converted && suppliedResult.errors.isEmpty(),
+                QStringLiteral("uncompressed supplied conversion runs: %1").arg(suppliedResult.errors.join(QStringLiteral("; "))));
+            const QString suppliedStem = suppliedOut.path() + QStringLiteral("/Textures/armor/conv");
+            const auto checkOutput = [&](const QString& stem, const QString& suffix, quint32 dxgi, int bpp, const QImage& source) {
+                const QByteArray bytes = fileBytes(stem + suffix + QStringLiteral(".dds"));
+                check(bytes.mid(84, 4) == QByteArrayLiteral("DX10") && le32(bytes, 128) == dxgi
+                    && le32(bytes, 28) == quint32(mipCount(16, 16)) && bytes.size() == 148 + chainBytes(16, 16, bpp)
+                    && (source.isNull() || mip0Matches(bytes, source, bpp)),
+                    QStringLiteral("convert --uncompressed %1: dxgi %2, full mips, lossless mip0 (dxgi %3, mips %4, %5 bytes)")
+                        .arg(suffix).arg(dxgi).arg(le32(bytes, 128)).arg(le32(bytes, 28)).arg(bytes.size()));
+                return bytes;
+            };
+            checkOutput(suppliedStem, QStringLiteral("_BC"), 29u, 4, supplied.supplied.baseColor);
+            checkOutput(suppliedStem, QStringLiteral("_RMAOS"), 28u, 4, supplied.supplied.rmaos);
+            checkOutput(suppliedStem, QStringLiteral("_N"), 28u, 4, supplied.supplied.normal);
+            checkOutput(suppliedStem, QStringLiteral("_SSS"), 61u, 1, supplied.supplied.subsurface);
+
+            // Automatic mode: the editor-derived maps (curvature in N.A, detail
+            // AO in RMAOS.B) still ride the lossless files.
+            QTemporaryDir bumpRoot;
+            QDir(bumpRoot.path()).mkpath(QStringLiteral("textures/armor"));
+            for (const QString& name : {QStringLiteral("conv_d.png"), QStringLiteral("conv_s.png")})
+                QFile::copy(QDir(convRoot.path()).filePath(QStringLiteral("textures/armor/") + name),
+                    QDir(bumpRoot.path()).filePath(QStringLiteral("textures/armor/") + name));
+            QImage bumpy(16, 16, QImage::Format_RGBA8888);
+            for (int y = 0; y < 16; ++y)
+                for (int x = 0; x < 16; ++x) {
+                    const float nx = 0.6f * std::sin(float(x) * 0.785398f), ny = 0.6f * std::cos(float(y) * 0.785398f);
+                    const float nz = std::sqrt(qMax(0.0f, 1.0f - nx * nx - ny * ny));
+                    bumpy.setPixelColor(x, y, QColor(int(std::lround((nx * 0.5f + 0.5f) * 255.0f)),
+                        int(std::lround((ny * 0.5f + 0.5f) * 255.0f)), int(std::lround((nz * 0.5f + 0.5f) * 255.0f)), 255));
+                }
+            bumpy.save(QDir(bumpRoot.path()).filePath(QStringLiteral("textures/armor/conv_n.png")));
+            const auto automaticRun = [&](bool detailAo, QTemporaryDir& out) {
+                Converter::JobOptions options = jobOptions;
+                options.textureRoot = bumpRoot.path() + QStringLiteral("/textures");
+                options.outputRoot = out.path();
+                options.uncompressed = true;
+                options.detailAo = detailAo;
+                Converter::TextureCache cache;
+                const Converter::JobResult run =
+                    Converter::convertMaterial(buildConvMaterial(QStringLiteral("bumpy.bgsm")), options, &cache);
+                check(run.converted && run.errors.isEmpty(),
+                    QStringLiteral("uncompressed automatic conversion runs (detail AO %1): %2")
+                        .arg(detailAo).arg(run.errors.join(QStringLiteral("; "))));
+            };
+            QTemporaryDir automaticOut, automaticNoAoOut;
+            automaticRun(true, automaticOut);
+            automaticRun(false, automaticNoAoOut);
+            const QString automaticStem = automaticOut.path() + QStringLiteral("/Textures/armor/conv");
+            const QByteArray automaticNormal = checkOutput(automaticStem, QStringLiteral("_N"), 28u, 4, QImage());
+            const QByteArray automaticRmaos = checkOutput(automaticStem, QStringLiteral("_RMAOS"), 28u, 4, QImage());
+            checkOutput(automaticStem, QStringLiteral("_BC"), 29u, 4, QImage());
+            const QByteArray noAoRmaos = fileBytes(automaticNoAoOut.path() + QStringLiteral("/Textures/armor/conv_RMAOS.dds"));
+            int curvatureMin = 255, curvatureMax = 0, aoDiffers = 0;
+            if (automaticNormal.size() >= 148 + 16 * 16 * 4 && automaticRmaos.size() >= 148 + 16 * 16 * 4
+                && noAoRmaos.size() == automaticRmaos.size()) {
+                for (int texel = 0; texel < 16 * 16; ++texel) {
+                    const int curvature = uchar(automaticNormal[148 + texel * 4 + 3]);
+                    curvatureMin = qMin(curvatureMin, curvature);
+                    curvatureMax = qMax(curvatureMax, curvature);
+                    if (automaticRmaos[148 + texel * 4 + 2] != noAoRmaos[148 + texel * 4 + 2]) ++aoDiffers;
+                }
+            }
+            check(curvatureMax > curvatureMin && aoDiffers > 0,
+                QStringLiteral("lossless output keeps derived curvature (N.A %1..%2) and detail AO (%3 RMAOS.B texels differ)")
+                    .arg(curvatureMin).arg(curvatureMax).arg(aoDiffers));
         }
     }
 

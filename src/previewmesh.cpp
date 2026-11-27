@@ -355,6 +355,47 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
 
     constexpr quint64 vfUv=1ull<<1u,vfUv2=1ull<<2u,vfNormal=1ull<<3u,vfTangent=1ull<<4u,vfColor=1ull<<5u,vfSkinned=1ull<<6u,vfFullPrecision=0x400ull;
     const auto attributeOffset=[](quint64 descriptor,int attribute){return int((descriptor>>(4*attribute+2))&0x3cu);};
+    // Shape surface: the shader's material path (FO4 stores the .bgsm/.bgem
+    // path as the shader's name), its two-sided flag, texture slot 0, and the
+    // NiAlphaProperty test (flags bit 9 = test enable, threshold byte).
+    const auto blockType=[&](quint32 ref)->QString{
+        if(ref>=blockCount)return {};const int typeIndex=typeIndices[int(ref)];
+        return typeIndex>=0&&typeIndex<types.size()?types[typeIndex]:QString();};
+    const auto cleanString=[](QString value){while(value.endsWith(QChar(0)))value.chop(1);return value;};
+    const auto stringAt=[&](quint32 index)->QString{return index<quint32(strings.size())?cleanString(strings[int(index)]):QString();};
+    const auto readSurface=[&](quint32 shaderRef,quint32 alphaRef,PreviewSubmesh& submesh){
+        const QString shaderType=blockType(shaderRef);
+        const bool lighting=shaderType==QStringLiteral("BSLightingShaderProperty");
+        if(lighting||shaderType==QStringLiteral("BSEffectShaderProperty")){
+            NifReader shader{data,blockOffsets[int(shaderRef)]};
+            if(lighting)shader.u32(); // shader type precedes the name at BS 130+
+            const QString material=stringAt(shader.u32());
+            const quint32 extraCount=shader.u32();
+            if(extraCount<4096u){
+                for(quint32 i=0;i<extraCount;++i)shader.u32();
+                shader.u32();shader.u32();const quint32 flags2=shader.u32();
+                for(int i=0;i<4;++i)shader.f32();
+                QString texture;
+                if(lighting){
+                    const quint32 textureSetRef=shader.u32();
+                    if(shader.valid&&blockType(textureSetRef)==QStringLiteral("BSShaderTextureSet")){
+                        NifReader set{data,blockOffsets[int(textureSetRef)]};const quint32 count=set.u32();
+                        if(count>0&&count<64u){const QString first=set.sized();if(set.valid)texture=cleanString(first);}
+                    }
+                }else{
+                    texture=cleanString(shader.sized());
+                }
+                if(shader.valid){submesh.materialPath=material;submesh.twoSided=(flags2&0x10u)!=0;submesh.diffuseTexture=texture;}
+            }
+        }
+        if(blockType(alphaRef)==QStringLiteral("NiAlphaProperty")){
+            NifReader alpha{data,blockOffsets[int(alphaRef)]};
+            alpha.u32();const quint32 extraCount=alpha.u32();if(extraCount>=4096u)return;
+            for(quint32 i=0;i<extraCount;++i)alpha.u32();
+            alpha.u32();const quint16 flags=alpha.u16();const quint8 threshold=alpha.u8();
+            if(alpha.valid){submesh.alphaTest=(flags&0x200u)!=0;submesh.alphaThreshold=threshold;}
+        }
+    };
     for(quint32 block=0;block<blockCount;++block){
         const int typeIndex=typeIndices[int(block)];if(typeIndex<0||typeIndex>=types.size())continue;
         const QString type=types[typeIndex];
@@ -362,7 +403,7 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
         NifReader shape{data,blockOffsets[int(block)]};
         const quint32 nameIndex=shape.u32();const quint32 extraCount=shape.u32();for(quint32 i=0;i<extraCount;++i)shape.u32();shape.u32();shape.u32();
         const QVector3D translation(shape.f32(),shape.f32(),shape.f32());float rotation[9];for(float& value:rotation)value=shape.f32();const float scale=shape.f32();
-        shape.u32();for(int i=0;i<4;++i)shape.f32();shape.u32();shape.u32();shape.u32();
+        shape.u32();for(int i=0;i<4;++i)shape.f32();shape.u32();const quint32 shaderRef=shape.u32();const quint32 alphaRef=shape.u32();
         const quint64 descriptor=shape.u64();const quint32 triangleCount=shape.u32();const quint16 vertexCount=shape.u16();const quint32 dataSize=shape.u32();
         const quint64 flags=descriptor>>44u;const int stride=int(descriptor&0xfull)*4;
         const qsizetype vertexStart=shape.offset,triangleStart=vertexStart+qsizetype(vertexCount)*stride;
@@ -370,6 +411,7 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
             ||triangleStart+qsizetype(triangleCount)*6>blockOffsets[int(block)]+blockSizes[int(block)])continue;
         PreviewSubmesh submesh;submesh.name=nameIndex<quint32(strings.size())?strings[int(nameIndex)]:QStringLiteral("NIF Shape %1").arg(block);
         if(submesh.name.isEmpty())submesh.name=QStringLiteral("NIF Shape %1").arg(block);
+        readSurface(shaderRef,alphaRef,submesh);
         submesh.firstIndex=result.indices.size();
         const quint32 baseVertex=quint32(result.vertices.size());
         for(int i=0;i<vertexCount;++i){

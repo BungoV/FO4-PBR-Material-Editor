@@ -157,7 +157,20 @@ void applyToksvigToMips(QVector<QImage>& mips, const QImage& normalMap)
 
 bool isBlockCompressed(DdsFormat format)
 {
-    return format != DdsFormat::Rgba8 && format != DdsFormat::Rgba8Srgb;
+    return format != DdsFormat::Rgba8 && format != DdsFormat::Rgba8Srgb
+        && format != DdsFormat::R8 && format != DdsFormat::Rgba8Dx10;
+}
+
+// Plain Rgba8 keeps the legacy masked header; every other format names its
+// DXGI format in a DX10 header (the legacy header cannot say sRGB or R8).
+bool usesDx10Header(DdsFormat format)
+{
+    return format != DdsFormat::Rgba8;
+}
+
+int bytesPerPixel(DdsFormat format)
+{
+    return format == DdsFormat::R8 ? 1 : 4;
 }
 
 quint32 dxgiFormat(DdsFormat format)
@@ -170,6 +183,8 @@ quint32 dxgiFormat(DdsFormat format)
     case DdsFormat::Bc7Srgb: return 99;   // DXGI_FORMAT_BC7_UNORM_SRGB
     case DdsFormat::Rgba8: return 28;     // DXGI_FORMAT_R8G8B8A8_UNORM
     case DdsFormat::Rgba8Srgb: return 29; // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+    case DdsFormat::R8: return 61;        // DXGI_FORMAT_R8_UNORM
+    case DdsFormat::Rgba8Dx10: return 28; // DXGI_FORMAT_R8G8B8A8_UNORM
     }
     return 28;
 }
@@ -195,6 +210,15 @@ void encodersInitialized()
 QByteArray encodeMipLevel(const QImage& mip, DdsFormat format)
 {
     const QImage source = mip.convertToFormat(QImage::Format_RGBA8888);
+    if (format == DdsFormat::R8) {
+        QByteArray data(source.width() * source.height(), Qt::Uninitialized);
+        for (int y = 0; y < source.height(); ++y) {
+            const uchar* line = source.constScanLine(y);
+            char* out = data.data() + y * source.width();
+            for (int x = 0; x < source.width(); ++x) out[x] = char(line[x * 4]);
+        }
+        return data;
+    }
     if (!isBlockCompressed(format)) {
         QByteArray data;
         data.reserve(source.width() * source.height() * 4);
@@ -246,6 +270,16 @@ QByteArray encodeMipLevel(const QImage& mip, DdsFormat format)
 
 } // namespace
 
+DdsFormat uncompressedTwin(DdsFormat format)
+{
+    switch (format) {
+    case DdsFormat::Bc7Srgb: return DdsFormat::Rgba8Srgb;
+    case DdsFormat::Bc7: return DdsFormat::Rgba8Dx10;
+    case DdsFormat::Bc4: return DdsFormat::R8;
+    default: return format;
+    }
+}
+
 bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     bool generateMips, QString* error, const QImage& toksvigNormal,
     bool normalMapMips)
@@ -276,19 +310,20 @@ bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
 
     const quint32 width = quint32(image.width()), height = quint32(image.height());
     const bool compressed = isBlockCompressed(format);
+    const bool dx10 = usesDx10Header(format);
     const quint32 pitchOrLinear = compressed
         ? quint32(((width + 3) / 4) * ((height + 3) / 4) * bytesPerBlock(format))
-        : width * 4;
-    // DDSD_CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT + pitch kind. Compressed
-    // formats use a DX10 extension header; uncompressed RGBA uses the legacy
-    // masked pixel format for the broadest reader compatibility (the sRGB
-    // distinction is a metadata-only loss there).
+        : width * quint32(bytesPerPixel(format));
+    // DDSD_CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT + pitch kind. Plain Rgba8
+    // keeps the legacy masked pixel format for the broadest reader
+    // compatibility; every other format (sRGB RGBA8, R8, block formats) needs
+    // the DX10 extension header to name its DXGI format.
     quint32 flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | (compressed ? 0x80000 : 0x8);
     stream << quint32(0x20534444);                       // 'DDS '
     stream << quint32(124) << flags << height << width << pitchOrLinear;
     stream << quint32(0) << quint32(mips.size());        // depth, mipMapCount
     for (int i = 0; i < 11; ++i) stream << quint32(0);   // reserved
-    if (compressed) {
+    if (dx10) {
         stream << quint32(32) << quint32(0x4);           // ddspf size, DDPF_FOURCC
         stream << quint32(0x30315844);                   // 'DX10'
         for (int i = 0; i < 5; ++i) stream << quint32(0);
@@ -299,7 +334,7 @@ bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     }
     stream << quint32(0x1000 | 0x400000 | 0x8);          // caps: TEXTURE|MIPMAP|COMPLEX
     stream << quint32(0) << quint32(0) << quint32(0) << quint32(0);
-    if (compressed)
+    if (dx10)
         stream << dxgiFormat(format) << quint32(3) << quint32(0) << quint32(1) << quint32(0); // DX10 block
 
     for (const QImage& mip : mips) {

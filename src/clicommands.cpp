@@ -474,12 +474,20 @@ int runPack(const QStringList& args)
 int runBakeAo(const QStringList& args)
 {
     const Options options = parseOptions(args, {QStringLiteral("--mesh"), QStringLiteral("--out"),
-        QStringLiteral("--size"), QStringLiteral("--directions"), QStringLiteral("--strength")});
+        QStringLiteral("--size"), QStringLiteral("--directions"), QStringLiteral("--strength"),
+        QStringLiteral("--shape"), QStringLiteral("--material"), QStringLiteral("--texture-root")});
     const QString meshPath = options.value(QStringLiteral("--mesh"));
     const QString outPath = options.value(QStringLiteral("--out"));
-    if (meshPath.isEmpty() || outPath.isEmpty()) {
+    const bool listOnly = options.has(QStringLiteral("--list"));
+    if (meshPath.isEmpty() || (outPath.isEmpty() && !listOnly)) {
         out() << "usage: pbrm bake-ao --mesh <nif or fbx> --out <image> [--size <px>]\n"
-                 "                    [--directions <n>] [--strength <exp>]\n" << Qt::flush;
+                 "                    [--directions <n>] [--strength <exp>]\n"
+                 "                    [--shape <name|index,...>] [--material <path substring>]\n"
+                 "                    [--texture-root <data dir>] [--no-alpha]\n"
+                 "       pbrm bake-ao --mesh <nif> --list   # shapes, materials, alpha test\n"
+                 "  --shape/--material pick the shapes that RECEIVE AO (all shapes still cast);\n"
+                 "  alpha-tested shapes cast only where their diffuse alpha passes the material's\n"
+                 "  threshold (material from --texture-root, else the NIF's NiAlphaProperty).\n" << Qt::flush;
         return 2;
     }
     QString error;
@@ -490,11 +498,38 @@ int runBakeAo(const QStringList& args)
         out() << meshPath << ": error: " << (error.isEmpty() ? QStringLiteral("mesh invalid") : error) << "\n" << Qt::flush;
         return 1;
     }
+    if (listOnly) {
+        for (int index = 0; index < mesh.submeshes.size(); ++index) {
+            const PreviewSubmesh& submesh = mesh.submeshes[index];
+            out() << index << "\t" << submesh.name << "\t"
+                  << (submesh.materialPath.isEmpty() ? QStringLiteral("-") : submesh.materialPath)
+                  << "\talpha=" << (submesh.alphaTest ? QString::number(submesh.alphaThreshold) : QStringLiteral("off"))
+                  << "\ttwoSided=" << (submesh.twoSided ? 1 : 0) << "\ttriangles=" << submesh.indexCount / 3 << "\n";
+        }
+        out() << mesh.submeshes.size() << " shape(s)\n" << Qt::flush;
+        return 0;
+    }
     GeometryAO::Options aoOptions;
+    const QString shapes = options.value(QStringLiteral("--shape"));
+    const QString material = options.value(QStringLiteral("--material"));
+    if (!shapes.isEmpty() || !material.isEmpty()) {
+        aoOptions.receivers = GeometryAO::selectSubmeshes(mesh, shapes, material);
+        if (aoOptions.receivers.isEmpty()) {
+            out() << meshPath << ": error: no shape matches --shape '" << shapes << "' / --material '" << material
+                  << "' (see --list)\n" << Qt::flush;
+            return 1;
+        }
+        QStringList chosen;
+        for (int index : aoOptions.receivers)
+            chosen << QStringLiteral("%1 (%2)").arg(index).arg(mesh.submeshes[index].name);
+        out() << "receivers: " << chosen.join(QStringLiteral(", ")) << "\n";
+    }
+    QStringList notes;
+    if (!options.has(QStringLiteral("--no-alpha")))
+        GeometryAO::resolveSurfaces(mesh, effectiveTextureRoot(options), aoOptions, &notes);
     if (options.has(QStringLiteral("--size"))) aoOptions.mapSize = options.value(QStringLiteral("--size")).toInt();
     if (options.has(QStringLiteral("--directions"))) aoOptions.directions = options.value(QStringLiteral("--directions")).toInt();
     if (options.has(QStringLiteral("--strength"))) aoOptions.strength = options.value(QStringLiteral("--strength")).toFloat();
-    QStringList notes;
     const QImage baked = GeometryAO::bake(mesh, aoOptions, &notes);
     if (baked.isNull()) {
         out() << meshPath << ": error: bake produced no image\n" << Qt::flush;
@@ -583,6 +618,7 @@ int runConvert(const QStringList& args)
                  "                    [--recovery <0-1>] [--gloss-curve <v>] [--derivation-size <px>]\n"
                  "                    [--correction-mask <image>]  # 0.5-neutral metallic correction\n"
                  "                    [--graph <file.pbrgraph>]    # convert through a node graph\n"
+                 "                    [--uncompressed]  # lossless DDS: RGBA8 (sRGB colour) / R8, full mips\n"
                  "                    <materials, folders, or .ba2 archives...>\n"
                  "       pbrm convert --out <mod folder> --clean   # remove exactly the recorded output\n" << Qt::flush;
         return 2;
@@ -638,6 +674,7 @@ int runConvert(const QStringList& args)
     job.detailAo = !options.has(QStringLiteral("--no-detail-ao"));
     job.heightInBlue = options.has(QStringLiteral("--height-in-blue"));
     job.writeMetallicDiagnostic = options.has(QStringLiteral("--metal-diagnostic"));
+    job.uncompressed = options.has(QStringLiteral("--uncompressed"));
     if (options.has(QStringLiteral("--recovery")))
         job.math.recoveryStrength = options.value(QStringLiteral("--recovery")).toFloat();
     if (options.has(QStringLiteral("--gloss-curve")))
@@ -701,11 +738,12 @@ int runConvert(const QStringList& args)
 
     // Incremental re-runs: an entry is up-to-date when the source is
     // unchanged, the same options produced it, and its sibling still exists.
-    const QString jobSignature = QStringLiteral("v1|%1|%2|%3|%4|%5|%6|%7|%8")
+    const QString jobSignature = QStringLiteral("v1|%1|%2|%3|%4|%5|%6|%7|%8|%9")
         .arg(job.math.recoveryStrength).arg(job.math.glossCurve).arg(job.derive.derivationSize)
         .arg(job.heightInBlue).arg(job.detailAo).arg(job.writeMetallicDiagnostic).arg(job.textureRoot.toLower())
         .arg(job.correctionMaskPath.isEmpty() ? QString()
-            : job.correctionMaskPath.toLower() + QString::number(QFileInfo(job.correctionMaskPath).lastModified().toSecsSinceEpoch()));
+            : job.correctionMaskPath.toLower() + QString::number(QFileInfo(job.correctionMaskPath).lastModified().toSecsSinceEpoch()))
+        .arg(job.uncompressed ? QStringLiteral("u") : QString());
     QHash<QString, QJsonObject> previousEntries;
     {
         QFile manifestFile(job.outputRoot + manifestName);
@@ -911,6 +949,7 @@ QString helpText()
         "  export-graph        write the stock conversion node graph for a title\n"
         "  material-info       dump parsed .bgsm/.bgem fields (textures, scalars, flags)\n"
         "  bake-ao             bake geometry AO from a reference mesh to an image\n"
+        "                      (--list shapes; --shape/--material pick receivers; alpha cards cut out)\n"
         "\n"
         "common options: --json (machine-readable reports), --dry-run (report only),\n"
         "  --texture-root <dir> (explicit source root; editor settings are the fallback)\n");

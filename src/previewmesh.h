@@ -21,6 +21,13 @@ struct PreviewSubmesh {
     QString name;
     int firstIndex = 0;
     int indexCount = 0;
+    // FO4 NIF shape surface (loadStaticNif): the shader's material path
+    // (.bgsm/.bgem), its texture set slot 0, and the NiAlphaProperty test.
+    QString materialPath;
+    QString diffuseTexture;
+    bool alphaTest = false;
+    int alphaThreshold = 128;
+    bool twoSided = false;
 };
 
 struct PreviewMesh {
