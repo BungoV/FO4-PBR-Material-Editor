@@ -374,6 +374,56 @@ int runRepairPaths(const QStringList& args)
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("repair-paths"));
 }
 
+// Points one existing texture slot at another texture (sibling materials sharing one map).
+int runSetSlot(const QStringList& args)
+{
+    const Options options = parseOptions(args, {QStringLiteral("--set"), QStringLiteral("--slot"),
+        QStringLiteral("--path"), QStringLiteral("--texture-root")});
+    const QString setName = options.value(QStringLiteral("--set")).isEmpty() ? QStringLiteral("UV0")
+        : options.value(QStringLiteral("--set"));
+    const QString slot = options.value(QStringLiteral("--slot"));
+    const QString path = options.value(QStringLiteral("--path"));
+    if (slot.isEmpty() || path.isEmpty()) {
+        out() << "usage: pbrm set-slot [--set UV0] --slot <slot key> --path <texture path> [--texture-root <dir>] "
+                 "<files-or-folders...>\n" << Qt::flush;
+        return 2;
+    }
+    if (options.has(QStringLiteral("--texture-root"))
+        && TextureImage::resolvePath(path, effectiveTextureRoot(options)).isEmpty()) {
+        out() << "texture not found under the texture root: " << path << "\n" << Qt::flush;
+        return 1;
+    }
+    const bool dryRun = options.has(QStringLiteral("--dry-run"));
+    const QStringList files = collectMaterialFiles(options.paths);
+    if (files.isEmpty()) { out() << "no .pbrm files found\n" << Qt::flush; return 1; }
+    QVector<Finding> findings;
+    for (const QString& file : files) {
+        Pbr::MaterialDocument document;
+        QString error;
+        if (!document.load(file, &error)) {
+            findings.append({file, true, error});
+            continue;
+        }
+        const QJsonObject set = document.textureSet(setName);
+        if (!set.contains(slot)) {
+            findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": no such slot")});
+            continue;
+        }
+        auto state = Pbr::TextureSlotState::fromJson(set.value(slot).toObject());
+        if (state.path == path) continue;
+        const QString before = state.path;
+        state.path = path;
+        document.setTextureSlot(setName, slot, state);
+        if (!dryRun && !document.save(file, &error)) {
+            findings.append({file, true, QStringLiteral("save failed: ") + error});
+            continue;
+        }
+        findings.append({file, false, (dryRun ? QStringLiteral("would set ") : QStringLiteral("set ")) + setName
+            + QLatin1Char('/') + slot + QStringLiteral(": ") + before + QStringLiteral(" -> ") + path});
+    }
+    return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("set-slot"));
+}
+
 int runExportDefinitions(const QStringList& args)
 {
     const Options options = parseOptions(args, {QStringLiteral("--out")});
@@ -940,6 +990,7 @@ QString helpText()
         "  strip-legacy        remove legacy surface data (groups, response slots, retired keys)\n"
         "  set-setting         set one setting key across materials\n"
         "  repair-paths        re-point broken texture paths by filename\n"
+        "  set-slot            point one texture slot at a given texture (siblings sharing a map)\n"
         "  export-definitions  write the built-in surface state definitions JSON\n"
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"
@@ -963,6 +1014,7 @@ int runVerb(const QString& verb, const QStringList& args)
     if (verb == QLatin1String("strip-legacy")) return runStripLegacy(args);
     if (verb == QLatin1String("set-setting")) return runSetSetting(args);
     if (verb == QLatin1String("repair-paths")) return runRepairPaths(args);
+    if (verb == QLatin1String("set-slot")) return runSetSlot(args);
     if (verb == QLatin1String("export-definitions")) return runExportDefinitions(args);
     if (verb == QLatin1String("export-json")) return runExportJson(args);
     if (verb == QLatin1String("pack")) return runPack(args);
