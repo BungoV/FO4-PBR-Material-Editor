@@ -1,10 +1,6 @@
-# FO4 PBR Material Editor
+# Fusion PBRM Editor
 
-> **⚠️ Work in progress — this tool is not yet meant to be used; it is feature
-> incomplete.** The `.pbrm` material format it authors has no released runtime
-> yet (the Fallout 4 Community Shaders PBR runtime is still in development),
-> so materials created today cannot be loaded by any game. Published for
-> visibility and early feedback only.
+An editor for .pbrm materials, used by Fusion Shaders.
 
 An independent C++20/Qt 6 material authoring application for the Fallout 4
 Community Shaders PBR material system. The UI and data model were written from
@@ -192,7 +188,7 @@ qmake6 PBRMaterialEditor.pro
 mingw32-make -j4
 ```
 
-The executable is written to `bin/PBR Material Editor.exe`. The console
+The executable is written to `bin/Fusion PBRM Editor.exe`. The console
 companion builds from `cli/PbrmCli.pro` the same way and lands at
 `bin/pbrm.exe`.
 

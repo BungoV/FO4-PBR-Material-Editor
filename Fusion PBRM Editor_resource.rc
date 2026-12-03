@@ -1,6 +1,6 @@
 #include <windows.h>
 
-IDI_ICON1	ICON	"E:/Projects/Fo4CommunityShaders/PBRMaterialEditorQt/resources/icons/pbr-material-editor.ico"
+IDI_ICON1	ICON	"E:/Projects/FusionShaders/wt-pbrmed-openpbr1/resources/icons/pbr-material-editor.ico"
 
 VS_VERSION_INFO VERSIONINFO
 	FILEVERSION 0,0,0,0
@@ -23,8 +23,8 @@ VS_VERSION_INFO VERSIONINFO
 				VALUE "FileDescription", "\0"
 				VALUE "FileVersion", "0.0.0.0\0"
 				VALUE "LegalCopyright", "\0"
-				VALUE "OriginalFilename", "PBR Material Editor.exe\0"
-				VALUE "ProductName", "PBR Material Editor\0"
+				VALUE "OriginalFilename", "Fusion PBRM Editor.exe\0"
+				VALUE "ProductName", "Fusion PBRM Editor\0"
 				VALUE "ProductVersion", "0.0.0.0\0"
 				VALUE "InternalName", "\0"
 				VALUE "Comments", "\0"

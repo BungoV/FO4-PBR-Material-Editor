@@ -9,7 +9,7 @@ validated PBRM v4 slice that must be upgraded to v5.
 
 ## What this project is
 
-`PBR Material Editor` — a standalone C++20/Qt 6 authoring tool for the `.pbrm`
+`Fusion PBRM Editor` (formerly PBR Material Editor) — a standalone C++20/Qt 6 authoring tool for the `.pbrm`
 material format that the Fallout 4 Community Shaders fork (FO4CS) consumes.
 Written from scratch; it does not reuse the legacy C# editor. The README covers
 the feature surface; `docs/PBRM-v6.md` is the format spec;
@@ -56,7 +56,7 @@ normal-variance baking into roughness mips on RMAOS exports).
 ## Paths
 
 - Editor source (canonical): `E:\Projects\Fo4CommunityShaders\PBRMaterialEditorQt`
-- Portable build the user launches: `...\PBRMaterialEditorQt\publish\PBR Material Editor.exe`
+- Portable build the user launches: `...\PBRMaterialEditorQt\publish\Fusion PBRM Editor.exe`
   (always re-run `scripts\package.ps1` after builds)
 - GitHub: `https://github.com/BungoV/FO4-PBR-Material-Editor` (GPLv3, WIP)
 - FO4CS runtime repo (campaign #38): `E:\Projects\Fo4CommunityShaders\fallout4-community-shaders`

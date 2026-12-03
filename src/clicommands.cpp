@@ -979,7 +979,7 @@ int runExportGraph(const QStringList& args)
 QString helpText()
 {
     return QStringLiteral(
-        "pbrm — FO4 PBR Material Editor headless companion\n"
+        "pbrm — Fusion PBRM Editor headless companion\n"
         "\n"
         "usage: pbrm <verb> [options] [files or folders...]\n"
         "\n"

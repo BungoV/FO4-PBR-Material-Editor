@@ -477,9 +477,9 @@ void MainWindow::buildMenus()
     view->addAction(tr("Collapse Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(false); });
 
     auto* help = menuBar()->addMenu(tr("&Help"));
-    help->addAction(tr("About PBR Material Editor"), this, [this] {
-        QMessageBox::about(this, tr("About PBR Material Editor"),
-            tr("FO4 PBR Material Editor\n\nIndependent C++20/Qt 6 implementation for authoring experimental PBRM materials and future NifSkope integration.\n\nDeveloped by Bungo + Claude"));
+    help->addAction(tr("About Fusion PBRM Editor"), this, [this] {
+        QMessageBox::about(this, tr("About Fusion PBRM Editor"),
+            tr("Fusion PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders. Independent C++20/Qt 6 implementation.\n\nDeveloped by Bungo + Claude"));
     });
 
     // Build stamp so "which exe am I actually running?" is answerable at a
@@ -1696,12 +1696,12 @@ void MainWindow::updateWindowTitle()
     if (m_workspaceStack && m_workspaceStack->currentIndex() == 1) {
         const QString source = m_convertWorkspace ? m_convertWorkspace->sourceLabel() : QString();
         setWindowTitle(source.isEmpty()
-                ? tr("Material Converter — FO4 PBR Material Editor")
-                : tr("%1 — Material Converter — FO4 PBR Material Editor").arg(source));
+                ? tr("Material Converter — Fusion PBRM Editor")
+                : tr("%1 — Material Converter — Fusion PBRM Editor").arg(source));
         return;
     }
     const QString name = m_document.fileName().isEmpty() ? tr("Untitled") : QFileInfo(m_document.fileName()).fileName();
-    setWindowTitle(tr("%1%2 — FO4 PBR Material Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString()));
+    setWindowTitle(tr("%1%2 — Fusion PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString()));
 }
 
 void MainWindow::updateRecentDirectory(const QString& fileName)

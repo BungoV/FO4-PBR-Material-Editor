@@ -3,7 +3,7 @@
 #include <QCoreApplication>
 #include <QTextStream>
 
-// pbrm — console companion to the FO4 PBR Material Editor. Same core sources
+// pbrm — console companion to the Fusion PBRM Editor. Same core sources
 // as the GUI; console subsystem for clean stdout, exit codes, and piping.
 int main(int argc, char* argv[])
 {

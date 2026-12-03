@@ -1,7 +1,7 @@
 QT += core gui widgets opengl openglwidgets
 CONFIG += c++20 release
 TEMPLATE = app
-TARGET = "PBR Material Editor"
+TARGET = "Fusion PBRM Editor"
 DESTDIR = bin
 OBJECTS_DIR = build/obj
 MOC_DIR = build/moc
