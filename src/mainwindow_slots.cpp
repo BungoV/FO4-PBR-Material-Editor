@@ -367,7 +367,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 enabledWhen(numberField("customRadiusR", "Custom radius R", 1.0, 0.001, 1000.0, 0.01, "Red-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
                 enabledWhen(numberField("customRadiusG", "Custom radius G", 0.35, 0.001, 1000.0, 0.01, "Green-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
                 enabledWhen(numberField("customRadiusB", "Custom radius B", 0.2, 0.001, 1000.0, 0.01, "Blue-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
-                numberField("weight", "Scatter weight", 1.0, 0.0, 4.0, 0.01, "Scales profile-driven scattering."),
+                numberField("weight", "Scatter weight", 1.0, 0.0, 1.0, 0.01, "OpenPBR subsurface_weight: blend from the diffuse base (0) to full subsurface (1)."),
                 numberField("transmission", "Transmission", 0.0, 0.0, 4.0, 0.01, "Scales light passing through the surface."),
                 enabledWhen(colorField("transmissionTint", "Transmission tint", "#FFFFFF", "Multiplies the sampled scatter color for the thin-transmission lobe only, so backlight can be tinted independently of diffusion (e.g. a warm leaf backlight over green diffusion)."), "mode", {"Thin Transmission", "Combined"}),
                 numberField("thickness", "Thickness scale", 1.0, 0.0, 1000.0, 0.01, "Scales the texture or constant thickness.")
