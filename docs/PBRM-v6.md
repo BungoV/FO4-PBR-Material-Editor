@@ -258,17 +258,18 @@ not yet consume.
 | — (thin-walled `subsurface_*`) | — | `transmission` `[0,4]`, default 0, × `transmissionTint` × the scatter tint × thickness | PBRM extension. In OpenPBR's thin-walled mode subsurface becomes diffuse transmission (a Lambert lobe on the back face); `mode` `Thin Transmission` is that lobe with an over-unity strength scale. The default `mode` is `Thin Transmission` on Vegetation and `Diffusion Profile` elsewhere; at `transmission` 0 nothing passes through, in the preview and the runtime alike |
 | `fuzz_weight` | float `[0,1]`, default 0 | `SurfaceEffects` R ("fuzz") | Editor-only |
 | `fuzz_color` | color3 `[0,1]³`, default white | `primarySurfaceEffects` `fuzzColor` (sRGB, default white) | Present (2026-09-17): the albedo of the fuzz itself; it no longer tints the base |
-| `fuzz_roughness` | float `[0,1]`, default 0.5 | `fuzzRoughness` (default 0.6) | Present (2026-09-17): the Zeltner-2022 SGGX fibre sheen through its 32×32 LTC fit; what lies beneath is dimmed by `1 − w·R` |
+| `fuzz_roughness` | float `[0,1]`, default 0.5 | `fuzzRoughness` (default 0.5 since 2026-12-04; was 0.6, and an older file that omits it loads as 0.6) | Present (2026-09-17): the Zeltner-2022 SGGX fibre sheen through its 32×32 LTC fit; what lies beneath is dimmed by `1 − w·R` |
 | `coat_weight` | float `[0,1]`, default 0 | `Clearcoat` A × coat strength | Editor-only |
 | `coat_color` | color3 `[0,1]³` — the **square** of normal-incidence transmittance | `Clearcoat` tint × absorption | Present (2026-09-17): the tint is coat_color, the colour seen at normal incidence, applied as `T^(1/μ_i′ + 1/μ_o′)` over the refracted cosines (preview: incident side at normal incidence) |
 | `coat_roughness` | float `[0,1]`, default 0 | `Clearcoat` B | Present |
 | `coat_roughness_anisotropy` | float `[0,1]`, default 0 | `Clearcoat` `anisotropy` | Present (2026-09-17), stretched along the base tangent |
-| `coat_ior` | float `(0,∞)`, default 1.6 | coat IOR (`F0 = ((η−1)/(η+1))²`) | Present |
+| `coat_ior` | float `(0,∞)`, default 1.6 | `Clearcoat` `ior` (`F0 = ((η−1)/(η+1))²`), default 1.6 since 2026-12-04 (was 1.5; an older file that omits it loads as 1.5) | Present |
 | `coat_darkening` | float `[0,1]`, default 1 | `Clearcoat` `darkening` | Present (2026-09-17): `Δ = (1 − K)/(1 − E_b K)`, `K = lerp(F(ω_o), K_r, r_b)`, `K_r = 1 − (1 − ⟨F⟩)/η²`; 0 boosts the darkening away |
 | — | — | `Clearcoat` RG (coat normal) | Matches `geometry_coat_normal` |
 | `thin_film_weight` | float `[0,1]`, default 0 | `SurfaceEffects` A × iridescence strength | Present (2026-09-17): blends the base Fresnel with and without the film, energy-neutral, above the base and under the coat |
 | `thin_film_thickness` | **micrometres (µm)**, `[0,∞)`, default 0.5 | `SurfaceEffects` B | **Present, and the unit is µm** — see the channel-semantics note above |
-| `thin_film_ior` | float `(0,∞)`, default 1.4 | film IOR | Present |
+| `thin_film_ior` | float `(0,∞)`, default 1.4 | `SurfaceEffects` `filmIor`, default 1.4 since 2026-12-04 (was 1.5; an older file that omits it loads as 1.5) | Present |
+| — (the three default moves above) | — | slot values are sparse, so a default is the meaning of every file that omits the key. The editor writes the OLD value into a loaded coat/effects slot that omits it and the NEW value into a slot made in the session, so every saved coat/effects slot names all three; the runtime's fallbacks (1.5 / 1.5 / 0.6) stay put and never decide an editor-written file | Migration |
 | — (placement) | between coat and base, folded into the Fresnel factor, energy-neutral (spec lines 867/873) | an additive post-shade term above the coat | Different, and known-wrong; scheduled, not fixed here |
 | `emission_luminance` | cd/m² (nits), `[0,∞)`, norm `[0,1000]`, default 0 | `primaryEmissive` `luminance` × the A mask | Present (2026-09-17): nits; the preview maps 100 nits to display white before exposure; a pre-2026-09-17 `intensity` loads as luminance = intensity × 100 |
 | `emission_color` | color3 `[0,∞)³`, default white | `primaryEmissive` RGB (sRGB) | Present; OpenPBR permits values above 1 for HDR textures, ours caps at 1 and puts the headroom in the intensity scalar |

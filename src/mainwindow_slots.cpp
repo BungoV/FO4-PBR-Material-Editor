@@ -319,11 +319,11 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 toggleField("overrideIridescence", "A • Iridescence", true, "Checked uses the constant iridescence override."),
                 numberField("iridescenceFallback", "Iridescence override", 0.0, 0.0, 1.0, 0.005, "Iridescence mask when texture A is overridden or absent."),
                 numberField("fuzzStrength", "Fuzz weight", 1.0, 0.0, 1.0, 0.005, "OpenPBR fuzz_weight scaling the R mask: the fibre sheen lobe (Zeltner 2022) sits above the coat and dims what is beneath by its own albedo."),
-                numberField("fuzzRoughness", "Fuzz roughness", 0.6, 0.0, 1.0, 0.005, "OpenPBR fuzz_roughness: the SGGX fibre roughness of the sheen lobe."),
+                numberField("fuzzRoughness", "Fuzz roughness", 0.5, 0.0, 1.0, 0.005, "OpenPBR fuzz_roughness (default 0.5): the SGGX fibre roughness of the sheen lobe."),
                 colorField("fuzzColor", "Fuzz color", "#FFFFFF", "OpenPBR fuzz_color: the sRGB albedo of the fuzz itself (white fuzz over any base is white); it no longer tints the base."),
                 numberField("glintIntensity", "Glint intensity", 0.0, 0.0, 100.0, 0.01, "Sparse microfacet sparkle masked by G."),
                 numberField("glintScale", "Glint scale", 1.0, 0.001, 10000.0, 0.01, "Spatial frequency of procedural glints."),
-                numberField("filmIor", "Thin-film IOR", 1.5, 1.0, 3.0, 0.001, "IOR of the iridescent thin film."),
+                numberField("filmIor", "Thin-film IOR", 1.4, 1.0, 3.0, 0.001, "OpenPBR thin_film_ior (default 1.4): IOR of the iridescent thin film."),
                 numberField("iridescenceStrength", "Iridescence strength", 0.0, 0.0, 4.0, 0.01, "Angle-dependent thin-film interference masked by A.")
             }));
         add(slot(prefix + "Retroreflection", tr("Retroreflection"), "RETRO", "Linear • R retro mask", QColor(196, 150, 62), false, {},
@@ -506,7 +506,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 numberField("coverage", "Coverage override", 1.0, 0.0, 1.0, 0.005, "Clearcoat mask used when texture A is overridden or absent."),
                 numberField("normalStrength", "Normal strength", 1.0, 0.0, 8.0, 0.01, "Strength of the independent clearcoat normal."),
                 numberField("strength", "Clearcoat strength", 1.0, 0.0, 4.0, 0.01, "Scales the complete clearcoat reflection lobe after texture coverage."),
-                numberField("ior", "Clearcoat IOR", 1.5, 1.0, 3.0, 0.001, "Index of refraction used to derive clearcoat dielectric F0."),
+                numberField("ior", "Clearcoat IOR", 1.6, 1.0, 3.0, 0.001, "OpenPBR coat_ior (default 1.6): index of refraction used to derive clearcoat dielectric F0."),
                 colorField("tint", "Coat tint", "#FFFFFF", "Tints light passing through the coat, darkening and saturating the layers beneath (amber varnish, candy paint). The coat's own reflection stays untinted."),
                 numberField("absorption", "Tint absorption", 1.0, 0.0, 1.0, 0.005, "How strongly the coat tint absorbs light on its way through the coat."),
                 numberField("darkening", "Coat darkening", 1.0, 0.0, 1.0, 0.005, "OpenPBR coat_darkening: 1 is the physical darkening and saturation of the base by light bouncing under the coat, 0 boosts it away."),

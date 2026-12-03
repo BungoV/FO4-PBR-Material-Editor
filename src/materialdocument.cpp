@@ -452,6 +452,52 @@ void migrateV4SurfaceData(QJsonObject* uv0, QJsonObject* uv1, QJsonObject* uv2, 
     }
 }
 
+// OPENPBR DEFAULTS. Slot values are sparse (a key is written only once edited), so a field's default IS its
+// meaning in every file that omits it. Three defaults moved to OpenPBR v1.1's: coat IOR 1.5 -> 1.6, thin-film IOR
+// 1.5 -> 1.4, fuzz roughness 0.6 -> 0.5. On load, a coat or surface-effects slot that omits one gets the OLD value
+// written in (legacy = true), so an existing file keeps its look; on save, a slot that still omits one (a slot made
+// in this session) gets the NEW value (legacy = false). Every saved coat/effects slot therefore names all three, and
+// the runtime's own fallbacks (1.5 / 1.5 / 0.6) never decide a file this editor wrote. Other slots are untouched.
+void pinOpenPbrDefaults(QJsonObject* set, bool legacy)
+{
+    if (!set) return;
+    struct Pin { const char* slotSuffix; const char* key; double oldValue; double newValue; };
+    static const Pin pins[] = {
+        {"Clearcoat", "ior", 1.5, 1.6},
+        {"SurfaceEffects", "filmIor", 1.5, 1.4},
+        {"SurfaceEffects", "fuzzRoughness", 0.6, 0.5},
+    };
+    for (auto it = set->begin(); it != set->end(); ++it) {
+        if (!it.value().isObject()) continue;
+        QJsonObject slot = it.value().toObject();
+        QJsonObject values = slot.value(QStringLiteral("values")).toObject();
+        bool changed = false;
+        for (const Pin& pin : pins) {
+            if (!it.key().endsWith(QLatin1String(pin.slotSuffix))) continue;
+            const QString key = QString::fromLatin1(pin.key);
+            if (values.contains(key)) continue;
+            values.insert(key, legacy ? pin.oldValue : pin.newValue);
+            changed = true;
+        }
+        if (!changed) continue;
+        slot.insert(QStringLiteral("values"), values);
+        it.value() = slot;
+    }
+}
+
+void pinOpenPbrDefaultsInDocument(QJsonObject* uv0, QJsonObject* uv1, QJsonObject* uv2, QJsonObject* resources,
+                                  bool legacy)
+{
+    pinOpenPbrDefaults(uv0, legacy);
+    pinOpenPbrDefaults(uv1, legacy);
+    pinOpenPbrDefaults(uv2, legacy);
+    if (resources && resources->contains(QStringLiteral("Landscape"))) {
+        QJsonObject landscape = resources->value(QStringLiteral("Landscape")).toObject();
+        pinOpenPbrDefaults(&landscape, legacy);
+        resources->insert(QStringLiteral("Landscape"), landscape);
+    }
+}
+
 } // namespace
 
 QString shaderModeName(ShaderMode mode)
@@ -713,15 +759,17 @@ QJsonObject MaterialDocument::toJson() const
     object.insert(QStringLiteral("schemaVersion"), static_cast<int>(Version));
     object.insert(QStringLiteral("shader"), shaderModeName(m_shaderMode));
     object.insert(QStringLiteral("secondaryUvEnabled"), m_secondaryUvEnabled);
-    object.insert(QStringLiteral("primaryUv"), m_uv0);
-    object.insert(QStringLiteral("secondaryUv"), m_uv1);
+    QJsonObject uv0 = m_uv0, uv1 = m_uv1, uv2 = m_uv2;
+    QJsonObject resources = m_resources;
+    pinOpenPbrDefaultsInDocument(&uv0, &uv1, &uv2, &resources, false);
+    object.insert(QStringLiteral("primaryUv"), uv0);
+    object.insert(QStringLiteral("secondaryUv"), uv1);
     // Additive v4 members, written sparsely so pre-tertiary materials keep a
     // byte-identical payload.
     if (m_tertiaryUvEnabled) object.insert(QStringLiteral("tertiaryUvEnabled"), true);
     else object.remove(QStringLiteral("tertiaryUvEnabled"));
-    if (!m_uv2.isEmpty()) object.insert(QStringLiteral("tertiaryUv"), m_uv2);
+    if (!uv2.isEmpty()) object.insert(QStringLiteral("tertiaryUv"), uv2);
     else object.remove(QStringLiteral("tertiaryUv"));
-    QJsonObject resources = m_resources;
     QJsonObject environment = resources.value(QStringLiteral("Environment")).toObject();
     environment.remove(QStringLiteral("fallbackCubemap"));
     if (environment.isEmpty()) resources.remove(QStringLiteral("Environment"));
@@ -810,6 +858,7 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
         m_resources.insert(QStringLiteral("Landscape"), landscape);
     }
     migrateV6FeatureParams(&m_uv0, &m_settings, m_shaderMode);
+    pinOpenPbrDefaultsInDocument(&m_uv0, &m_uv1, &m_uv2, &m_resources, true);
 	m_unknownRoot = object;
 	for (const QString& known : {
 	         QStringLiteral("schema"), QStringLiteral("schemaVersion"), QStringLiteral("shader"),

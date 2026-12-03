@@ -76,7 +76,8 @@
         "overrideGlints": true,
         "glintsFallback": 0.0,
         "fuzzStrength": 0.75,
-        "fuzzRoughness": 0.6
+        "fuzzRoughness": 0.6,
+        "filmIor": 1.5
       }
     }
   },

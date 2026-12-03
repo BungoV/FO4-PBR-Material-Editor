@@ -622,6 +622,53 @@ int main(int argc, char* argv[])
                     QStringLiteral("an authored interior cubemap without the window-mask override key keeps reading its alpha"));
             }
             {
+                // 2026-12-04 OpenPBR defaults: coat ior 1.5 -> 1.6, filmIor 1.5 -> 1.4, fuzzRoughness 0.6 -> 0.5.
+                // A loaded slot that omits one keeps the OLD meaning; a slot made in the session saves the NEW one;
+                // an authored value is never touched; a material without those slots saves byte-identically.
+                QJsonObject pinRoot = v5Root(6, QJsonObject{{QStringLiteral("specularWeight"), 1.0}}, QJsonObject(), true);
+                const QByteArray plainBytes = [&] {
+                    Pbr::MaterialDocument plain;
+                    QString e;
+                    check(plain.fromJson(pinRoot, &e), QStringLiteral("plain v6 document loads: %1").arg(e));
+                    return QJsonDocument(plain.toJson()).toJson();
+                }();
+                check(!plainBytes.contains("filmIor") && !plainBytes.contains("fuzzRoughness") && !plainBytes.contains("Clearcoat"),
+                    QStringLiteral("OpenPBR default pins add nothing to a material without coat/effects slots"));
+                QJsonObject pinPrimary = pinRoot.value(QStringLiteral("primaryUv")).toObject();
+                pinPrimary.insert(QStringLiteral("primaryClearcoat"), QJsonObject{{QStringLiteral("enabled"), true},
+                    {QStringLiteral("values"), QJsonObject{{QStringLiteral("roughness"), 0.2}}}});
+                pinPrimary.insert(QStringLiteral("primarySurfaceEffects"), QJsonObject{{QStringLiteral("enabled"), true},
+                    {QStringLiteral("values"), QJsonObject{{QStringLiteral("fuzzRoughness"), 0.3}}}});
+                pinRoot.insert(QStringLiteral("primaryUv"), pinPrimary);
+                Pbr::MaterialDocument pinned;
+                QString pinError;
+                check(pinned.fromJson(pinRoot, &pinError), QStringLiteral("coat/effects document loads: %1").arg(pinError));
+                const auto coatLoaded = pinned.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryClearcoat")).values;
+                const auto fxLoaded = pinned.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySurfaceEffects")).values;
+                check(coatLoaded.value(QStringLiteral("ior")).toDouble() == 1.5 && fxLoaded.value(QStringLiteral("filmIor")).toDouble() == 1.5,
+                    QStringLiteral("a loaded coat/effects slot that omits ior/filmIor gets the OLD default 1.5 written in"));
+                check(fxLoaded.value(QStringLiteral("fuzzRoughness")).toDouble() == 0.3,
+                    QStringLiteral("an authored fuzzRoughness is kept, not pinned"));
+                Pbr::MaterialDocument again;
+                check(again.fromJson(pinned.toJson(), &pinError)
+                        && again.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryClearcoat")).values.value(QStringLiteral("ior")).toDouble() == 1.5,
+                    QStringLiteral("the pinned old coat ior survives save and reload"));
+                // A slot made in the session (not loaded) saves the new defaults.
+                QJsonObject freshRoot = v5Root(6, QJsonObject{{QStringLiteral("specularWeight"), 1.0}}, QJsonObject(), true);
+                Pbr::MaterialDocument fresh;
+                check(fresh.fromJson(freshRoot, &pinError), QStringLiteral("fresh document loads: %1").arg(pinError));
+                Pbr::TextureSlotState enabledSlot;
+                enabledSlot.enabled = true;
+                fresh.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySurfaceEffects"), enabledSlot);
+                fresh.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryClearcoat"), enabledSlot);
+                const QJsonObject savedUv = fresh.toJson().value(QStringLiteral("primaryUv")).toObject();
+                const QJsonObject savedFx = savedUv.value(QStringLiteral("primarySurfaceEffects")).toObject().value(QStringLiteral("values")).toObject();
+                const QJsonObject savedCoat = savedUv.value(QStringLiteral("primaryClearcoat")).toObject().value(QStringLiteral("values")).toObject();
+                check(savedCoat.value(QStringLiteral("ior")).toDouble() == 1.6 && savedFx.value(QStringLiteral("filmIor")).toDouble() == 1.4
+                        && savedFx.value(QStringLiteral("fuzzRoughness")).toDouble() == 0.5,
+                    QStringLiteral("a coat/effects slot made in the session saves the OpenPBR defaults 1.6 / 1.4 / 0.5"));
+            }
+            {
                 // 2026-09-17: emission is luminance in nits; intensity x 100.
                 QJsonObject nitsRoot = v5Root(6, QJsonObject{{QStringLiteral("specularWeight"), 1.0}}, QJsonObject(), true);
                 QJsonObject nitsPrimary = nitsRoot.value(QStringLiteral("primaryUv")).toObject();
