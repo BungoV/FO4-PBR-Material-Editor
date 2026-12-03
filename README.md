@@ -173,9 +173,9 @@ scratch for this project and do not depend on Bethesda's Material Editor.
   an authored-overrides comparison page, Ctrl+Backspace field reset,
   expert-mode overrides, and root-relative portable paths.
 
-The editor defines and previews authoring data. Community Shaders runtime
-binding, animated/skinned NIF evaluation, and Creation Kit integration remain
-separate follow-up work.
+The editor defines and previews authoring data; Fusion Shaders renders the
+saved materials in game. Animated/skinned NIF evaluation and Creation Kit
+integration remain separate follow-up work.
 
 ## Build
 
@@ -269,9 +269,8 @@ See [docs/PBRM-v6.md](docs/PBRM-v6.md). Version 6 replaces the authored dielectr
 behavior out of materials into runtime-owned definitions
 ([docs/SurfaceStates-Architecture.md](docs/SurfaceStates-Architecture.md)):
 materials carry physical maps — porosity in RMAOS alpha, signed curvature in
-Normal alpha — and v4 files load through an in-memory migration. The
-prototype-format license continues: breaking changes remain possible before
-runtime integration.
+Normal alpha — and v4 files load through an in-memory migration. The Fusion
+Shaders runtime reads versions 4, 5 and 6.
 
 ## Changelog
 
