@@ -746,10 +746,16 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     }
     {
         const auto state=stateFor(QStringLiteral("Subsurface"));const QVector3D color=jsonColor(state.values,"scatterTint","#FFFFFF");const float useColor=used(state.values,"overrideScatterTint");
-        addSpecial(SubsurfaceLayer,QStringLiteral("Subsurface"),QVector4D(color,numberValue(state.values,"thicknessValue",1)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideThicknessValue")));
+        // Layout v2: A is the weight, thickness is Subsurface Params G. The preview takes the params constant
+        // (1 when that input is off) and does not sample the weight or params maps (the runtime does).
+        const bool layoutV2=state.values.value(QStringLiteral("layout")).toString()==QStringLiteral("Layout v2");
+        const auto params=stateFor(QStringLiteral("SubsurfaceParams"));
+        const float v2Thickness=params.enabled?numberValue(params.values,"thicknessValue",1):1.0f;
+        addSpecial(SubsurfaceLayer,QStringLiteral("Subsurface"),QVector4D(color,layoutV2?v2Thickness:numberValue(state.values,"thicknessValue",1)),
+            QVector4D(useColor,useColor,useColor,layoutV2?1.0f:used(state.values,"overrideThicknessValue")));
         // Authored SSS thickness always wins; the convex-curvature proxy only
         // stands in when the alpha is not texture-authored.
-        m_sssAlphaAuthored=state.enabled&&!state.path.trimmed().isEmpty()
+        m_sssAlphaAuthored=!layoutV2&&state.enabled&&!state.path.trimmed().isEmpty()
             &&!boolValue(state.values,QStringLiteral("overrideThicknessValue"),false);
     }
     {
@@ -4956,7 +4962,9 @@ void PbrPreviewGL::renderPathTraced(int pixelWidth, int pixelHeight)
             : (profile == QStringLiteral("Plant") ? QVector3D(.42f, .8f, .28f)
             : (profile == QStringLiteral("Custom") ? jsonColor(subsurface, QStringLiteral("customScatterColor"), QStringLiteral("#FFB39D"))
             : QVector3D(1, .55f, .42f))));
-        m_traceProgram->setUniformValue("uSubsurfaceProfileColor", profileColor);
+        // Layout v2: the profile no longer tints (its colour is baked into scatterTint by the migration).
+        const bool sssLayoutV2 = subsurface.value(QStringLiteral("layout")).toString() == QStringLiteral("Layout v2");
+        m_traceProgram->setUniformValue("uSubsurfaceProfileColor", sssLayoutV2 ? QVector3D(1, 1, 1) : profileColor);
         m_traceProgram->setUniformValue("uSubsurfaceWeight", float(subsurface.value(QStringLiteral("weight")).toDouble(1.0)));
         m_traceProgram->setUniformValue("uSubsurfaceTransmission", float(subsurface.value(QStringLiteral("transmission")).toDouble(0.0)));
         m_traceProgram->setUniformValue("uTransmissionTint", jsonColor(subsurface, QStringLiteral("transmissionTint"), QStringLiteral("#FFFFFF")));
@@ -5271,7 +5279,10 @@ void PbrPreviewGL::paintGL()
     const QString dynamicBlend=dynamic.value(QStringLiteral("blend")).toString(QStringLiteral("Reoriented"));m_program->setUniformValue("uDynamicBlend",dynamicBlend==QStringLiteral("Whiteout")?1:(dynamicBlend==QStringLiteral("Linear")?2:0));
     m_program->setUniformValue("uDynamicDriverValue",float(dynamic.value(QStringLiteral("constantValue")).toDouble(1.0)));m_program->setUniformValue("uDynamicInputMin",float(dynamic.value(QStringLiteral("minimum")).toDouble(0.0)));m_program->setUniformValue("uDynamicInputMax",float(dynamic.value(QStringLiteral("maximum")).toDouble(1.0)));m_program->setUniformValue("uDynamicInvert",dynamic.value(QStringLiteral("invert")).toBool(false));m_program->setUniformValue("uDynamicStrength",numberValue(slot(QStringLiteral("DynamicNormal")).values,QStringLiteral("strength"),1.0f));
     const auto subsurfaceState=slot(QStringLiteral("Subsurface"));const QJsonObject subsurface=subsurfaceState.values;const QString subsurfaceMode=subsurfaceState.enabled?subsurface.value(QStringLiteral("mode")).toString(m_document.shaderMode()==Pbr::ShaderMode::VegetationSurface?QStringLiteral("Thin Transmission"):QStringLiteral("Diffusion Profile")):QStringLiteral("Disabled");m_program->setUniformValue("uSubsurfaceMode",subsurfaceMode==QStringLiteral("Diffusion Profile")?1:(subsurfaceMode==QStringLiteral("Thin Transmission")?2:(subsurfaceMode==QStringLiteral("Combined")?3:0)));
-    const QString profile=subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));QVector3D profileColor=profile==QStringLiteral("Wax")?QVector3D(1,.72,.4):(profile==QStringLiteral("Flesh")?QVector3D(1,.3,.22):(profile==QStringLiteral("Plant")?QVector3D(.42,.8,.28):(profile==QStringLiteral("Custom")?jsonColor(subsurface,QStringLiteral("customScatterColor"),QStringLiteral("#FFB39D")):QVector3D(1,.55,.42))));m_program->setUniformValue("uSubsurfaceProfileColor",profileColor);
+    const QString profile=subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));QVector3D profileColor=profile==QStringLiteral("Wax")?QVector3D(1,.72,.4):(profile==QStringLiteral("Flesh")?QVector3D(1,.3,.22):(profile==QStringLiteral("Plant")?QVector3D(.42,.8,.28):(profile==QStringLiteral("Custom")?jsonColor(subsurface,QStringLiteral("customScatterColor"),QStringLiteral("#FFB39D")):QVector3D(1,.55,.42))));
+    // Layout v2: the profile no longer tints (baked into scatterTint by the migration).
+    if(subsurface.value(QStringLiteral("layout")).toString()==QStringLiteral("Layout v2"))profileColor=QVector3D(1,1,1);
+    m_program->setUniformValue("uSubsurfaceProfileColor",profileColor);
     m_program->setUniformValue("uSubsurfaceWeight",float(subsurface.value(QStringLiteral("weight")).toDouble(1.0)));m_program->setUniformValue("uSubsurfaceTransmission",float(subsurface.value(QStringLiteral("transmission")).toDouble(0.0)));m_program->setUniformValue("uTransmissionTint",jsonColor(subsurface,QStringLiteral("transmissionTint"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uSubsurfaceThickness",numberValue(subsurface,QStringLiteral("thickness"),1.0f));
     const auto fxState=slot(QStringLiteral("SurfaceEffects"));m_program->setUniformValue("uDiffuseRoughness",numberValue(slot(QStringLiteral("BaseColor")).values,QStringLiteral("diffuseRoughness"),0));const float fxOn=fxState.enabled?1.0f:0.0f;
     m_program->setUniformValue("uFuzzStrength",fxOn*numberValue(fxState.values,QStringLiteral("fuzzStrength"),1));m_program->setUniformValue("uFuzzRoughness",numberValue(fxState.values,QStringLiteral("fuzzRoughness"),.5f));m_program->setUniformValue("uFuzzColor",jsonColor(fxState.values,QStringLiteral("fuzzColor"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uGlintIntensity",fxOn*numberValue(fxState.values,QStringLiteral("glintIntensity"),0));m_program->setUniformValue("uGlintScale",numberValue(fxState.values,QStringLiteral("glintScale"),1));m_program->setUniformValue("uFilmIor",numberValue(fxState.values,QStringLiteral("filmIor"),1.4f));m_program->setUniformValue("uIridescenceStrength",fxOn*numberValue(fxState.values,QStringLiteral("iridescenceStrength"),0));

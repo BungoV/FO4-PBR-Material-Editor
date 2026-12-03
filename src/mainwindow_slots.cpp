@@ -355,12 +355,14 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
     }
 
     if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::VegetationSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
-        add(slot(prefix + "Subsurface", tr("Subsurface Scattering / Transmission"), "SS", "Linear • RGB scatter tint / A thickness", QColor(202, 96, 91), false, {},
-            "Subsurface diffusion, thin transmission, or both. The feature is on while this input is enabled, with or without a map.", {
+        add(slot(prefix + "Subsurface", tr("Subsurface Scattering / Transmission"), "SS", "v1: Linear RGB scatter tint / A thickness • v2: sRGB RGB colour / A weight", QColor(202, 96, 91), false, {},
+            "Subsurface diffusion, thin transmission, or both. The feature is on while this input is enabled, with or without a map. Channel layout v2 (Fusion Shaders 2026-12-04+) makes A the subsurface weight and moves thickness to Subsurface Params G; the file then requires standard.subsurface 2.", {
+                choiceField("layout", "Channel layout", "Layout v1", {"Layout v1", "Layout v2"}, "Layout v1: RGB linear scatter tint, A thickness, the profile colour multiplies the tint. Layout v2: RGB sRGB subsurface colour, A weight, thickness/anisotropy on Subsurface Params; the profile only sets the radius. Switching does not convert values or maps: use pbrm migrate --subsurface-v2 for constants."),
                 toggleField("overrideScatterTint", "RGB • Scatter tint", true, "Checked replaces sampled scatter tint with a constant."),
                 colorField("scatterTint", "Scatter tint override", "#FFFFFF", "Constant scatter or transmission tint."),
-                toggleField("overrideThicknessValue", "A • Thickness", true, "Checked replaces sampled thickness with a constant."),
-                numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness."),
+                enabledWhen(toggleField("overrideThicknessValue", "A • Thickness (layout v1)", true, "Checked replaces sampled thickness with a constant."), "layout", {"Layout v1"}),
+                enabledWhen(numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness (layout v1; v2 uses Subsurface Params)."), "layout", {"Layout v1"}),
+                enabledWhen(toggleField("overrideWeight", "A • Weight (layout v2)", true, "Checked uses the constant Scatter weight; unchecked reads the weight from the map's alpha."), "layout", {"Layout v2"}),
                 choiceField("mode", "Mode", mode == Pbr::ShaderMode::VegetationSurface ? "Thin Transmission" : "Diffusion Profile", {"Diffusion Profile", "Thin Transmission", "Combined"}, "Thick diffusion, thin transmission, or both."),
                 choiceField("profile", "Diffusion profile", "Skin", {"Skin", "Wax", "Flesh", "Plant", "Custom"}, "Profile defining wavelength-dependent scatter radius."),
                 enabledWhen(colorField("customScatterColor", "Custom scatter color", "#FFB39D", "Wavelength tint used when Diffusion profile is Custom."), "profile", {"Custom"}),
@@ -372,6 +374,20 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 enabledWhen(colorField("transmissionTint", "Transmission tint", "#FFFFFF", "Multiplies the sampled scatter color for the thin-transmission lobe only, so backlight can be tinted independently of diffusion (e.g. a warm leaf backlight over green diffusion)."), "mode", {"Thin Transmission", "Combined"}),
                 numberField("thickness", "Thickness scale", 1.0, 0.0, 1000.0, 0.01, "Scales the texture or constant thickness.")
             }));
+        // Layout v2 only (docs/PBRM-v6.md "Subsurface layout v2"); a v1 file ignores it.
+        add(slot(prefix + "SubsurfaceParams", tr("Subsurface Params (layout v2)"), "SSP", "Linear • R radius / G thickness / B anisotropy / A reserved", QColor(184, 86, 104), false, {},
+            "Per-pixel subsurface parameters for channel layout v2. Disabled means thickness 1 and isotropic scattering. Fusion Shaders renders thickness and anisotropy (anisotropy on the thin-transmission lobe); radius is saved but not rendered yet.", {
+                toggleField("overrideRadius", "R • Radius", true, "Checked uses the constant radius. Saved, not rendered by Fusion Shaders yet."),
+                numberField("radius", "Radius override", 1.0, 0.0, 1.0, 0.005, "Constant radius multiplier, scaled by Max radius."),
+                toggleField("overrideThicknessValue", "G • Thickness", true, "Checked uses the constant thickness."),
+                numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness."),
+                toggleField("overrideAnisotropy", "B • Anisotropy", true, "Checked uses the constant anisotropy."),
+                numberField("anisotropy", "Anisotropy override", 0.5, 0.0, 1.0, 0.005, "OpenPBR subsurface_scatter_anisotropy stored 0-1: g = 2a - 1, 0.5 isotropic. Forward scattering (above 0.5) strengthens thin transmission by 1 + g."),
+                numberField("maxRadius", "Max radius", 1.0, 0.0, 1000.0, 0.01, "Scales the radius channel. Saved, not rendered yet."),
+                numberField("radiusScaleR", "Radius scale R", 1.0, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale red. Saved, not rendered yet."),
+                numberField("radiusScaleG", "Radius scale G", 0.5, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale green. Saved, not rendered yet."),
+                numberField("radiusScaleB", "Radius scale B", 0.25, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale blue. Saved, not rendered yet.")
+            }, {"R", "G", "B"}));
     }
     if (mode == Pbr::ShaderMode::HairSurface || all) {
         add(slot(prefix + "HairDirection", tr("Hair Direction"), "FLOW", "Linear • RG tangent flow / B lobe shift / A scatter", QColor(142, 104, 73), true, {},

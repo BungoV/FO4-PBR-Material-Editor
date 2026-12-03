@@ -87,6 +87,17 @@ public:
     QJsonObject toJson() const;
     bool fromJson(const QJsonObject& object, QString* error = nullptr);
 
+    // Subsurface layout v2 (docs/PBRM-v6.md "Subsurface layout v2"). The layout is the editor-only
+    // primarySubsurface value `layout` ("Layout v1" / "Layout v2", absent = v1). It is never saved:
+    // toJson writes the root requirement standard.subsurface 2 for v2 instead, and fromJson sets
+    // `layout` back from that requirement. The Fusion Shaders runtime reads v2 from 2026-12-04 on.
+    static constexpr int SubsurfaceLayoutRequirement = 2;
+    int subsurfaceLayout() const;
+    // Constants-only migration v1 -> v2: bakes the v1 profile colour into scatterTint, moves the
+    // constant thickness to primarySubsurfaceParams and switches the layout. A slot that samples
+    // its map (RGB or A) is refused with a reason: the texture repack is not written yet.
+    bool upgradeSubsurfaceLayoutV2(QString* reason = nullptr);
+
 private:
     ShaderMode m_shaderMode = ShaderMode::StandardSurface;
     bool m_secondaryUvEnabled = false;

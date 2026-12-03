@@ -2801,6 +2801,96 @@ int main(int argc, char* argv[])
 	check(!rejected.fromJson(invalidRequirements, &error),
 	    QStringLiteral("non-integer capability requirements are rejected"));
 
+    {
+        // Subsurface layout v2 (docs/PBRM-v6.md "Subsurface layout v2").
+        const auto srgbCode = [](double linear) {
+            const double c = std::clamp(linear, 0.0, 1.0);
+            const double e = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+            return int(std::lround(e * 255.0));
+        };
+        const auto toLinear = [](int code) {
+            const double c = code / 255.0;
+            return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        };
+        Pbr::MaterialDocument v1;
+        v1.setShaderMode(Pbr::ShaderMode::AdvancedSubsurface);
+        Pbr::TextureSlotState sss;
+        sss.enabled = true;
+        sss.values = QJsonObject{{QStringLiteral("scatterTint"), QStringLiteral("#F2A38F")},
+            {QStringLiteral("weight"), 0.8}, {QStringLiteral("thickness"), 1.0},
+            {QStringLiteral("thicknessValue"), 0.6}, {QStringLiteral("profile"), QStringLiteral("Skin")}};
+        v1.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), sss);
+        const QJsonObject v1Json = v1.toJson();
+        check(!v1Json.contains(QStringLiteral("requirements")), QStringLiteral("a layout v1 subsurface writes no requirement"));
+        check(v1.subsurfaceLayout() == 1, QStringLiteral("subsurface layout defaults to v1"));
+        Pbr::MaterialDocument v1Reloaded;
+        check(v1Reloaded.fromJson(v1Json, &error) && v1Reloaded.toJson() == v1Json,
+            QStringLiteral("a layout v1 subsurface round-trips unchanged"));
+
+        Pbr::MaterialDocument v2 = v1;
+        QString reason;
+        check(v2.upgradeSubsurfaceLayoutV2(&reason), QStringLiteral("constants-only subsurface upgrades to layout v2"));
+        check(v2.subsurfaceLayout() == 2, QStringLiteral("upgrade switches the layout to v2"));
+        const QJsonObject v2Json = v2.toJson();
+        check(v2Json.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.subsurface")).toInt() == 2,
+            QStringLiteral("layout v2 writes requirements standard.subsurface 2"));
+        const QJsonObject savedSss = v2Json.value(QStringLiteral("primaryUv")).toObject().value(QStringLiteral("primarySubsurface")).toObject();
+        check(!QJsonDocument(savedSss).toJson().contains("layout"), QStringLiteral("the editor-only layout value is never saved"));
+        const Pbr::TextureSlotState upgraded = v2.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
+        const QString hex = upgraded.values.value(QStringLiteral("scatterTint")).toString();
+        const double profile[3] = {1.0, 0.55, 0.42};
+        const int source[3] = {0xF2, 0xA3, 0x8F};
+        bool bakedOk = hex.size() == 7;
+        for (int i = 0; bakedOk && i < 3; ++i) {
+            const int got = hex.mid(1 + 2 * i, 2).toInt(nullptr, 16);
+            bakedOk = std::abs(got - srgbCode(toLinear(source[i]) * profile[i])) <= 1;
+        }
+        check(bakedOk, QStringLiteral("upgrade bakes the profile colour into scatterTint within one 8-bit step: ") + hex);
+        check(!upgraded.values.contains(QStringLiteral("thicknessValue")),
+            QStringLiteral("upgrade removes the v1 A thickness constant"));
+        const Pbr::TextureSlotState params = v2.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
+        check(params.enabled && std::abs(params.values.value(QStringLiteral("thicknessValue")).toDouble() - 0.6) < 1e-9,
+            QStringLiteral("upgrade moves the thickness constant to primarySubsurfaceParams"));
+        check(std::abs(upgraded.values.value(QStringLiteral("weight")).toDouble() - 0.8) < 1e-9,
+            QStringLiteral("upgrade keeps the weight constant"));
+        Pbr::MaterialDocument v2Reloaded;
+        check(v2Reloaded.fromJson(v2Json, &error) && v2Reloaded.subsurfaceLayout() == 2 && v2Reloaded.toJson() == v2Json,
+            QStringLiteral("layout v2 round-trips through the requirement"));
+        check(v2.upgradeSubsurfaceLayoutV2(), QStringLiteral("upgrading a layout v2 material again is a no-op"));
+        check(v2.toJson() == v2Json, QStringLiteral("a second upgrade changes nothing"));
+
+        // Switching back to v1 drops the requirement but keeps other requirements.
+        QJsonObject mixed = v2Json;
+        QJsonObject mixedRequirements = mixed.value(QStringLiteral("requirements")).toObject();
+        mixedRequirements.insert(QStringLiteral("standard.clearcoat"), 1);
+        mixed.insert(QStringLiteral("requirements"), mixedRequirements);
+        Pbr::MaterialDocument back;
+        check(back.fromJson(mixed, &error), QStringLiteral("mixed requirements load"));
+        Pbr::TextureSlotState backSss = back.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
+        backSss.values.insert(QStringLiteral("layout"), QStringLiteral("Layout v1"));
+        back.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), backSss);
+        check(back.toJson().value(QStringLiteral("requirements")).toObject()
+                == QJsonObject{{QStringLiteral("standard.clearcoat"), 1}},
+            QStringLiteral("layout v1 removes only the subsurface requirement"));
+
+        // A slot that samples its map stays v1 with a reason.
+        for (const char* sampled : {"overrideScatterTint", "overrideThicknessValue"}) {
+            Pbr::MaterialDocument mapped = v1;
+            Pbr::TextureSlotState mappedSss = sss;
+            mappedSss.path = QStringLiteral("Textures\\Test\\Skin_SSS.dds");
+            mappedSss.values.insert(QLatin1String(sampled), false);
+            mapped.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), mappedSss);
+            const QJsonObject before = mapped.toJson();
+            QString mappedReason;
+            check(!mapped.upgradeSubsurfaceLayoutV2(&mappedReason) && !mappedReason.isEmpty(),
+                QStringLiteral("a subsurface slot sampling its map is refused: ") + QLatin1String(sampled));
+            check(mapped.toJson() == before && mapped.subsurfaceLayout() == 1,
+                QStringLiteral("a refused upgrade leaves the material untouched: ") + QLatin1String(sampled));
+        }
+        Pbr::MaterialDocument none;
+        check(!none.upgradeSubsurfaceLayoutV2(), QStringLiteral("no subsurface input: nothing to upgrade"));
+    }
+
     QFile trailing(directory.filePath(QStringLiteral("trailing.pbrm")));
     const QByteArray trailingBytes = envelopeFor(document.toJson()) + QByteArrayLiteral("extra");
     check(trailing.open(QIODevice::WriteOnly) && trailing.write(trailingBytes) == trailingBytes.size(),

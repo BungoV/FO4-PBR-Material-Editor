@@ -1480,10 +1480,13 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
             {{"scatterTint", QStringLiteral("#F2A38F")}, {"weight", 0.8}, {"thickness", 1.0},
                 {"mode", QStringLiteral("Combined")}, {"profile", QStringLiteral("Skin")}});
+        // Templates start on subsurface layout v2 with the v1 look (the profile colour baked in).
+        m_document.upgradeSubsurfaceLayoutV2();
     } else if (templateName == QStringLiteral("Vegetation")) {
         m_document.setShaderMode(Pbr::ShaderMode::VegetationSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
             {{"scatterTint", QStringLiteral("#A9C779")}, {"weight", 0.45}, {"thickness", 0.35}});
+        m_document.upgradeSubsurfaceLayoutV2();
         m_document.setSetting(QStringLiteral("Vegetation/Profile"), QStringLiteral("profile"), QStringLiteral("Leaves"));
     } else if (templateName == QStringLiteral("Hair")) {
         m_document.setShaderMode(Pbr::ShaderMode::HairSurface);

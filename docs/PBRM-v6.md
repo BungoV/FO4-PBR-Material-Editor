@@ -252,9 +252,9 @@ not yet consume.
 | `transmission_scatter`, `transmission_scatter_anisotropy` | — | — | Absent |
 | `transmission_dispersion_scale`, `transmission_dispersion_abbe_number` | — | — | Absent by design (a deferred G-buffer has no wavelength dimension) |
 | `subsurface_weight` | float `[0,1]`, default 0 | `primarySubsurface` `weight`, `[0,1]`, default 1 while the input is enabled (a disabled input is weight 0) | Present (OPENPBR1, 2026-12-03: the range was `[0,4]`; the runtime clamps a larger migrated value to 1). The diffusion coverage the runtime blurs is `weight × thickness × thickness scale`, clamped to 1 |
-| `subsurface_color` | color3 `[0,1]³`, default 0.8 grey | `primarySubsurface` RGB × the profile tint | Different meaning: OpenPBR constrains it as a single-scatter albedo, ours tints a screen-space blur |
+| `subsurface_color` | color3 `[0,1]³`, default 0.8 grey | `primarySubsurface` RGB × the profile tint (layout v1); the sRGB RGB alone (layout v2) | Different meaning: OpenPBR constrains it as a single-scatter albedo, ours tints a screen-space blur |
 | `subsurface_radius` × `subsurface_radius_scale` | length per channel, default 1 × (1, 0.5, 0.25) | `profile` (Skin/Wax/Flesh/Plant) or `customRadiusR/G/B` | Different: the runtime blur radius is one global screen-space width per material class (`[SubsurfaceScattering]`), not a per-material world-space mean free path; `customRadiusR/G/B` play `subsurface_radius_scale` in the preview only. Approximation, not a gap the format can close in a deferred G-buffer with no radius channel |
-| `subsurface_scatter_anisotropy` | float `[−1,1]` | — | Absent by design (a Gaussian-sum blur has no phase function) |
+| `subsurface_scatter_anisotropy` | float `[−1,1]` | layout v2: `primarySubsurfaceParams` B / `anisotropy` (g encoded 0..1) | Partial (2026-12-04): the thin-transmission lobe scales by `1 + g`; the diffusion blur has no phase function and ignores it. Layout v1 has no anisotropy |
 | — (thin-walled `subsurface_*`) | — | `transmission` `[0,4]`, default 0, × `transmissionTint` × the scatter tint × thickness | PBRM extension. In OpenPBR's thin-walled mode subsurface becomes diffuse transmission (a Lambert lobe on the back face); `mode` `Thin Transmission` is that lobe with an over-unity strength scale. The default `mode` is `Thin Transmission` on Vegetation and `Diffusion Profile` elsewhere; at `transmission` 0 nothing passes through, in the preview and the runtime alike |
 | `fuzz_weight` | float `[0,1]`, default 0 | `SurfaceEffects` R ("fuzz") | Editor-only |
 | `fuzz_color` | color3 `[0,1]³`, default white | `primarySurfaceEffects` `fuzzColor` (sRGB, default white) | Present (2026-09-17): the albedo of the fuzz itself; it no longer tints the base |
@@ -322,6 +322,41 @@ essential to interpreting the material must declare a requirement. A consumer
 that does not provide the named capability at the required version keeps the
 PBRM document valid but must fail closed instead of partially rendering it.
 The initial runtime provides `standard.primaryUv` version `1`.
+Fusion Shaders from 2026-12-04 also provides `standard.subsurface` version `2`
+(below); the editor writes it only for a layout v2 material.
+
+### Subsurface layout v2
+
+`requirements: {"standard.subsurface": 2}` switches `primarySubsurface` to the
+v2 channel layout and adds the `primarySubsurfaceParams` input. Without the
+requirement (or at 1) the file is layout v1, unchanged. An older runtime that
+does not know version 2 fails the material closed instead of reading the
+channels with the v1 meaning.
+
+| Input / channel | Layout v1 | Layout v2 |
+|---|---|---|
+| `primarySubsurface` RGB | linear scatter tint × the profile colour | sRGB subsurface colour; the profile sets the radius only (no tint) |
+| `primarySubsurface` A | thickness (`overrideThicknessValue` / `thicknessValue`) | subsurface weight, multiplies `weight` (`overrideWeight` checked = constant, the default) |
+| `primarySubsurfaceParams` R | — | radius (`overrideRadius` / `radius`): saved, not rendered yet |
+| `primarySubsurfaceParams` G | — | thickness (`overrideThicknessValue` / `thicknessValue`, default 1) |
+| `primarySubsurfaceParams` B | — | anisotropy g encoded 0..1 (`overrideAnisotropy` / `anisotropy`, default 0.5 = isotropic) |
+| `primarySubsurfaceParams` extra | — | `maxRadius`, `radiusScaleR/G/B` (OpenPBR `subsurface_radius_scale`, saved for later) |
+
+- Diffusion coverage: `weight × A weight × thickness × thickness scale`. The
+  thin lobe uses `thickness × thickness scale` (no weight, as in v1) and its
+  strength × `(1 + g)`, g = `anisotropy × 2 − 1`.
+- A disabled `primarySubsurfaceParams` input means thickness 1 and g 0.
+- The editor-only value `layout` (`Layout v1`/`Layout v2`) on
+  `primarySubsurface` drives the UI; it is never saved, the requirement is.
+- Migration: `pbrm migrate --subsurface-v2` (and the Skin/Vegetation
+  templates) bake the linear scatter tint × profile colour into the sRGB
+  `scatterTint` (the nearest 8-bit code, within one step) and move
+  `thicknessValue` to `primarySubsurfaceParams`. A slot that samples its map
+  (RGB or A) is reported and kept on v1: the texture repack (A to
+  `primarySubsurfaceParams` G, RGB re-encode) is not written yet.
+- Preview: the profile stops tinting and the params thickness constant is
+  used; the A weight and the params maps are not sampled by the preview (the
+  runtime samples both).
 
 ## Minimal Standard runtime slice
 

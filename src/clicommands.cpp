@@ -221,6 +221,15 @@ int runMigrate(const QStringList& args)
             findings.append({file, true, QStringLiteral("v6 texture repack failed: ") + repackError});
             continue;
         }
+        // Opt-in: subsurface layout v2 (docs/PBRM-v6.md). Constants only; a slot that samples its map
+        // keeps layout v1 and is reported, never half-converted.
+        if (options.has(QStringLiteral("--subsurface-v2"))
+            && document.textureSet(QStringLiteral("UV0")).contains(QStringLiteral("primarySubsurface"))
+            && document.subsurfaceLayout() != 2) {
+            QString reason;
+            if (!document.upgradeSubsurfaceLayoutV2(&reason))
+                findings.append({file, false, QStringLiteral("subsurface layout v2 skipped: ") + reason});
+        }
         for (const QString& line : repackReport) findings.append({file, false, line});
         const QByteArray current = rawPayload(file);
         const QByteArray next = QJsonDocument(document.toJson()).toJson(QJsonDocument::Compact);
@@ -986,6 +995,7 @@ QString helpText()
         "verbs:\n"
         "  validate            check materials (same findings as the GUI validation)\n"
         "  migrate             re-save materials on the current schema (v4/v5 -> v6); repacks v5 F0 and tint alphas beside a .v5.bak\n"
+        "                      --subsurface-v2: also move constants-only subsurface slots to layout v2 (mapped slots are reported, kept v1)\n"
         "  extract-states      write legacy per-material states to definitions JSON sidecars\n"
         "  strip-legacy        remove legacy surface data (groups, response slots, retired keys)\n"
         "  set-setting         set one setting key across materials\n"
