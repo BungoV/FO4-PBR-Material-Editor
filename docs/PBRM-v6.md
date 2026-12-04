@@ -433,6 +433,29 @@ These are parser/cache feature bits, not the older BGSM CB2 sentinel. Secondary
 UV, specialized shaders, and other sockets remain parseable authoring data but
 are outside the first runtime binding slice.
 
+### Tint mask
+
+`primaryTintMask` (Standard and Advanced Subsurface) is read by Fusion Shaders
+from 2026-12-04 (its `docs/PBRM-RUNTIME.md` "Tint mask"). No requirement: an
+older runtime ignores the slot. Keys in `values`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `overrideMaskR..A` | true | true = constant `maskR..A`; false = sample that channel of the linear mask texture |
+| `maskR..A` | 0 | constant mask, 0-1 |
+| `colorR..A` | `#FFFFFF` | sRGB tint colour per channel |
+| `overlap` | `Normalize` | `Normalize` (divide by the sum when it passes 1), `Add`, `Priority RGBA` (R first, each later channel only takes what is left) |
+| `animation` | `None` | `None`, `Hue Cycle` (hue turns once per period about the grey axis), `Color Cycle` (eases colour -> second colour -> colour once per period) |
+| `animationPeriod` | 10 | seconds per cycle, 0.1-600 |
+| `animateR..A` | false | which channels animate |
+| `colorR2..A2` | `#FFFFFF` | Color Cycle's second colour |
+
+Formula (runtime and preview): base x prod_i lerp(1, linear(colour_i), mask_i)
+after the overlap rule. White or zero-mask channels change nothing. Not read by
+the runtime yet: per-reference colours from an OMOD (.recx), `Free`/`Choice`
+colour modes. The runtime reads a mask without alpha as A = 0; the preview's
+decoder may read it as 1.
+
 ## Path contract
 
 The editor retains `path` exactly as authored. This preserves round trips and

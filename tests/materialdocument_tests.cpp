@@ -4728,6 +4728,33 @@ int main(int argc, char* argv[])
             QStringLiteral("OPENPBR1 A5: the emission add is tinted by the coat"));
         check(!preview.contains(QStringLiteral("\n            color+=emission;")),
             QStringLiteral("OPENPBR1 A5: the untinted emission add is gone"));
+        // Tint mask = the Fusion Shaders product formula (docs/PBRM-v6.md "Tint mask"), not the old
+        // (1 - sum m) + sum c m mix; colours linear; the four channels in R/G/B/A order.
+        check(preview.contains(QStringLiteral("base=tintApply(base,specialSample(0,uv));")),
+            QStringLiteral("TINT: the preview tints through tintApply"));
+        check(!preview.contains(QStringLiteral("vec3(1.0-dot(masks,vec4(1.0)))")),
+            QStringLiteral("TINT: the old additive mix is gone"));
+        check(preview.contains(QStringLiteral("base*=mix(vec3(1.0),tintChannelColor(uTintColorR,uTintColorR2,0),masks.r);"))
+                && preview.contains(QStringLiteral("base*=mix(vec3(1.0),tintChannelColor(uTintColorA,uTintColorA2,3),masks.a);")),
+            QStringLiteral("TINT: base * prod lerp(1, colour, mask)"));
+        check(preview.contains(QStringLiteral("masks=vec4(masks.r,masks.g*(1.0-masks.r),masks.b*(1.0-masks.r)*(1.0-masks.g),masks.a*(1.0-masks.r)*(1.0-masks.g)*(1.0-masks.b));")),
+            QStringLiteral("TINT: Priority RGBA matches the runtime"));
+        check(preview.contains(QStringLiteral("c1=tintLinear(c1);")),
+            QStringLiteral("TINT: tint colours are linearized like the runtime"));
+        check(preview.contains(QStringLiteral("|| tintAnimated")),
+            QStringLiteral("TINT: an animated tint keeps the preview clock running"));
+        {
+            // The names Fusion Shaders' parser reads (src/Materials/PBRM.cpp ReadTintMask), exactly.
+            const QString slotSource = readRepoFile(QStringLiteral("src/mainwindow_slots.cpp"));
+            check(slotSource.contains(QStringLiteral("choiceField(\"animation\", \"Tint animation\", \"None\", {\"None\", \"Hue Cycle\", \"Color Cycle\"}")),
+                QStringLiteral("TINT: animation choice names match the runtime"));
+            check(slotSource.contains(QStringLiteral("numberField(\"animationPeriod\", \"Animation period (s)\", 10.0, 0.1, 600.0")),
+                QStringLiteral("TINT: animation period default and range match the runtime"));
+            bool all = true;
+            for (const char* key : {"animateR", "animateG", "animateB", "animateA", "colorR2", "colorG2", "colorB2", "colorA2"})
+                all = all && slotSource.contains(QStringLiteral("Field(\"%1\"").arg(QLatin1String(key)));
+            check(all, QStringLiteral("TINT: per-channel animate toggles and second colours exist"));
+        }
         // THE IDENTITY. The accumulator is declared OUTSIDE the coat loop and
         // initialised to vec3(1.0), and the loop `continue`s on a material with
         // no coat layer -- so a material without a coat multiplies emission by

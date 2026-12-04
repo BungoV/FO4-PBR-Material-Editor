@@ -239,7 +239,18 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 colorField("colorR", "Primary color", "#FFFFFF", "Default red-region tint; runtime instances may override it."),
                 colorField("colorG", "Secondary color", "#FFFFFF", "Default green-region tint; runtime instances may override it."),
                 colorField("colorB", "Tertiary color", "#FFFFFF", "Default blue-region tint; runtime instances may override it."),
-                colorField("colorA", "Accent color", "#FFFFFF", "Default alpha-region tint; runtime instances may override it.")
+                colorField("colorA", "Accent color", "#FFFFFF", "Default alpha-region tint; runtime instances may override it."),
+                // Animation: Fusion Shaders reads these exact names (docs/PBRM-v6.md "Tint mask").
+                choiceField("animation", "Tint animation", "None", {"None", "Hue Cycle", "Color Cycle"}, "Hue Cycle rotates each animated colour's hue once per period. Color Cycle eases from the colour to its second colour and back once per period."),
+                numberField("animationPeriod", "Animation period (s)", 10.0, 0.1, 600.0, 0.1, "Seconds for one full cycle."),
+                toggleField("animateR", "Animate primary", false, "The primary colour follows the tint animation."),
+                toggleField("animateG", "Animate secondary", false, "The secondary colour follows the tint animation."),
+                toggleField("animateB", "Animate tertiary", false, "The tertiary colour follows the tint animation."),
+                toggleField("animateA", "Animate accent", false, "The accent colour follows the tint animation."),
+                colorField("colorR2", "Primary second color", "#FFFFFF", "Color Cycle's other end for the primary colour."),
+                colorField("colorG2", "Secondary second color", "#FFFFFF", "Color Cycle's other end for the secondary colour."),
+                colorField("colorB2", "Tertiary second color", "#FFFFFF", "Color Cycle's other end for the tertiary colour."),
+                colorField("colorA2", "Accent second color", "#FFFFFF", "Color Cycle's other end for the accent colour.")
             }));
     }
     if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {

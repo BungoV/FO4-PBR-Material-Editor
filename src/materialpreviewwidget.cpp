@@ -150,6 +150,20 @@ QVector3D jsonColor(const QJsonObject& values, const QString& key, const QString
     return QVector3D(color.redF(),color.greenF(),color.blueF());
 }
 
+// Tint mask animation, as Fusion Shaders reads it: 0 None, 1 Hue Cycle, 2 Color Cycle; bit i = channel R/G/B/A animates.
+int tintAnimationMode(const QJsonObject& values)
+{
+    const QString mode=values.value(QStringLiteral("animation")).toString(QStringLiteral("None"));
+    return mode==QStringLiteral("Hue Cycle")?1:(mode==QStringLiteral("Color Cycle")?2:0);
+}
+
+int tintAnimateMask(const QJsonObject& values)
+{
+    int mask=0;const char* keys[]={"animateR","animateG","animateB","animateA"};
+    for(int i=0;i<4;++i)if(values.value(QLatin1String(keys[i])).toBool(false))mask|=1<<i;
+    return mask;
+}
+
 QImage resolvedPackedImage(const Pbr::TextureSlotState& state, const QString& root,
     const QVector4D& fallback, const QVector4D& useTexture)
 {
@@ -464,7 +478,9 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     const bool dynamicDriven = animatedDynamic.enabled
         && document.setting(dynamicSection, QStringLiteral("source"), QStringLiteral("Facial Expression")).toString() != QStringLiteral("Constant");
     const bool gradientAnimated=gradient.enabled&&gradient.values.value(QStringLiteral("driver")).toString(QStringLiteral("Particle Age"))!=QStringLiteral("Constant");
-    const bool animated = !m_uvAnimation0.isNull() || !m_uvAnimation1.isNull() || !m_uvAnimation2.isNull() || dynamicDriven || gradientAnimated
+    const auto tintSlot=document.textureSlot(set, prefix+QStringLiteral("TintMask"));
+    const bool tintAnimated=tintSlot.enabled&&tintAnimationMode(tintSlot.values)!=0&&tintAnimateMask(tintSlot.values)!=0;
+    const bool animated = !m_uvAnimation0.isNull() || !m_uvAnimation1.isNull() || !m_uvAnimation2.isNull() || dynamicDriven || gradientAnimated || tintAnimated
         || m_particleActive || m_liquidEnabled || oscillating
         || document.shaderMode()==Pbr::ShaderMode::VegetationSurface || document.shaderMode()==Pbr::ShaderMode::WaterSurface;
     if (animated) { m_lastTickMs = m_previewClock.elapsed(); m_animationTimer->start(); } else m_animationTimer->stop();
@@ -1699,6 +1715,7 @@ void PbrPreviewGL::initializeGL()
         uniform vec3 uBaseFallback,uTint,uNormalFallback,uEmissiveColor,uKeyColor,uKeyDirection,uCameraPosition;
         uniform vec3 uSecondaryBaseFallback,uSecondaryTint,uSecondaryNormalFallback,uSecondaryEmissiveColor;
         uniform vec3 uTintColorR,uTintColorG,uTintColorB,uTintColorA,uSubsurfaceProfileColor,uGradientColor;
+        uniform vec3 uTintColorR2,uTintColorG2,uTintColorB2,uTintColorA2;uniform int uTintAnimation,uTintAnimateMask;uniform float uTintInvPeriod;
         uniform vec4 uUvTransform0,uUvTransform1,uUvAnimation0,uUvAnimation1;
         uniform mat4 uShadowMatrix;
         uniform float uOpacity,uColorScale,uNormalStrength,uRoughness,uMetallic,uAo,uSpecularWeight,uEmissiveMask,uEmissiveIntensity;
@@ -1853,6 +1870,25 @@ void PbrPreviewGL::initializeGL()
                 +textureGrad(tex,uv+antiTileHash(vertex3),duvdx,duvdy)*weights.z;
         }
         vec4 specialSample(int layer,vec2 uv){return hasSpecial(layer)?texture(uSpecial,vec3(uv,float(layer))):vec4(0.0);}
+        // Tint mask, the Fusion Shaders formula (res/Lighting/shared/f4fs_pbrm_tint_mask.hlsli): linear colours,
+        // overlap rule, then base * prod lerp(1, colour, mask). Hue Cycle rotates about the grey axis.
+        vec3 tintLinear(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));}
+        vec3 tintHueRotate(vec3 v,float a){float c=cos(a),s=sin(a),grey=(v.x+v.y+v.z)*(1.0/3.0)*(1.0-c);const float k=.57735026919;
+            return max(vec3(v.x*c+(v.z-v.y)*k*s+grey,v.y*c+(v.x-v.z)*k*s+grey,v.z*c+(v.y-v.x)*k*s+grey),vec3(0.0));}
+        vec3 tintChannelColor(vec3 c1,vec3 c2,int channel){
+            c1=tintLinear(c1);if(uTintAnimation==0||(uTintAnimateMask&(1<<channel))==0)return c1;
+            float cycles=uTime*uTintInvPeriod,phase=cycles-floor(cycles);
+            if(uTintAnimation==1)return tintHueRotate(c1,6.28318530718*phase);
+            return mix(c1,tintLinear(c2),.5-.5*cos(6.28318530718*phase));}
+        vec3 tintApply(vec3 base,vec4 masks){
+            masks=clamp(masks,0.0,1.0);float total=dot(masks,vec4(1.0));
+            if(uTintOverlap==0&&total>1.0)masks/=total;
+            else if(uTintOverlap==2){masks=vec4(masks.r,masks.g*(1.0-masks.r),masks.b*(1.0-masks.r)*(1.0-masks.g),masks.a*(1.0-masks.r)*(1.0-masks.g)*(1.0-masks.b));}
+            base*=mix(vec3(1.0),tintChannelColor(uTintColorR,uTintColorR2,0),masks.r);
+            base*=mix(vec3(1.0),tintChannelColor(uTintColorG,uTintColorG2,1),masks.g);
+            base*=mix(vec3(1.0),tintChannelColor(uTintColorB,uTintColorB2,2),masks.b);
+            base*=mix(vec3(1.0),tintChannelColor(uTintColorA,uTintColorA2,3),masks.a);
+            return base;}
         vec2 planarProject(vec3 p,int axis){return axis==0?p.zy:(axis==1?p.xz:p.xy);}
         float oscWave(int mode,float t,float duty){
             float p=fract(t);
@@ -2314,11 +2350,7 @@ void PbrPreviewGL::initializeGL()
                 }
             }
             if(hasSpecial(0)&&!defaults){
-                vec4 masks=specialSample(0,uv);float total=dot(masks,vec4(1.0));
-                if(uTintOverlap==0&&total>1.0)masks/=total;
-                else if(uTintOverlap==2){masks=vec4(masks.r,masks.g*(1.0-masks.r),masks.b*(1.0-masks.r)*(1.0-masks.g),masks.a*(1.0-masks.r)*(1.0-masks.g)*(1.0-masks.b));}
-                vec3 tintMix=max(vec3(0.0),vec3(1.0-dot(masks,vec4(1.0)))+uTintColorR*masks.r+uTintColorG*masks.g+uTintColorB*masks.b+uTintColorA*masks.a);
-                base*=tintMix;
+                base=tintApply(base,specialSample(0,uv));
             }
             vec4 landscapeMacro=vec4(.5);
             if(uShaderMode==7&&hasSpecial(15)&&!defaults){
@@ -5274,6 +5306,9 @@ void PbrPreviewGL::paintGL()
     const auto tintState=slot(QStringLiteral("TintMask"));
     setColorUniform("uTintColorR",tintState.values,"colorR","#FFFFFF");setColorUniform("uTintColorG",tintState.values,"colorG","#FFFFFF");setColorUniform("uTintColorB",tintState.values,"colorB","#FFFFFF");setColorUniform("uTintColorA",tintState.values,"colorA","#FFFFFF");
     const QString tintOverlap=tintState.values.value(QStringLiteral("overlap")).toString(QStringLiteral("Normalize"));m_program->setUniformValue("uTintOverlap",tintOverlap==QStringLiteral("Add")?1:(tintOverlap==QStringLiteral("Priority RGBA")?2:0));
+    setColorUniform("uTintColorR2",tintState.values,"colorR2","#FFFFFF");setColorUniform("uTintColorG2",tintState.values,"colorG2","#FFFFFF");setColorUniform("uTintColorB2",tintState.values,"colorB2","#FFFFFF");setColorUniform("uTintColorA2",tintState.values,"colorA2","#FFFFFF");
+    m_program->setUniformValue("uTintAnimation",tintAnimationMode(tintState.values));m_program->setUniformValue("uTintAnimateMask",tintAnimateMask(tintState.values));
+    m_program->setUniformValue("uTintInvPeriod",float(1.0/std::clamp(tintState.values.value(QStringLiteral("animationPeriod")).toDouble(10.0),0.1,600.0)));
     const QString dynamicSection=soloSet==1?QStringLiteral("DynamicNormals/Secondary"):(soloSet==2?QStringLiteral("DynamicNormals/Tertiary"):QStringLiteral("DynamicNormals/Primary"));const QJsonObject dynamic=m_document.settingGroup(dynamicSection);const QString dynamicSource=dynamic.value(QStringLiteral("source")).toString(QStringLiteral("Facial Expression"));
     m_program->setUniformValue("uDynamicDriverSource",dynamicSource==QStringLiteral("Animation Parameter")?1:(dynamicSource==QStringLiteral("Vertex Value")?2:(dynamicSource==QStringLiteral("Constant")?3:0)));
     const QString dynamicBlend=dynamic.value(QStringLiteral("blend")).toString(QStringLiteral("Reoriented"));m_program->setUniformValue("uDynamicBlend",dynamicBlend==QStringLiteral("Whiteout")?1:(dynamicBlend==QStringLiteral("Linear")?2:0));
