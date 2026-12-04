@@ -260,6 +260,8 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 colorField("color", "Emission override", "#FFFFFF", "Constant emission color used when RGB is overridden or unavailable."),
                 toggleField("overrideMask", "A • Intensity mask", true, "Checked replaces the sampled intensity mask with a constant."),
                 numberField("mask", "Intensity mask override", 1.0, 0.0, 1.0, 0.005, "Constant emissive intensity mask."),
+                // Fusion Shaders reads this exact name (docs/PBRM-v6.md "Emissive tint mask"), primary set only.
+                toggleField("alphaTintMask", "A • Emissive tint mask", false, "Unchecked: alpha is the intensity scalar (the default). Checked: alpha is the emissive tint mask, filled with the emissive tint colour (the emission colour above, or the colour picked at the workbench); the RGB is not used. With the intensity mask override checked, the constant mask applies everywhere."),
                 numberField("luminance", "Luminance (nits)", 0.0, 0.0, 100000.0, 1.0, "OpenPBR emission_luminance in cd/m² (nits). 100 nits is the preview's display white before exposure; a pre-2026-09-17 intensity loads as luminance = intensity × 100.")
             }));
     }

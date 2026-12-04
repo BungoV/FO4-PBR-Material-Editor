@@ -389,7 +389,7 @@ private:
     float m_opacity = 1, m_colorScale = 1, m_normalStrength = 1, m_roughness = .5f, m_metallic = 0, m_ao = 1, m_specularWeight = 1, m_emissiveMask = 1, m_emissiveIntensity = 0;
     bool m_hasBase = false, m_hasNormal = false, m_hasRmaos = false, m_hasEmissive = false;
     bool m_overrideBaseColor = true, m_overrideOpacity = true, m_overrideNormal = true;
-    bool m_overrideEmissiveColor = true, m_overrideEmissiveMask = true;
+    bool m_overrideEmissiveColor = true, m_overrideEmissiveMask = true, m_emissiveAlphaTint = false;
     bool m_useRoughness = false, m_useMetallic = false, m_useAo = false, m_useSpecularWeight = false;
     // v5 surface response: porosity rides RMAOS.A, signed curvature rides
     // Normal.A, adhesion/shelter/mask bindings come from SurfaceResponse.

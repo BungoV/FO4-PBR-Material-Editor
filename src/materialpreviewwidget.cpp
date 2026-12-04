@@ -555,7 +555,10 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_cavitySpecOcclusion = numberValue(normal.values, QStringLiteral("cavitySpecOcclusion"), 1.0f);
     const QColor emission(emissive.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
     m_emissiveColor = emission.isValid() ? emission : Qt::white;
-    m_overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("overrideColor"), !m_hasEmissive);
+    // alphaTintMask: alpha is the emissive tint mask, filled with the emission colour (the runtime's E default),
+    // so the RGB is read as overridden; off keeps alpha as the intensity scalar.
+    m_emissiveAlphaTint = boolValue(emissive.values, QStringLiteral("alphaTintMask"), false);
+    m_overrideEmissiveColor = m_emissiveAlphaTint || boolValue(emissive.values, QStringLiteral("overrideColor"), !m_hasEmissive);
     m_overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("overrideMask"), !m_hasEmissive);
     m_emissiveMask = numberValue(emissive.values, QStringLiteral("mask"), 1.0f);
     m_emissiveIntensity = numberValue(emissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
@@ -1054,7 +1057,8 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
     companion.useAo = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideAo"), !companion.hasRmaos);
     companion.useSpecularWeight = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideSpecularWeight"), !companion.hasRmaos);
     companion.emissiveColor = jsonColor(emissive.values, QStringLiteral("color"), QStringLiteral("#FFFFFF"));
-    companion.overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("overrideColor"), !companion.hasEmissive);
+    companion.overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("alphaTintMask"), false)
+        || boolValue(emissive.values, QStringLiteral("overrideColor"), !companion.hasEmissive);
     companion.overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("overrideMask"), !companion.hasEmissive);
     companion.emissiveMask = numberValue(emissive.values, QStringLiteral("mask"), 1.0f);
     companion.emissiveIntensity = numberValue(emissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
@@ -3123,7 +3127,7 @@ void PbrPreviewGL::initializeGL()
         uniform float uKeyIntensity,uEnvironmentYaw,uEnvironmentIntensity,uColorScale;
         uniform float uRoughnessFallback,uMetallicFallback,uAoFallback,uEmissiveMaskFallback,uEmissiveIntensity;
         uniform float uNormalStrength,uSubsurfaceWeight,uSubsurfaceTransmission,uSubsurfaceThickness;
-        uniform bool uGroundEnabled,uUseBaseMap,uUseRmaosMap,uUseEmissiveMap,uUseNormalMap,uNeeEnabled;
+        uniform bool uGroundEnabled,uUseBaseMap,uUseRmaosMap,uUseEmissiveMap,uUseNormalMap,uNeeEnabled,uEmissiveAlphaTint;
         const float PI=3.14159265359;
         const float GROUND_Y=-1.08;
         float rnd(inout uint s){s=s*747796405u+2891336453u;uint w=((s>>((s>>28u)+4u))^s)*277803737u;return float((w>>22u)^w)/4294967296.0;}
@@ -3214,7 +3218,7 @@ void PbrPreviewGL::initializeGL()
             else{rough=uRoughnessFallback;metal=uMetallicFallback;ao=uAoFallback;}
             rough=max(rough,0.045);
             vec4 emissiveSample=uUseEmissiveMap?texture(uEmissive,hit.uv):vec4(0);
-            emission=(uUseEmissiveMap?pow(emissiveSample.rgb,vec3(2.2))*emissiveSample.a
+            emission=(uUseEmissiveMap?pow(uEmissiveAlphaTint?uEmissiveColorFallback:emissiveSample.rgb,vec3(2.2))*emissiveSample.a
                                      :pow(uEmissiveColorFallback,vec3(2.2))*uEmissiveMaskFallback)*uEmissiveIntensity;
         }
         vec3 fresnel(float VoH,vec3 f0){return f0+(vec3(1.0)-f0)*pow(1.0-VoH,5.0);}
@@ -3288,7 +3292,7 @@ void PbrPreviewGL::initializeGL()
         }
         vec3 emissiveAt(vec2 uv){
             vec4 s=uUseEmissiveMap?texture(uEmissive,uv):vec4(0);
-            return (uUseEmissiveMap?pow(s.rgb,vec3(2.2))*s.a
+            return (uUseEmissiveMap?pow(uEmissiveAlphaTint?uEmissiveColorFallback:s.rgb,vec3(2.2))*s.a
                                    :pow(uEmissiveColorFallback,vec3(2.2))*uEmissiveMaskFallback)*uEmissiveIntensity;
         }
         // Next-event estimation toward emissive geometry: uniform triangle pick
@@ -4976,6 +4980,7 @@ void PbrPreviewGL::renderPathTraced(int pixelWidth, int pixelHeight)
     m_traceProgram->setUniformValue("uUseBaseMap", m_hasBase && !m_overrideBaseColor);
     m_traceProgram->setUniformValue("uUseRmaosMap", m_hasRmaos);
     m_traceProgram->setUniformValue("uUseEmissiveMap", m_hasEmissive);
+    m_traceProgram->setUniformValue("uEmissiveAlphaTint", m_emissiveAlphaTint);
     m_traceProgram->setUniformValue("uUseNormalMap", m_hasNormal && !m_overrideNormal);
     m_traceProgram->setUniformValue("uNormalStrength", m_normalStrength);
     {

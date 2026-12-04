@@ -688,6 +688,35 @@ int main(int argc, char* argv[])
                         && std::abs(nitsAgain.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive")).values.value(QStringLiteral("luminance")).toDouble() - 250.0) < 1e-9,
                     QStringLiteral("the luminance migration is idempotent (a second load keeps 250 nits)"));
             }
+            {
+                // 2026-12-04 alphaTintMask (docs/PBRM-v6.md "Emissive tint mask"): a document without it loads and
+                // saves without it (alpha stays the intensity scalar); true round-trips.
+                auto emissiveRoot = [&](const QJsonObject& values) {
+                    QJsonObject root = v5Root(6, QJsonObject{{QStringLiteral("specularWeight"), 1.0}}, QJsonObject(), true);
+                    QJsonObject uv = root.value(QStringLiteral("primaryUv")).toObject();
+                    uv.insert(QStringLiteral("primaryEmissive"), QJsonObject{{QStringLiteral("enabled"), true}, {QStringLiteral("expanded"), true},
+                        {QStringLiteral("path"), QStringLiteral("textures/test/primaryEmissive.dds")}, {QStringLiteral("values"), values}});
+                    root.insert(QStringLiteral("primaryUv"), uv);
+                    return root;
+                };
+                auto savedEmissive = [](const Pbr::MaterialDocument& doc) {
+                    return doc.toJson().value(QStringLiteral("primaryUv")).toObject().value(QStringLiteral("primaryEmissive"))
+                        .toObject().value(QStringLiteral("values")).toObject();
+                };
+                const QJsonObject oldValues{{QStringLiteral("overrideMask"), false}, {QStringLiteral("luminance"), 300.0}};
+                Pbr::MaterialDocument plain;
+                QString plainError;
+                check(plain.fromJson(emissiveRoot(oldValues), &plainError), QStringLiteral("EMITINT: emissive document loads: %1").arg(plainError));
+                check(savedEmissive(plain) == oldValues,
+                    QStringLiteral("EMITINT: a document without alphaTintMask saves its emissive values unchanged (no new key)"));
+                QJsonObject tintValues = oldValues;
+                tintValues.insert(QStringLiteral("alphaTintMask"), true);
+                Pbr::MaterialDocument tinted;
+                QString tintedError;
+                check(tinted.fromJson(emissiveRoot(tintValues), &tintedError)
+                        && savedEmissive(tinted).value(QStringLiteral("alphaTintMask")).toBool(false),
+                    QStringLiteral("EMITINT: alphaTintMask true round-trips: %1").arg(tintedError));
+            }
             const auto sss = moved.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
             check(sss.enabled && sss.values.value(QStringLiteral("mode")).toString() == QLatin1String("Combined")
                     && sss.values.value(QStringLiteral("profile")).toString() == QLatin1String("Custom")
@@ -4754,6 +4783,15 @@ int main(int argc, char* argv[])
             for (const char* key : {"animateR", "animateG", "animateB", "animateA", "colorR2", "colorG2", "colorB2", "colorA2"})
                 all = all && slotSource.contains(QStringLiteral("Field(\"%1\"").arg(QLatin1String(key)));
             check(all, QStringLiteral("TINT: per-channel animate toggles and second colours exist"));
+            // Emissive tint mask: the exact name Fusion Shaders will read, off by default (alpha = intensity scalar).
+            check(slotSource.contains(QStringLiteral("toggleField(\"alphaTintMask\", \"A • Emissive tint mask\", false,")),
+                QStringLiteral("EMITINT: the Emissive slot has alphaTintMask, default off"));
+            // Preview: on, the RGB is read as overridden (the emission colour fills the alpha mask), raster and trace.
+            check(preview.contains(QStringLiteral("m_overrideEmissiveColor = m_emissiveAlphaTint || boolValue(")),
+                QStringLiteral("EMITINT: raster preview fills the mask with the emission colour"));
+            check(preview.contains(QStringLiteral("pow(uEmissiveAlphaTint?uEmissiveColorFallback:emissiveSample.rgb,vec3(2.2))*emissiveSample.a"))
+                    && preview.contains(QStringLiteral("pow(uEmissiveAlphaTint?uEmissiveColorFallback:s.rgb,vec3(2.2))*s.a")),
+                QStringLiteral("EMITINT: trace preview fills the mask with the emission colour"));
         }
         // THE IDENTITY. The accumulator is declared OUTSIDE the coat loop and
         // initialised to vec3(1.0), and the loop `continue`s on a material with

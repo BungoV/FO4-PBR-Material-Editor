@@ -368,7 +368,7 @@ and these Primary UV socket keys:
 | `primaryBaseColor` | sRGB RGB color, A opacity/coverage | `overrideColor=true`, color `#FFFFFF`; `overrideOpacity=true`, opacity `1.0`; tint `#FFFFFF`, scale `1.0`, blend `Base`, `diffuseRoughness` `0.0` |
 | `primaryNormal` | linear RG tangent normal, optional B height, A signed curvature or cone map per `alphaCarries` | `overrideNormal=true`, neutral normal `#8080FF`; strength `1.0`, `heightInBlue=false`, `alphaCarries="None"`, `cavitySpecOcclusion=1.0` |
 | `primaryRmaos` | linear R roughness, G metallic, B AO, A specular weight or porosity | `override*` channel fields default true; roughness `0.5`, metallic `0.0`, AO `1.0`, specular weight `1.0`; `alphaCarries="Specular Weight"`, `overridePorosity=false`, porosity `0.5` |
-| `primaryEmissive` | sRGB RGB radiance, A intensity mask | color `#FFFFFF`, luminance `0.0` (nits) |
+| `primaryEmissive` | sRGB RGB radiance, A intensity mask (or the emissive tint mask when `alphaTintMask`) | color `#FFFFFF`, luminance `0.0` (nits), alphaTintMask false |
 | `primarySpecularColor` | sRGB RGB specular tint (read only while `overrideColor=false`), A specular IOR map (read only while `overrideIor=false`) | `overrideColor=true`, `color=#FFFFFF`, `overrideIor=true`, `ior=1.5`, `iorMax=4.25`; the IOR constants are read whether or not the slot is enabled; an enabled slot with RGB overridden or no map tints with `color`; a disabled or absent slot means a white tint and the constant IOR |
 
 `primarySpecularColor` RGB is the OpenPBR `specular_color` tint on the
@@ -455,6 +455,20 @@ after the overlap rule. White or zero-mask channels change nothing. Not read by
 the runtime yet: per-reference colours from an OMOD (.recx), `Free`/`Choice`
 colour modes. The runtime reads a mask without alpha as A = 0; the preview's
 decoder may read it as 1.
+
+### Emissive tint mask
+
+`primaryEmissive` `values.alphaTintMask` (bool, default false; added
+2026-12-04). False or absent: the emissive alpha is the intensity scalar, as
+before. True: the alpha is the emissive tint mask, filled with the emissive
+tint colour, the "E" channel of the Fusion Shaders workbench picker. The
+slot's `color` is its default; a colour picked at the workbench replaces it.
+The texture RGB is not used. The intensity mask override still applies: with
+`overrideMask` true, the constant `mask` stands for the alpha everywhere.
+
+Preview: emission = linear(`color`) x mask x luminance. Read by Fusion
+Shaders: not yet (an older runtime keeps the scalar reading). Only the primary
+set's flag is meant for the runtime.
 
 ## Path contract
 
