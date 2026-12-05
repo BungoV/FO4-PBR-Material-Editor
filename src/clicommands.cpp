@@ -433,6 +433,56 @@ int runSetSlot(const QStringList& args)
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("set-slot"));
 }
 
+// copy-slot: the whole slot (enabled, path, values) from --from into each material, through the editor's load/save.
+// Made for giving paint variants their base material's tint mask (12-05).
+int runCopySlot(const QStringList& args)
+{
+    const Options options = parseOptions(args, {QStringLiteral("--set"), QStringLiteral("--slot"),
+        QStringLiteral("--from")});
+    const QString setName = options.value(QStringLiteral("--set")).isEmpty() ? QStringLiteral("UV0")
+        : options.value(QStringLiteral("--set"));
+    const QString slot = options.value(QStringLiteral("--slot"));
+    const QString from = options.value(QStringLiteral("--from"));
+    if (slot.isEmpty() || from.isEmpty()) {
+        out() << "usage: pbrm copy-slot [--set UV0] --slot <slot key> --from <source.pbrm> <files-or-folders...>\n"
+              << Qt::flush;
+        return 2;
+    }
+    Pbr::MaterialDocument source;
+    QString error;
+    if (!source.load(from, &error)) {
+        out() << "cannot load " << from << ": " << error << "\n" << Qt::flush;
+        return 1;
+    }
+    const QJsonObject sourceSet = source.textureSet(setName);
+    if (!sourceSet.contains(slot)) {
+        out() << from << ": " << setName << '/' << slot << ": no such slot\n" << Qt::flush;
+        return 1;
+    }
+    const auto state = Pbr::TextureSlotState::fromJson(sourceSet.value(slot).toObject());
+    const bool dryRun = options.has(QStringLiteral("--dry-run"));
+    const QStringList files = collectMaterialFiles(options.paths);
+    if (files.isEmpty()) { out() << "no .pbrm files found\n" << Qt::flush; return 1; }
+    QVector<Finding> findings;
+    for (const QString& file : files) {
+        Pbr::MaterialDocument document;
+        if (!document.load(file, &error)) {
+            findings.append({file, true, error});
+            continue;
+        }
+        const QJsonObject set = document.textureSet(setName);
+        if (set.value(slot).toObject() == state.toJson()) continue;
+        document.setTextureSlot(setName, slot, state);
+        if (!dryRun && !document.save(file, &error)) {
+            findings.append({file, true, QStringLiteral("save failed: ") + error});
+            continue;
+        }
+        findings.append({file, false, (dryRun ? QStringLiteral("would copy ") : QStringLiteral("copied ")) + setName
+            + QLatin1Char('/') + slot + QStringLiteral(" from ") + from});
+    }
+    return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("copy-slot"));
+}
+
 int runExportDefinitions(const QStringList& args)
 {
     const Options options = parseOptions(args, {QStringLiteral("--out")});
@@ -1001,6 +1051,7 @@ QString helpText()
         "  set-setting         set one setting key across materials\n"
         "  repair-paths        re-point broken texture paths by filename\n"
         "  set-slot            point one texture slot at a given texture (siblings sharing a map)\n"
+        "  copy-slot           copy one slot (enabled, path, values) from a source material into materials\n"
         "  export-definitions  write the built-in surface state definitions JSON\n"
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"
@@ -1025,6 +1076,7 @@ int runVerb(const QString& verb, const QStringList& args)
     if (verb == QLatin1String("set-setting")) return runSetSetting(args);
     if (verb == QLatin1String("repair-paths")) return runRepairPaths(args);
     if (verb == QLatin1String("set-slot")) return runSetSlot(args);
+    if (verb == QLatin1String("copy-slot")) return runCopySlot(args);
     if (verb == QLatin1String("export-definitions")) return runExportDefinitions(args);
     if (verb == QLatin1String("export-json")) return runExportJson(args);
     if (verb == QLatin1String("pack")) return runPack(args);
