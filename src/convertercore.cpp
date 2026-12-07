@@ -576,8 +576,6 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
         hairScatter.values.insert(QStringLiteral("tint"),
             QColor::fromRgbF(material.hairTintColor.x(), material.hairTintColor.y(), material.hairTintColor.z()).name());
         document->setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryHairScatter"), hairScatter);
-    } else if (material.skinTint || material.facegen || material.translucency || material.subsurfaceLighting) {
-        document->setShaderMode(Pbr::ShaderMode::AdvancedSubsurface);
     } else {
         document->setShaderMode(Pbr::ShaderMode::StandardSurface);
     }
@@ -593,23 +591,46 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
         subsurfaceSlot.enabled = true;
         const auto setSubsurface = [&](const QString& key, const QJsonValue& value) { subsurfaceSlot.values.insert(key, value); };
         if (material.translucency) {
-            // Thick objects scatter through a volume, thin ones transmit
-            // through a sheet; the transmissive scale is authored either way.
-            setSubsurface(QStringLiteral("mode"),
-                material.translucencyThickObject ? QStringLiteral("Combined")
-                                                 : QStringLiteral("Thin Transmission"));
-            setSubsurface(QStringLiteral("transmission"),
-                double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 4.0f)));
-            // The authored subsurface colour is a wavelength tint, which is
-            // exactly what a Custom diffusion profile expresses. A default
-            // white one carries no information, so the stock profile stays.
             const QVector3D scatter = material.translucencySubsurfaceColor;
-            if (!qFuzzyCompare(scatter, QVector3D(1, 1, 1))) {
-                setSubsurface(QStringLiteral("profile"), QStringLiteral("Custom"));
-                setSubsurface(QStringLiteral("customScatterColor"),
-                    QColor::fromRgbF(std::clamp(scatter.x(), 0.0f, 1.0f),
+            if (!material.translucencyThickObject) {
+                // OpenPBR thin-walled: thin sheet splits front/back by weight (clamped to [0,1]);
+                // fold any non-white translucency colour into scatterTint (linear multiply, sRGB back).
+                document->setThinWalled(true);
+                setSubsurface(QStringLiteral("weight"),
+                    double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 1.0f)));
+                if (!qFuzzyCompare(scatter, QVector3D(1, 1, 1))) {
+                    const QColor existing(subsurfaceSlot.values.value(QStringLiteral("scatterTint")).toString(QStringLiteral("#FFFFFF")));
+                    const QVector3D existingSrgb = existing.isValid()
+                        ? QVector3D(float(existing.redF()), float(existing.greenF()), float(existing.blueF()))
+                        : QVector3D(1.0f, 1.0f, 1.0f);
+                    const QVector3D tintSrgb(std::clamp(scatter.x(), 0.0f, 1.0f),
                         std::clamp(scatter.y(), 0.0f, 1.0f),
-                        std::clamp(scatter.z(), 0.0f, 1.0f)).name());
+                        std::clamp(scatter.z(), 0.0f, 1.0f));
+                    const QVector3D existingLin = srgbToLinear(existingSrgb);
+                    const QVector3D tintLin = srgbToLinear(tintSrgb);
+                    const QVector3D foldedSrgb = linearToSrgb(QVector3D(
+                        std::clamp(existingLin.x() * tintLin.x(), 0.0f, 1.0f),
+                        std::clamp(existingLin.y() * tintLin.y(), 0.0f, 1.0f),
+                        std::clamp(existingLin.z() * tintLin.z(), 0.0f, 1.0f)));
+                    setSubsurface(QStringLiteral("scatterTint"),
+                        QColor::fromRgbF(foldedSrgb.x(), foldedSrgb.y(), foldedSrgb.z()).name().toUpper());
+                    setSubsurface(QStringLiteral("overrideScatterTint"), true);
+                }
+            } else {
+                // Thick objects scatter through a volume; keep Combined mode and transmissive scale.
+                setSubsurface(QStringLiteral("mode"), QStringLiteral("Combined"));
+                setSubsurface(QStringLiteral("transmission"),
+                    double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 4.0f)));
+                // The authored subsurface colour is a wavelength tint, which is
+                // exactly what a Custom diffusion profile expresses. A default
+                // white one carries no information, so the stock profile stays.
+                if (!qFuzzyCompare(scatter, QVector3D(1, 1, 1))) {
+                    setSubsurface(QStringLiteral("profile"), QStringLiteral("Custom"));
+                    setSubsurface(QStringLiteral("customScatterColor"),
+                        QColor::fromRgbF(std::clamp(scatter.x(), 0.0f, 1.0f),
+                            std::clamp(scatter.y(), 0.0f, 1.0f),
+                            std::clamp(scatter.z(), 0.0f, 1.0f)).name());
+                }
             }
             if (material.translucencyMixAlbedo)
                 flag(QStringLiteral("bTranslucencyMixAlbedo: runtime blends the scatter colour with albedo; no editor equivalent"));
@@ -695,7 +716,7 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
     if (material.externalEmittance)
         flag(QStringLiteral("external emittance is not representable; review manually"));
     if (material.kind == Bgsm::Kind::Bgsm && material.tree)
-        flag(QStringLiteral("tree flag noted; consider the Vegetation family manually"));
+        flag(QStringLiteral("tree flag noted; consider thin-walled subsurface manually"));
 }
 
 } // namespace Converter

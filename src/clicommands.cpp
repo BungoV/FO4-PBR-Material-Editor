@@ -526,20 +526,39 @@ int runCopySlot(const QStringList& args)
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("copy-slot"));
 }
 
-// Sets values on the UV0 primarySubsurface slot (mode, transmission, base-color scatter).
+// Sets values on the UV0 primarySubsurface slot and root thinWalled.
 int runSetSubsurface(const QStringList& args)
 {
-    const Options options = parseOptions(args, {QStringLiteral("--mode"), QStringLiteral("--transmission"),
+    const Options options = parseOptions(args, {QStringLiteral("--thin-walled"), QStringLiteral("--weight"),
+        QStringLiteral("--mode"), QStringLiteral("--transmission"),
         QStringLiteral("--use-base-color"), QStringLiteral("--saturation"), QStringLiteral("--brightness")});
+    const bool hasThinWalled = options.has(QStringLiteral("--thin-walled"));
+    const bool hasWeight = options.has(QStringLiteral("--weight"));
     const bool hasMode = options.has(QStringLiteral("--mode"));
     const bool hasTransmission = options.has(QStringLiteral("--transmission"));
     const bool hasUseBaseColor = options.has(QStringLiteral("--use-base-color"));
     const bool hasSaturation = options.has(QStringLiteral("--saturation"));
     const bool hasBrightness = options.has(QStringLiteral("--brightness"));
-    if (!hasMode && !hasTransmission && !hasUseBaseColor && !hasSaturation && !hasBrightness) {
-        out() << "usage: pbrm set-subsurface <files-or-folders...> [--mode \"Diffusion Profile\"|\"Thin Transmission\"|\"Combined\"] "
-                 "[--transmission 0..4] [--use-base-color true|false] [--saturation 0..4] [--brightness 0..4] "
-                 "[--json] [--dry-run]\n" << Qt::flush;
+    const bool enableSlot = options.has(QStringLiteral("--enable"));
+    if (!hasThinWalled && !hasWeight && !hasMode && !hasTransmission && !hasUseBaseColor && !hasSaturation && !hasBrightness) {
+        out() << "usage: pbrm set-subsurface <files-or-folders...> [--thin-walled true|false] [--weight 0..1] "
+                 "[--mode \"Diffusion Profile\"|\"Thin Transmission\"|\"Combined\"] [--transmission 0..4] "
+                 "[--use-base-color true|false] [--saturation 0..4] [--brightness 0..4] "
+                 "[--enable] [--json] [--dry-run]\n" << Qt::flush;
+        return 2;
+    }
+    bool thinWalled = false;
+    if (hasThinWalled) {
+        const QString raw = options.value(QStringLiteral("--thin-walled"));
+        if (raw.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) thinWalled = true;
+        else if (raw.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0) thinWalled = false;
+        else {
+            out() << "error: --thin-walled must be true or false (got '" << raw << "')\n" << Qt::flush;
+            return 2;
+        }
+    }
+    if (hasThinWalled && thinWalled && (hasMode || hasTransmission)) {
+        out() << "error: --thin-walled true cannot be combined with --mode or --transmission\n" << Qt::flush;
         return 2;
     }
     const QString mode = options.value(QStringLiteral("--mode"));
@@ -549,20 +568,21 @@ int runSetSubsurface(const QStringList& args)
               << mode << "')\n" << Qt::flush;
         return 2;
     }
-    const auto parseRange = [&](const QString& flag, double& outValue) -> bool {
+    const auto parseRange = [&](const QString& flag, double maxVal, double& outValue) -> bool {
         bool ok = false;
         const double value = options.value(flag).toDouble(&ok);
-        if (!ok || !std::isfinite(value) || value < 0.0 || value > 4.0) {
-            out() << "error: " << flag << " must be a number in 0..4 (got '" << options.value(flag) << "')\n" << Qt::flush;
+        if (!ok || !std::isfinite(value) || value < 0.0 || value > maxVal) {
+            out() << "error: " << flag << " must be a number in 0.." << maxVal << " (got '" << options.value(flag) << "')\n" << Qt::flush;
             return false;
         }
         outValue = value;
         return true;
     };
-    double transmission = 0.0, saturation = 0.0, brightness = 0.0;
-    if (hasTransmission && !parseRange(QStringLiteral("--transmission"), transmission)) return 2;
-    if (hasSaturation && !parseRange(QStringLiteral("--saturation"), saturation)) return 2;
-    if (hasBrightness && !parseRange(QStringLiteral("--brightness"), brightness)) return 2;
+    double weight = 0.0, transmission = 0.0, saturation = 0.0, brightness = 0.0;
+    if (hasWeight && !parseRange(QStringLiteral("--weight"), 1.0, weight)) return 2;
+    if (hasTransmission && !parseRange(QStringLiteral("--transmission"), 4.0, transmission)) return 2;
+    if (hasSaturation && !parseRange(QStringLiteral("--saturation"), 4.0, saturation)) return 2;
+    if (hasBrightness && !parseRange(QStringLiteral("--brightness"), 4.0, brightness)) return 2;
     bool useBaseColor = false;
     if (hasUseBaseColor) {
         const QString raw = options.value(QStringLiteral("--use-base-color"));
@@ -586,17 +606,27 @@ int runSetSubsurface(const QStringList& args)
             findings.append({file, true, error});
             continue;
         }
+        const bool effectiveThinWalled = hasThinWalled ? thinWalled : document.thinWalled();
+        if (effectiveThinWalled && (hasMode || hasTransmission)) {
+            findings.append({file, true, QStringLiteral("cannot set --mode or --transmission on a thin-walled material")});
+            continue;
+        }
         const QJsonObject set = document.textureSet(setName);
         if (!set.contains(slot)) {
             findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": no such slot")});
             continue;
         }
         auto state = Pbr::TextureSlotState::fromJson(set.value(slot).toObject());
-        if (!state.enabled) {
+        if (!state.enabled && !enableSlot) {
             findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": slot is disabled")});
             continue;
         }
         QStringList changes;
+        // --enable: turn a disabled slot on (constants only; its path, if any, is kept as authored).
+        if (!state.enabled) {
+            state.enabled = true;
+            changes.append(QStringLiteral("enabled false->true"));
+        }
         const auto setNumber = [&](const QString& key, double value) {
             const QJsonValue prev = state.values.value(key);
             if (prev.isDouble() && prev.toDouble() == value) return;
@@ -613,6 +643,25 @@ int runSetSubsurface(const QStringList& args)
             changes.append(key + QLatin1Char(' ') + before + QStringLiteral("->")
                 + (value ? QStringLiteral("true") : QStringLiteral("false")));
         };
+        if (hasThinWalled) {
+            if (document.thinWalled() != thinWalled) {
+                changes.append(QStringLiteral("thinWalled ")
+                    + (document.thinWalled() ? QStringLiteral("true") : QStringLiteral("false"))
+                    + QStringLiteral("->") + (thinWalled ? QStringLiteral("true") : QStringLiteral("false")));
+                document.setThinWalled(thinWalled);
+            }
+            state.values.remove(QStringLiteral("thinWalled"));
+            if (thinWalled) {
+                for (const char* legacyKey : {"mode", "transmission", "transmissionTint"}) {
+                    const QString k = QLatin1String(legacyKey);
+                    if (state.values.contains(k)) {
+                        state.values.remove(k);
+                        changes.append(QStringLiteral("removed ") + k);
+                    }
+                }
+            }
+        }
+        if (hasWeight) setNumber(QStringLiteral("weight"), weight);
         if (hasMode) {
             const QJsonValue prev = state.values.value(QStringLiteral("mode"));
             if (!prev.isString() || prev.toString() != mode) {
@@ -1210,7 +1259,7 @@ QString helpText()
         "  set-slot            point one texture slot at a given texture (siblings sharing a map)\n"
         "  disable-slot        turn one texture slot off and clear its path (map deleted)\n"
         "  copy-slot           copy one slot (enabled, path, values) from a source material into materials\n"
-        "  set-subsurface      set UV0 primarySubsurface slot values (mode, transmission, base-color scatter)\n"
+        "  set-subsurface      set UV0 primarySubsurface values and root thinWalled (--thin-walled, --weight, --use-base-color, --mode)\n"
         "  export-definitions  write the built-in surface state definitions JSON\n"
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"

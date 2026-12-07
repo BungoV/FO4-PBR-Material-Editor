@@ -187,8 +187,8 @@ int main(int argc, char* argv[])
     }
 
     const QStringList names = Pbr::shaderModeNames();
-    check(names.size() == 12, QStringLiteral("all twelve shader families are registered"));
-    check(names == QStringList({QStringLiteral("Standard"), QStringLiteral("Advanced Subsurface"), QStringLiteral("Vegetation"),
+    check(names.size() == 10, QStringLiteral("all ten shader families are registered"));
+    check(names == QStringList({QStringLiteral("Standard"),
               QStringLiteral("Hair"), QStringLiteral("Eye"), QStringLiteral("Landscape"),
               QStringLiteral("Glass"), QStringLiteral("Water"), QStringLiteral("Unlit Effect"),
               QStringLiteral("Simple Lit Effect"), QStringLiteral("Physically Lit Effect"), QStringLiteral("Advanced")}),
@@ -2410,17 +2410,18 @@ int main(int argc, char* argv[])
         Pbr::MaterialDocument thinConverted;
         QStringList thinUnhonored;
         Converter::mapParameters(thin, &thinConverted, &thinUnhonored);
-        check(thinConverted.shaderMode() == Pbr::ShaderMode::AdvancedSubsurface
-                && sssValue(thinConverted, QStringLiteral("mode")).toString()
-                    == QStringLiteral("Thin Transmission"),
-            QStringLiteral("a thin FO76 translucency maps to Thin Transmission"));
+        check(thinConverted.shaderMode() == Pbr::ShaderMode::StandardSurface && thinConverted.thinWalled()
+                && !thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).values.contains(QStringLiteral("mode")),
+            QStringLiteral("a thin FO76 translucency maps to Standard + root thinWalled"));
         check(thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).enabled,
             QStringLiteral("the conversion enables the subsurface input so the feature is on (v6: slot on = feature on)"));
-        check(std::abs(sssValue(thinConverted, QStringLiteral("transmission")).toDouble() - 1.75) < 1e-6,
-            QStringLiteral("the authored transmissive scale reaches the document"));
-        check(sssValue(thinConverted, QStringLiteral("profile")).toString() == QStringLiteral("Custom")
-                && QColor(sssValue(thinConverted, QStringLiteral("customScatterColor")).toString()).isValid(),
-            QStringLiteral("an authored subsurface colour becomes a Custom diffusion profile"));
+        check(std::abs(sssValue(thinConverted, QStringLiteral("weight")).toDouble() - 1.0) < 1e-6
+                && !thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).values.contains(QStringLiteral("transmission")),
+            QStringLiteral("the authored transmissive scale clamps into weight [0,1]"));
+        check(sssValue(thinConverted, QStringLiteral("overrideScatterTint")).toBool(false)
+                && QColor(sssValue(thinConverted, QStringLiteral("scatterTint")).toString()).isValid()
+                && sssValue(thinConverted, QStringLiteral("scatterTint")).toString().compare(QStringLiteral("#FFFFFF"), Qt::CaseInsensitive) != 0,
+            QStringLiteral("an authored thin translucency colour folds into scatterTint"));
         check(thinUnhonored.join(QStringLiteral(";")).contains(QStringLiteral("Turbulence")),
             QStringLiteral("turbulence has no equivalent and is recorded as unhonored"));
 
@@ -2842,7 +2843,7 @@ int main(int argc, char* argv[])
             return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
         };
         Pbr::MaterialDocument v1;
-        v1.setShaderMode(Pbr::ShaderMode::AdvancedSubsurface);
+        v1.setShaderMode(Pbr::ShaderMode::StandardSurface);
         Pbr::TextureSlotState sss;
         sss.enabled = true;
         sss.values = QJsonObject{{QStringLiteral("scatterTint"), QStringLiteral("#F2A38F")},
@@ -2918,6 +2919,311 @@ int main(int argc, char* argv[])
         }
         Pbr::MaterialDocument none;
         check(!none.upgradeSubsurfaceLayoutV2(), QStringLiteral("no subsurface input: nothing to upgrade"));
+    }
+
+    {
+        // OpenPBR root thinWalled + One Surface migration.
+        const auto srgbToLin = [](double c) {
+            return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        };
+        const auto linToSrgbByte = [](double l) {
+            const double c = std::clamp(l, 0.0, 1.0);
+            const double e = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+            return int(std::lround(e * 255.0));
+        };
+        const auto makeDocJson = [](const QString& shader, const QJsonObject& sssValues, const QJsonObject& settings = {},
+                                    const QJsonObject& extraPrimary = {}, const QJsonObject& requirements = {}) {
+            QJsonObject uv0{{QStringLiteral("primarySubsurface"), QJsonObject{
+                {QStringLiteral("enabled"), true}, {QStringLiteral("expanded"), true},
+                {QStringLiteral("path"), QString()}, {QStringLiteral("values"), sssValues}}}};
+            for (auto it = extraPrimary.begin(); it != extraPrimary.end(); ++it) uv0.insert(it.key(), it.value());
+            QJsonObject root{
+                {QStringLiteral("schema"), QStringLiteral("FO4.PBRM.Material")},
+                {QStringLiteral("schemaVersion"), 6},
+                {QStringLiteral("shader"), shader},
+                {QStringLiteral("secondaryUvEnabled"), false},
+                {QStringLiteral("primaryUv"), uv0},
+                {QStringLiteral("secondaryUv"), QJsonObject()},
+                {QStringLiteral("resources"), QJsonObject()},
+                {QStringLiteral("settings"), settings}};
+            if (!requirements.isEmpty()) root.insert(QStringLiteral("requirements"), requirements);
+            return root;
+        };
+
+        // 1. Root thinWalled sparse write, requirement synthesis, and validation.
+        Pbr::MaterialDocument sparseThin;
+        check(!sparseThin.thinWalled() && !sparseThin.toJson().contains(QStringLiteral("thinWalled"))
+                && !sparseThin.toJson().contains(QStringLiteral("requirements")),
+            QStringLiteral("thinWalled defaults false and is omitted sparsely"));
+        sparseThin.setThinWalled(true);
+        const QJsonObject thinJson = sparseThin.toJson();
+        check(thinJson.value(QStringLiteral("thinWalled")).toBool(false)
+                && thinJson.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.thinWalled")).toInt() == 1,
+            QStringLiteral("thinWalled true writes root thinWalled and requirements standard.thinWalled 1"));
+        QJsonObject thinWithOtherReq = thinJson;
+        QJsonObject reqs = thinWithOtherReq.value(QStringLiteral("requirements")).toObject();
+        reqs.insert(QStringLiteral("standard.clearcoat"), 1);
+        thinWithOtherReq.insert(QStringLiteral("requirements"), reqs);
+        Pbr::MaterialDocument thinOff;
+        check(thinOff.fromJson(thinWithOtherReq, &error) && thinOff.thinWalled(),
+            QStringLiteral("root thinWalled reloads with other requirements"));
+        thinOff.setThinWalled(false);
+        const QJsonObject thinOffJson = thinOff.toJson();
+        check(!thinOffJson.contains(QStringLiteral("thinWalled"))
+                && thinOffJson.value(QStringLiteral("requirements")).toObject() == QJsonObject{{QStringLiteral("standard.clearcoat"), 1}},
+            QStringLiteral("thinWalled false removes root thinWalled and only standard.thinWalled requirement"));
+        QJsonObject badThin = thinJson;
+        badThin.insert(QStringLiteral("thinWalled"), QStringLiteral("yes"));
+        check(!rejected.fromJson(badThin, &error), QStringLiteral("non-boolean root thinWalled is rejected"));
+
+        // 2. Bulk files (Diffusion Profile and Combined) round-trip byte-identical.
+        const QJsonObject diffusionJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("Diffusion Profile")},
+            {QStringLiteral("profile"), QStringLiteral("Skin")},
+            {QStringLiteral("weight"), 0.75},
+            {QStringLiteral("transmission"), 0.0}});
+        Pbr::MaterialDocument diffusionDoc;
+        check(diffusionDoc.fromJson(diffusionJson, &error) && !diffusionDoc.thinWalled()
+                && QJsonDocument(diffusionDoc.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(diffusionJson).toJson(QJsonDocument::Compact),
+            QStringLiteral("Diffusion Profile file round-trips byte-identical"));
+
+        const QJsonObject combinedJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("Combined")},
+            {QStringLiteral("profile"), QStringLiteral("Wax")},
+            {QStringLiteral("weight"), 0.6},
+            {QStringLiteral("transmission"), 0.8},
+            {QStringLiteral("transmissionTint"), QStringLiteral("#FFE0C0")}});
+        Pbr::MaterialDocument combinedDoc;
+        check(combinedDoc.fromJson(combinedJson, &error) && !combinedDoc.thinWalled()
+                && QJsonDocument(combinedDoc.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(combinedJson).toJson(QJsonDocument::Compact),
+            QStringLiteral("Combined file round-trips byte-identical"));
+
+        // 3. Legacy Vegetation (mode absent, transmission 0.6, thickness 0.5) -> Standard + thinWalled + weight 0.3 + Alpha Test; idempotent.
+        const QJsonObject vegJson = makeDocJson(QStringLiteral("Vegetation"), QJsonObject{
+            {QStringLiteral("transmission"), 0.6},
+            {QStringLiteral("thickness"), 0.5}},
+            QJsonObject{{QStringLiteral("Vegetation/Profile"), QJsonObject{{QStringLiteral("profile"), QStringLiteral("Leaves")}}}});
+        Pbr::MaterialDocument vegDoc;
+        check(vegDoc.fromJson(vegJson, &error), QStringLiteral("legacy Vegetation file loads: %1").arg(error));
+        const QJsonObject vegSaved = vegDoc.toJson();
+        const QJsonObject vegSss = vegSaved.value(QStringLiteral("primaryUv")).toObject()
+            .value(QStringLiteral("primarySubsurface")).toObject().value(QStringLiteral("values")).toObject();
+        check(vegDoc.shaderMode() == Pbr::ShaderMode::StandardSurface
+                && vegSaved.value(QStringLiteral("shader")).toString() == QLatin1String("Standard")
+                && vegDoc.thinWalled() && vegSaved.value(QStringLiteral("thinWalled")).toBool(false)
+                && vegSaved.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.thinWalled")).toInt() == 1
+                && std::abs(vegSss.value(QStringLiteral("weight")).toDouble() - 0.3) < 1e-9
+                && !vegSss.contains(QStringLiteral("mode")) && !vegSss.contains(QStringLiteral("transmission"))
+                && !vegSss.contains(QStringLiteral("transmissionTint")) && !vegSss.contains(QStringLiteral("thinWalled"))
+                && vegSaved.value(QStringLiteral("settings")).toObject().value(QStringLiteral("Transparency/Composition")).toObject()
+                    .value(QStringLiteral("mode")).toString() == QLatin1String("Alpha Test")
+                && vegSaved.value(QStringLiteral("settings")).toObject().value(QStringLiteral("Vegetation/Profile")).toObject()
+                    .value(QStringLiteral("profile")).toString() == QLatin1String("Leaves"),
+            QStringLiteral("legacy Vegetation migrates to Standard + thinWalled + weight 0.3 + Alpha Test, preserves Vegetation/*, strips old keys"));
+        Pbr::MaterialDocument vegAgain;
+        check(vegAgain.fromJson(vegSaved, &error)
+                && QJsonDocument(vegAgain.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(vegSaved).toJson(QJsonDocument::Compact),
+            QStringLiteral("legacy Vegetation migration is idempotent"));
+
+        // 4. Legacy Thin Transmission: transmissionTint linear fold + over-unity clamp + v2 params thickness.
+        const QJsonObject thinTintJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("Thin Transmission")},
+            {QStringLiteral("transmission"), 2.5},
+            {QStringLiteral("thickness"), 0.5},
+            {QStringLiteral("scatterTint"), QStringLiteral("#CC8040")},
+            {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}},
+            {},
+            QJsonObject{{QStringLiteral("primarySubsurfaceParams"), QJsonObject{
+                {QStringLiteral("enabled"), true}, {QStringLiteral("expanded"), true},
+                {QStringLiteral("path"), QString()},
+                {QStringLiteral("values"), QJsonObject{{QStringLiteral("thicknessValue"), 0.4}}}}}},
+            QJsonObject{{QStringLiteral("standard.subsurface"), 2}});
+        Pbr::MaterialDocument thinTintDoc;
+        check(thinTintDoc.fromJson(thinTintJson, &error), QStringLiteral("legacy v2 Thin Transmission loads: %1").arg(error));
+        const QJsonObject thinTintSaved = thinTintDoc.toJson();
+        const QJsonObject thinTintSss = thinTintSaved.value(QStringLiteral("primaryUv")).toObject()
+            .value(QStringLiteral("primarySubsurface")).toObject().value(QStringLiteral("values")).toObject();
+        // 2.5 * 0.5 * 0.4 = 0.5
+        check(thinTintDoc.thinWalled()
+                && std::abs(thinTintSss.value(QStringLiteral("weight")).toDouble() - 0.5) < 1e-9
+                && thinTintSss.value(QStringLiteral("overrideScatterTint")).toBool(false)
+                && !thinTintSss.contains(QStringLiteral("mode")) && !thinTintSss.contains(QStringLiteral("transmission"))
+                && !thinTintSss.contains(QStringLiteral("transmissionTint")),
+            QStringLiteral("legacy v2 Thin Transmission reads params thickness, computes weight, sets overrideScatterTint, drops old keys"));
+        const QString foldedHex = thinTintSss.value(QStringLiteral("scatterTint")).toString();
+        const int expectedRgb[3] = {
+            linToSrgbByte(srgbToLin(0xCC / 255.0) * srgbToLin(0x80 / 255.0)),
+            linToSrgbByte(srgbToLin(0x80 / 255.0) * srgbToLin(0xFF / 255.0)),
+            linToSrgbByte(srgbToLin(0x40 / 255.0) * srgbToLin(0x80 / 255.0))
+        };
+        bool foldOk = foldedHex.size() == 7;
+        for (int i = 0; foldOk && i < 3; ++i)
+            foldOk = std::abs(foldedHex.mid(1 + 2 * i, 2).toInt(nullptr, 16) - expectedRgb[i]) <= 1;
+        check(foldOk, QStringLiteral("transmissionTint folds into scatterTint in linear space (got %1)").arg(foldedHex));
+        Pbr::MaterialDocument thinTintAgain;
+        check(thinTintAgain.fromJson(thinTintSaved, &error)
+                && QJsonDocument(thinTintAgain.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(thinTintSaved).toJson(QJsonDocument::Compact),
+            QStringLiteral("Thin Transmission migration is idempotent"));
+
+        // 5. Retired Advanced Subsurface -> only `shader` differs after load/save; idempotent.
+        const QJsonObject advSssJson = makeDocJson(QStringLiteral("Advanced Subsurface"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("Combined")},
+            {QStringLiteral("profile"), QStringLiteral("Skin")},
+            {QStringLiteral("weight"), 0.8},
+            {QStringLiteral("transmission"), 0.4}});
+        Pbr::MaterialDocument advSssDoc;
+        check(advSssDoc.fromJson(advSssJson, &error), QStringLiteral("legacy Advanced Subsurface loads: %1").arg(error));
+        QJsonObject expectedAdvSss = advSssJson;
+        expectedAdvSss.insert(QStringLiteral("shader"), QStringLiteral("Standard"));
+        check(advSssDoc.shaderMode() == Pbr::ShaderMode::StandardSurface && !advSssDoc.thinWalled()
+                && QJsonDocument(advSssDoc.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(expectedAdvSss).toJson(QJsonDocument::Compact),
+            QStringLiteral("Advanced Subsurface migrates to Standard with ONLY shader changed"));
+        Pbr::MaterialDocument advSssAgain;
+        check(advSssAgain.fromJson(advSssDoc.toJson(), &error)
+                && QJsonDocument(advSssAgain.toJson()).toJson(QJsonDocument::Compact)
+                    == QJsonDocument(advSssDoc.toJson()).toJson(QJsonDocument::Compact),
+            QStringLiteral("Advanced Subsurface migration is idempotent"));
+
+        // 6. Leaves template: green #A9C779 (no Skin profile bake), weight 0.45, thinWalled true, Alpha Test.
+        {
+            MainWindow leavesWindow;
+            QAction* leavesTemplate = nullptr;
+            for (QAction* action : leavesWindow.findChildren<QAction*>())
+                if (action->text() == QStringLiteral("Vegetation")) { leavesTemplate = action; break; }
+            check(leavesTemplate != nullptr, QStringLiteral("Vegetation (leaves) template action is registered"));
+            if (leavesTemplate) leavesTemplate->trigger();
+            const Pbr::MaterialDocument& leavesDoc = leavesWindow.document();
+            const Pbr::TextureSlotState leavesSss = leavesDoc.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
+            const QJsonObject leavesSaved = leavesDoc.toJson();
+            check(leavesDoc.shaderMode() == Pbr::ShaderMode::StandardSurface
+                    && leavesDoc.thinWalled()
+                    && leavesDoc.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode")).toString() == QLatin1String("Alpha Test")
+                    && leavesSss.enabled
+                    && leavesSss.values.value(QStringLiteral("scatterTint")).toString() == QLatin1String("#A9C779")
+                    && std::abs(leavesSss.values.value(QStringLiteral("weight")).toDouble() - 0.45) < 1e-9
+                    && leavesSaved.value(QStringLiteral("thinWalled")).toBool(false)
+                    && leavesSaved.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.thinWalled")).toInt() == 1,
+                QStringLiteral("Leaves template stays green #A9C779 (no Skin bake), weight 0.45, thinWalled true, Alpha Test"));
+        }
+
+        // 7. Legacy Thin Transmission fold: bound scatter map (overrideScatterTint false) and useBaseColor true are untouched.
+        {
+            QJsonObject mappedJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+                {QStringLiteral("mode"), QStringLiteral("Thin Transmission")},
+                {QStringLiteral("transmission"), 0.8},
+                {QStringLiteral("overrideScatterTint"), false},
+                {QStringLiteral("scatterTint"), QStringLiteral("#CC8040")},
+                {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}});
+            QJsonObject uv0 = mappedJson.value(QStringLiteral("primaryUv")).toObject();
+            QJsonObject slotObj = uv0.value(QStringLiteral("primarySubsurface")).toObject();
+            slotObj.insert(QStringLiteral("path"), QStringLiteral("Textures\\Test\\Leaf_SSS.dds"));
+            uv0.insert(QStringLiteral("primarySubsurface"), slotObj);
+            mappedJson.insert(QStringLiteral("primaryUv"), uv0);
+            Pbr::MaterialDocument mappedDoc;
+            check(mappedDoc.fromJson(mappedJson, &error), QStringLiteral("legacy Thin Transmission with scatter map loads: %1").arg(error));
+            const QJsonObject mappedSss = mappedDoc.toJson().value(QStringLiteral("primaryUv")).toObject()
+                .value(QStringLiteral("primarySubsurface")).toObject().value(QStringLiteral("values")).toObject();
+            check(mappedDoc.thinWalled()
+                    && std::abs(mappedSss.value(QStringLiteral("weight")).toDouble() - 0.8) < 1e-9
+                    && mappedSss.contains(QStringLiteral("overrideScatterTint"))
+                    && !mappedSss.value(QStringLiteral("overrideScatterTint")).toBool(true)
+                    && mappedSss.value(QStringLiteral("scatterTint")).toString() == QLatin1String("#CC8040")
+                    && !mappedSss.contains(QStringLiteral("mode")) && !mappedSss.contains(QStringLiteral("transmission"))
+                    && !mappedSss.contains(QStringLiteral("transmissionTint")),
+                QStringLiteral("legacy Thin Transmission keeps bound scatter map (overrideScatterTint false, scatterTint untouched)"));
+
+            const QJsonObject baseColJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+                {QStringLiteral("mode"), QStringLiteral("Thin Transmission")},
+                {QStringLiteral("transmission"), 0.7},
+                {QStringLiteral("useBaseColor"), true},
+                {QStringLiteral("scatterTint"), QStringLiteral("#CC8040")},
+                {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}});
+            Pbr::MaterialDocument baseColDoc;
+            check(baseColDoc.fromJson(baseColJson, &error), QStringLiteral("legacy Thin Transmission with useBaseColor loads: %1").arg(error));
+            const QJsonObject baseColSss = baseColDoc.toJson().value(QStringLiteral("primaryUv")).toObject()
+                .value(QStringLiteral("primarySubsurface")).toObject().value(QStringLiteral("values")).toObject();
+            check(baseColDoc.thinWalled()
+                    && std::abs(baseColSss.value(QStringLiteral("weight")).toDouble() - 0.7) < 1e-9
+                    && baseColSss.value(QStringLiteral("useBaseColor")).toBool(false)
+                    && baseColSss.value(QStringLiteral("scatterTint")).toString() == QLatin1String("#CC8040")
+                    && !baseColSss.contains(QStringLiteral("overrideScatterTint"))
+                    && !baseColSss.contains(QStringLiteral("mode")) && !baseColSss.contains(QStringLiteral("transmission"))
+                    && !baseColSss.contains(QStringLiteral("transmissionTint")),
+                QStringLiteral("legacy Thin Transmission with useBaseColor true leaves scatterTint and overrideScatterTint untouched"));
+        }
+
+        // 8. Any route to thinWalled (setThinWalled(true) + save on a Diffusion Profile file) strips mode/transmission/transmissionTint, keeping every other leaf unchanged.
+        {
+            const QJsonObject diffWithLegacy = makeDocJson(QStringLiteral("Standard"), QJsonObject{
+                {QStringLiteral("mode"), QStringLiteral("Diffusion Profile")},
+                {QStringLiteral("profile"), QStringLiteral("Skin")},
+                {QStringLiteral("weight"), 0.75},
+                {QStringLiteral("transmission"), 0.25},
+                {QStringLiteral("transmissionTint"), QStringLiteral("#FFE0C0")},
+                {QStringLiteral("scatterTint"), QStringLiteral("#AABBCC")},
+                {QStringLiteral("useBaseColor"), true},
+                {QStringLiteral("baseColorSaturation"), 2.0},
+                {QStringLiteral("baseColorBrightness"), 1.0}});
+            Pbr::MaterialDocument promoted;
+            check(promoted.fromJson(diffWithLegacy, &error) && !promoted.thinWalled(),
+                QStringLiteral("Diffusion Profile with mode/transmission loads non-thin"));
+            promoted.setThinWalled(true);
+            const QString promotedFile = directory.filePath(QStringLiteral("promoted-thin.pbrm"));
+            check(promoted.save(promotedFile, &error), QStringLiteral("promoted thinWalled document saves: %1").arg(error));
+            QFile promotedIn(promotedFile);
+            check(promotedIn.open(QIODevice::ReadOnly), QStringLiteral("promoted thinWalled file reopens"));
+            const QJsonObject promotedSaved = QJsonDocument::fromJson(payloadFromEnvelope(promotedIn.readAll())).object();
+            promotedIn.close();
+            QJsonObject expectedPromoted = diffWithLegacy;
+            expectedPromoted.insert(QStringLiteral("thinWalled"), true);
+            expectedPromoted.insert(QStringLiteral("requirements"), QJsonObject{{QStringLiteral("standard.thinWalled"), 1}});
+            QJsonObject expectedUv0 = expectedPromoted.value(QStringLiteral("primaryUv")).toObject();
+            QJsonObject expectedSlot = expectedUv0.value(QStringLiteral("primarySubsurface")).toObject();
+            QJsonObject expectedVals = expectedSlot.value(QStringLiteral("values")).toObject();
+            expectedVals.remove(QStringLiteral("mode"));
+            expectedVals.remove(QStringLiteral("transmission"));
+            expectedVals.remove(QStringLiteral("transmissionTint"));
+            expectedSlot.insert(QStringLiteral("values"), expectedVals);
+            expectedUv0.insert(QStringLiteral("primarySubsurface"), expectedSlot);
+            expectedPromoted.insert(QStringLiteral("primaryUv"), expectedUv0);
+            check(promotedSaved == expectedPromoted,
+                QStringLiteral("setThinWalled(true)+save writes thinWalled + standard.thinWalled 1, strips mode/transmission/transmissionTint, keeps every other leaf unchanged"));
+        }
+
+        // 9. setThinWalled(false) clears openPbr.geometry_thin_walled from unknown root while preserving sibling openPbr keys.
+        {
+            QJsonObject openPbrThin = makeDocJson(QStringLiteral("Standard"), QJsonObject{{QStringLiteral("weight"), 0.5}});
+            openPbrThin.insert(QStringLiteral("openPbr"), QJsonObject{
+                {QStringLiteral("geometry_thin_walled"), true},
+                {QStringLiteral("otherKey"), 42}});
+            Pbr::MaterialDocument openPbrDoc;
+            check(openPbrDoc.fromJson(openPbrThin, &error) && openPbrDoc.thinWalled(),
+                QStringLiteral("openPbr.geometry_thin_walled loads as thinWalled true"));
+            openPbrDoc.setThinWalled(false);
+            const QJsonObject openPbrOff = openPbrDoc.toJson();
+            check(!openPbrOff.contains(QStringLiteral("thinWalled"))
+                    && !openPbrOff.contains(QStringLiteral("requirements"))
+                    && !openPbrOff.value(QStringLiteral("openPbr")).toObject().contains(QStringLiteral("geometry_thin_walled"))
+                    && openPbrOff.value(QStringLiteral("openPbr")).toObject().value(QStringLiteral("otherKey")).toInt() == 42,
+                QStringLiteral("setThinWalled(false) clears openPbr.geometry_thin_walled and preserves sibling openPbr keys"));
+            Pbr::MaterialDocument openPbrReloaded;
+            check(openPbrReloaded.fromJson(openPbrOff, &error) && !openPbrReloaded.thinWalled(),
+                QStringLiteral("reloading after setThinWalled(false) stays non-thin"));
+
+            QJsonObject openPbrOnly = makeDocJson(QStringLiteral("Standard"), QJsonObject{{QStringLiteral("weight"), 0.5}});
+            openPbrOnly.insert(QStringLiteral("openPbr"), QJsonObject{{QStringLiteral("geometry_thin_walled"), true}});
+            Pbr::MaterialDocument openPbrOnlyDoc;
+            check(openPbrOnlyDoc.fromJson(openPbrOnly, &error) && openPbrOnlyDoc.thinWalled(),
+                QStringLiteral("openPbr-only geometry_thin_walled loads as thinWalled true"));
+            openPbrOnlyDoc.setThinWalled(false);
+            check(!openPbrOnlyDoc.toJson().contains(QStringLiteral("openPbr")),
+                QStringLiteral("setThinWalled(false) removes empty openPbr object when geometry_thin_walled was its only key"));
+        }
     }
 
     QFile trailing(directory.filePath(QStringLiteral("trailing.pbrm")));
@@ -4820,6 +5126,24 @@ int main(int argc, char* argv[])
         }
         check(formatDoc.contains(QStringLiteral("`F0 = ((η−1)/(η+1))²`")),
             QStringLiteral("OPENPBR1 A6: the IOR->F0 conversion an importer needs is written down"));
+        check(formatDoc.contains(QStringLiteral("standard.thinWalled"))
+                && formatDoc.contains(QStringLiteral("eq. 84–85")),
+            QStringLiteral("THINWALL: docs/PBRM-v6.md documents geometry_thin_walled, standard.thinWalled, and eq. 84-85"));
+        const QString cliSource = readRepoFile(QStringLiteral("src/clicommands.cpp"));
+        check(cliSource.contains(QStringLiteral("--thin-walled"))
+                && cliSource.contains(QStringLiteral("--weight"))
+                && cliSource.contains(QStringLiteral("--thin-walled true cannot be combined with --mode or --transmission"))
+                && cliSource.contains(QStringLiteral("const bool effectiveThinWalled = hasThinWalled ? thinWalled : document.thinWalled();"))
+                && cliSource.contains(QStringLiteral("cannot set --mode or --transmission on a thin-walled material")),
+            QStringLiteral("THINWALL: CLI set-subsurface supports --thin-walled/--weight and refuses --mode/--transmission on files that are or become thinWalled"));
+        check(preview.contains(QStringLiteral("uniform bool uThinWalled;"))
+                && preview.contains(QStringLiteral("diffBase=mix(base,0.5*thinS*(1.0-thinG),thinW);"))
+                && preview.contains(QStringLiteral("thinBackAlbedo=0.5*thinW*(1.0+thinG)*thinS;"))
+                && preview.contains(QStringLiteral("color+=(1.0-environmentF)*(1.0-metal)*thinBackAlbedo/PI*uDiffuseScale*uKeyColor*uKeyIntensity*backNoL;"))
+                && preview.contains(QStringLiteral("diffuseIrradiance(-diffuseN)"))
+                && preview.contains(QStringLiteral("diffuseIrradianceEnv(-n)"))
+                && preview.count(QStringLiteral("diffuseIrradianceEnv(-n)")) == 1,
+            QStringLiteral("THINWALL: raster and path-traced preview implement OpenPBR thin-walled split, front diffuse weight, and single back IBL"));
     }
 
     QTextStream(stdout) << "Failures: " << failures << Qt::endl;

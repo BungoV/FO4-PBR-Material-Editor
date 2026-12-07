@@ -160,6 +160,7 @@ QWidget* MainWindow::createOverridesPage()
         general.append(tr("Shader: %1").arg(Pbr::shaderModeName(m_document.shaderMode())));
     if (m_document.secondaryUvEnabled()) general.append(tr("Secondary UV: enabled"));
     if (m_document.tertiaryUvEnabled()) general.append(tr("Tertiary UV: enabled"));
+    if (m_document.thinWalled()) general.append(tr("Thin-walled: enabled"));
     if (!general.isEmpty()) addInfoCard(page.content, tr("Material"), general.join(QStringLiteral("\n")));
 
     const auto addTextureOverrides = [this, &page](const QString& title, const QJsonObject& set) {
@@ -372,6 +373,8 @@ QWidget* MainWindow::createUvMappingPage()
 TextureSlotWidget* MainWindow::addTextureSlot(QVBoxLayout* layout, const QString& uvSet, const TextureSlotSpec& spec)
 {
     auto state = m_document.textureSlot(uvSet, spec.key);
+    if (uvSet == QLatin1String("UV0") && spec.key == QLatin1String("primarySubsurface") && m_document.thinWalled())
+        state.values.insert(QStringLiteral("thinWalled"), true);
     auto* widget = new TextureSlotWidget(uvSet, spec, state, m_textureRoot, layout->parentWidget());
     if (m_document.textureSet(uvSet).contains(spec.key) && widget->state().toJson() != state.toJson()) {
         const bool wasModified = m_document.modified();
@@ -383,7 +386,10 @@ TextureSlotWidget* MainWindow::addTextureSlot(QVBoxLayout* layout, const QString
     connect(widget, &TextureSlotWidget::stateChanged, this, [this](const QString& set, const QString& key, const Pbr::TextureSlotState& value) {
         // Per-slot description: better undo labels, and drag merging never
         // collapses edits from different inputs.
+        const bool thinBefore = m_document.thinWalled();
         applyDocumentChange(tr("Edit %1/%2").arg(set, key), [this, set, key, value] { m_document.setTextureSlot(set, key, value); });
+        if (set == QLatin1String("UV0") && key == QLatin1String("primarySubsurface") && m_document.thinWalled() != thinBefore)
+            QTimer::singleShot(0, this, [this] { rebuildWorkspace(m_currentPage); });
     });
     connect(widget, &TextureSlotWidget::inspectRequested, m_preview, &MaterialPreviewWidget::inspectTexture);
     connect(widget, &TextureSlotWidget::resetRequested, this, [this](const QString& set, const QString& key) {
@@ -611,7 +617,7 @@ QWidget* MainWindow::createShadingPage()
         addSettingsCard(page.content, QStringLiteral("Shading/Core"), tr("Core shading"), {
             choiceField("normalSpace", "Normal space", "Tangent", {"Tangent", "Model", "World"}, "Space used to decode the primary normal."),
             numberField("normalStrength", "Final normal multiplier", 1.0, 0.0, 8.0, 0.01, "Final multiplier applied after every texture-specific normal strength."),
-            toggleField("twoSided", "Two sided", mode == Pbr::ShaderMode::VegetationSurface || mode == Pbr::ShaderMode::HairSurface, "Renders both sides of thin geometry."),
+            toggleField("twoSided", "Two sided", m_document.thinWalled() || mode == Pbr::ShaderMode::HairSurface, "Renders both sides of thin geometry."),
             toggleField("energyConservation", "Energy conservation", true, "Prevents diffuse and specular lobes from producing more reflected energy than they receive."),
             toggleField("specularAa", "Specular anti-aliasing", true, "Folds normal-map variance into roughness at distance so dense detail stops sparkling and crawling."),
             numberField("specularAaStrength", "Specular AA strength", 1.0, 0.0, 4.0, 0.01, "Scales how much screen-space normal variance widens the specular lobe.")
@@ -917,14 +923,14 @@ QWidget* MainWindow::createTransparencyPage()
     const auto mode = m_document.shaderMode();
     auto page = createPage(tr("Transparency & Composition"), tr("Coverage, blending, depth, physical transmission, and screen distortion are grouped because they control scene composition."));
     QString defaultMode = QStringLiteral("Opaque");
-    if (mode == Pbr::ShaderMode::HairSurface || mode == Pbr::ShaderMode::VegetationSurface) defaultMode = QStringLiteral("Alpha Test");
+    if (mode == Pbr::ShaderMode::HairSurface) defaultMode = QStringLiteral("Alpha Test");
     else if (mode == Pbr::ShaderMode::GlassSurface) defaultMode = QStringLiteral("Physical Transmission");
     else if (mode == Pbr::ShaderMode::WaterSurface) defaultMode = QStringLiteral("Dedicated Water Pass");
     else if (mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect || mode == Pbr::ShaderMode::PhysicallyLitEffect) defaultMode = QStringLiteral("Alpha Blend");
     QStringList compositionModes{"Opaque", "Alpha Test", "Alpha Blend", "Premultiplied", "Additive", "Multiply"};
     if (mode == Pbr::ShaderMode::GlassSurface) compositionModes = {"Physical Transmission", "Alpha Blend", "Opaque"};
     else if (mode == Pbr::ShaderMode::WaterSurface) compositionModes = {"Dedicated Water Pass"};
-    else if (mode == Pbr::ShaderMode::HairSurface || mode == Pbr::ShaderMode::VegetationSurface) compositionModes = {"Alpha Test", "Alpha Blend", "Opaque"};
+    else if (mode == Pbr::ShaderMode::HairSurface) compositionModes = {"Alpha Test", "Alpha Blend", "Opaque"};
     else if (mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect || mode == Pbr::ShaderMode::PhysicallyLitEffect)
         compositionModes = {"Alpha Blend", "Premultiplied", "Additive", "Multiply"};
     else if (mode == Pbr::ShaderMode::LandscapeSurface) compositionModes = {"Opaque"};
@@ -941,7 +947,7 @@ QWidget* MainWindow::createTransparencyPage()
         choiceField("alphaSource", "Alpha source", alphaSources.first(), alphaSources, "Data controlling opacity or alpha testing."),
         numberField("alpha", "Opacity", 1.0, 0.0, 1.0, 0.005, "Global opacity multiplier."),
         numberField("threshold", "Alpha-test threshold", 0.5, 0.0, 1.0, 0.005, "Pixels below this value are discarded."),
-        toggleField("dither", "Dithered transition", mode == Pbr::ShaderMode::HairSurface || mode == Pbr::ShaderMode::VegetationSurface, "Uses stable dithering for smooth cutout transitions.")
+        toggleField("dither", "Dithered transition", mode == Pbr::ShaderMode::HairSurface, "Uses stable dithering for smooth cutout transitions.")
     });
     addSettingsCard(page.content, QStringLiteral("Transparency/Depth"), tr("Depth and sorting"), {
         toggleField("depthTest", "Depth test", true, "Rejects fragments hidden by existing scene depth."),
@@ -1476,18 +1482,18 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
             {{"absorption", QStringLiteral("#EAF7FF")}, {"thickness", 1.0}, {"ior", 1.5}});
         m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Physical Transmission"));
     } else if (templateName == QStringLiteral("Skin")) {
-        m_document.setShaderMode(Pbr::ShaderMode::AdvancedSubsurface);
+        m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
             {{"scatterTint", QStringLiteral("#F2A38F")}, {"weight", 0.8}, {"thickness", 1.0},
                 {"mode", QStringLiteral("Combined")}, {"profile", QStringLiteral("Skin")}});
         // Templates start on subsurface layout v2 with the v1 look (the profile colour baked in).
         m_document.upgradeSubsurfaceLayoutV2();
-    } else if (templateName == QStringLiteral("Vegetation")) {
-        m_document.setShaderMode(Pbr::ShaderMode::VegetationSurface);
+    } else if (templateName == QStringLiteral("Leaves") || templateName == QStringLiteral("Vegetation")) {
+        m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
-            {{"scatterTint", QStringLiteral("#A9C779")}, {"weight", 0.45}, {"thickness", 0.35}});
-        m_document.upgradeSubsurfaceLayoutV2();
-        m_document.setSetting(QStringLiteral("Vegetation/Profile"), QStringLiteral("profile"), QStringLiteral("Leaves"));
+            {{"scatterTint", QStringLiteral("#A9C779")}, {"weight", 0.45}});
+        m_document.setThinWalled(true);
+        m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Alpha Test"));
     } else if (templateName == QStringLiteral("Hair")) {
         m_document.setShaderMode(Pbr::ShaderMode::HairSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryHairDirection"), true);

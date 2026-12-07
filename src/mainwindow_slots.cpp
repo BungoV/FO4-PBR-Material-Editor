@@ -368,41 +368,64 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
     }
 
     if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::VegetationSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
-        add(slot(prefix + "Subsurface", tr("Subsurface Scattering / Transmission"), "SS", "v1: Linear RGB scatter tint / A thickness • v2: sRGB RGB colour / A weight", QColor(202, 96, 91), false, {},
-            "Subsurface diffusion, thin transmission, or both. The feature is on while this input is enabled, with or without a map. Channel layout v2 (Fusion Shaders 2026-12-04+) makes A the subsurface weight and moves thickness to Subsurface Params G; the file then requires standard.subsurface 2.", {
-                choiceField("layout", "Channel layout", "Layout v1", {"Layout v1", "Layout v2"}, "Layout v1: RGB linear scatter tint, A thickness, the profile colour multiplies the tint. Layout v2: RGB sRGB subsurface colour, A weight, thickness/anisotropy on Subsurface Params; the profile only sets the radius. Switching does not convert values or maps: use pbrm migrate --subsurface-v2 for constants."),
-                toggleField("useBaseColor", "Use base colour", false, "Checked takes the subsurface colour from the base colour (shaped by the two values below) instead of the map's RGB. The map is then a one-channel mask read from R (R8 lossless or BC4): thickness in layout v1, weight in layout v2. Unchecked keeps RGB colour and the mask in A."),
-                enabledWhen(numberField("baseColorSaturation", "Base colour saturation", 2.0, 0.0, 4.0, 0.01, "Exponent on the base colour with its luminance kept: 1 = as is, 2 = about what light filtered twice through a leaf looks like, 0 = grey."), "useBaseColor", {"true"}),
-                enabledWhen(numberField("baseColorBrightness", "Base colour brightness", 1.0, 0.0, 4.0, 0.01, "Scales the saturated base colour: 1 keeps the base colour's luminance."), "useBaseColor", {"true"}),
-                enabledWhen(toggleField("overrideScatterTint", "RGB • Scatter tint", true, "Checked replaces sampled scatter tint with a constant."), "useBaseColor", {"false"}),
-                colorField("scatterTint", "Scatter tint override", "#FFFFFF", "Constant scatter or transmission tint. With Use base colour it multiplies the shaped base colour."),
-                enabledWhen(toggleField("overrideThicknessValue", "A • Thickness (layout v1)", true, "Checked replaces sampled thickness with a constant."), "layout", {"Layout v1"}),
-                enabledWhen(numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness (layout v1; v2 uses Subsurface Params)."), "layout", {"Layout v1"}),
-                enabledWhen(toggleField("overrideWeight", "A • Weight (layout v2)", true, "Checked uses the constant Scatter weight; unchecked reads the weight from the map's alpha."), "layout", {"Layout v2"}),
-                choiceField("mode", "Mode", mode == Pbr::ShaderMode::VegetationSurface ? "Thin Transmission" : "Diffusion Profile", {"Diffusion Profile", "Thin Transmission", "Combined"}, "Thick diffusion, thin transmission, or both."),
-                choiceField("profile", "Diffusion profile", "Skin", {"Skin", "Wax", "Flesh", "Plant", "Custom"}, "Profile defining wavelength-dependent scatter radius."),
-                enabledWhen(colorField("customScatterColor", "Custom scatter color", "#FFB39D", "Wavelength tint used when Diffusion profile is Custom."), "profile", {"Custom"}),
-                enabledWhen(numberField("customRadiusR", "Custom radius R", 1.0, 0.001, 1000.0, 0.01, "Red-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
-                enabledWhen(numberField("customRadiusG", "Custom radius G", 0.35, 0.001, 1000.0, 0.01, "Green-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
-                enabledWhen(numberField("customRadiusB", "Custom radius B", 0.2, 0.001, 1000.0, 0.01, "Blue-channel diffusion radius for a Custom profile."), "profile", {"Custom"}),
-                numberField("weight", "Scatter weight", 1.0, 0.0, 1.0, 0.01, "OpenPBR subsurface_weight: blend from the diffuse base (0) to full subsurface (1)."),
-                numberField("transmission", "Transmission", 0.0, 0.0, 4.0, 0.01, "Scales light passing through the surface."),
+        const bool primaryThinWalled = !secondary && m_document.thinWalled();
+        const auto disableParamsWhenThin = [primaryThinWalled](FieldSpec field) {
+            return primaryThinWalled ? enabledWhen(std::move(field), "overrideAnisotropy", {QStringLiteral("__disabled__")}) : field;
+        };
+        QVector<FieldSpec> subsurfaceFields{
+            choiceField("layout", "Channel layout", "Layout v1", {"Layout v1", "Layout v2"}, "Layout v1: RGB linear scatter tint, A thickness, the profile colour multiplies the tint. Layout v2: RGB sRGB subsurface colour, A weight, thickness/anisotropy on Subsurface Params; the profile only sets the radius. Switching does not convert values or maps: use pbrm migrate --subsurface-v2 for constants."),
+        };
+        if (!secondary) {
+            subsurfaceFields.append(toggleField("thinWalled", "Thin-walled", false, "OpenPBR thin-walled: the surface is a thin sheet (a leaf, paper). Subsurface colour is split into light reflected on the front and light passed through to the back; anisotropy moves the split. Radius and thickness are ignored."));
+        }
+        subsurfaceFields += QVector<FieldSpec>{
+            toggleField("useBaseColor", "Use base colour", false, "Checked takes the subsurface colour from the base colour (shaped by the two values below) instead of the map's RGB. The map is then a one-channel mask read from R (R8 lossless or BC4): thickness in layout v1, weight in layout v2. Unchecked keeps RGB colour and the mask in A."),
+            enabledWhen(numberField("baseColorSaturation", "Base colour saturation", 2.0, 0.0, 4.0, 0.01, "Exponent on the base colour with its luminance kept: 1 = as is, 2 = about what light filtered twice through a leaf looks like, 0 = grey."), "useBaseColor", {"true"}),
+            enabledWhen(numberField("baseColorBrightness", "Base colour brightness", 1.0, 0.0, 4.0, 0.01, "Scales the saturated base colour: 1 keeps the base colour's luminance."), "useBaseColor", {"true"}),
+            enabledWhen(toggleField("overrideScatterTint", "RGB • Scatter tint", true, "Checked replaces sampled scatter tint with a constant."), "useBaseColor", {"false"}),
+            colorField("scatterTint", "Scatter tint override", "#FFFFFF", "Constant scatter or transmission tint. With Use base colour it multiplies the shaped base colour."),
+            enabledWhen(toggleField("overrideThicknessValue", "A • Thickness (layout v1)", true, "Checked replaces sampled thickness with a constant."), primaryThinWalled ? "thinWalled" : "layout", primaryThinWalled ? QStringList{"false"} : QStringList{"Layout v1"}),
+            enabledWhen(numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness (layout v1; v2 uses Subsurface Params)."), primaryThinWalled ? "thinWalled" : "layout", primaryThinWalled ? QStringList{"false"} : QStringList{"Layout v1"}),
+            enabledWhen(toggleField("overrideWeight", "A • Weight (layout v2)", true, "Checked uses the constant Scatter weight; unchecked reads the weight from the map's alpha."), "layout", {"Layout v2"}),
+        };
+        if (!primaryThinWalled) {
+            FieldSpec modeField = choiceField("mode", "Mode", "Diffusion Profile", {"Diffusion Profile", "Thin Transmission", "Combined"}, "Thick diffusion, thin transmission, or both.");
+            subsurfaceFields.append(!secondary ? enabledWhen(std::move(modeField), "thinWalled", {"false"}) : std::move(modeField));
+        }
+        FieldSpec profileField = choiceField("profile", "Diffusion profile", "Skin", {"Skin", "Wax", "Flesh", "Plant", "Custom"}, "Profile defining wavelength-dependent scatter radius.");
+        subsurfaceFields += QVector<FieldSpec>{
+            !secondary ? enabledWhen(std::move(profileField), "thinWalled", {"false"}) : std::move(profileField),
+            enabledWhen(colorField("customScatterColor", "Custom scatter color", "#FFB39D", "Wavelength tint used when Diffusion profile is Custom."), primaryThinWalled ? "thinWalled" : "profile", primaryThinWalled ? QStringList{"false"} : QStringList{"Custom"}),
+            enabledWhen(numberField("customRadiusR", "Custom radius R", 1.0, 0.001, 1000.0, 0.01, "Red-channel diffusion radius for a Custom profile."), primaryThinWalled ? "thinWalled" : "profile", primaryThinWalled ? QStringList{"false"} : QStringList{"Custom"}),
+            enabledWhen(numberField("customRadiusG", "Custom radius G", 0.35, 0.001, 1000.0, 0.01, "Green-channel diffusion radius for a Custom profile."), primaryThinWalled ? "thinWalled" : "profile", primaryThinWalled ? QStringList{"false"} : QStringList{"Custom"}),
+            enabledWhen(numberField("customRadiusB", "Custom radius B", 0.2, 0.001, 1000.0, 0.01, "Blue-channel diffusion radius for a Custom profile."), primaryThinWalled ? "thinWalled" : "profile", primaryThinWalled ? QStringList{"false"} : QStringList{"Custom"}),
+            numberField("weight", "Scatter weight", 1.0, 0.0, 1.0, 0.01, "OpenPBR subsurface_weight: blend from the diffuse base (0) to full subsurface (1)."),
+        };
+        if (!primaryThinWalled) {
+            FieldSpec transmissionField = numberField("transmission", "Transmission", 0.0, 0.0, 4.0, 0.01, "Scales light passing through the surface.");
+            subsurfaceFields += QVector<FieldSpec>{
+                !secondary ? enabledWhen(std::move(transmissionField), "thinWalled", {"false"}) : std::move(transmissionField),
                 enabledWhen(colorField("transmissionTint", "Transmission tint", "#FFFFFF", "Multiplies the sampled scatter color for the thin-transmission lobe only, so backlight can be tinted independently of diffusion (e.g. a warm leaf backlight over green diffusion)."), "mode", {"Thin Transmission", "Combined"}),
-                numberField("thickness", "Thickness scale", 1.0, 0.0, 1000.0, 0.01, "Scales the texture or constant thickness.")
-            }));
+            };
+        }
+        FieldSpec thicknessField = numberField("thickness", "Thickness scale", 1.0, 0.0, 1000.0, 0.01, "Scales the texture or constant thickness.");
+        subsurfaceFields.append(!secondary ? enabledWhen(std::move(thicknessField), "thinWalled", {"false"}) : std::move(thicknessField));
+        add(slot(prefix + "Subsurface", tr("Subsurface Scattering / Transmission"), "SS", "v1: Linear RGB scatter tint / A thickness • v2: sRGB RGB colour / A weight", QColor(202, 96, 91), false, {},
+            "Subsurface diffusion, thin transmission, or both. The feature is on while this input is enabled, with or without a map. Channel layout v2 (Fusion Shaders 2026-12-04+) makes A the subsurface weight and moves thickness to Subsurface Params G; the file then requires standard.subsurface 2.",
+            std::move(subsurfaceFields)));
         // Layout v2 only (docs/PBRM-v6.md "Subsurface layout v2"); a v1 file ignores it.
         add(slot(prefix + "SubsurfaceParams", tr("Subsurface Params (layout v2)"), "SSP", "Linear • R radius / G thickness / B anisotropy / A reserved", QColor(184, 86, 104), false, {},
             "Per-pixel subsurface parameters for channel layout v2. Disabled means thickness 1 and isotropic scattering. Fusion Shaders renders thickness and anisotropy (anisotropy on the thin-transmission lobe); radius is saved but not rendered yet.", {
-                toggleField("overrideRadius", "R • Radius", true, "Checked uses the constant radius. Saved, not rendered by Fusion Shaders yet."),
-                numberField("radius", "Radius override", 1.0, 0.0, 1.0, 0.005, "Constant radius multiplier, scaled by Max radius."),
-                toggleField("overrideThicknessValue", "G • Thickness", true, "Checked uses the constant thickness."),
-                numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness."),
+                disableParamsWhenThin(toggleField("overrideRadius", "R • Radius", true, "Checked uses the constant radius. Saved, not rendered by Fusion Shaders yet.")),
+                disableParamsWhenThin(numberField("radius", "Radius override", 1.0, 0.0, 1.0, 0.005, "Constant radius multiplier, scaled by Max radius.")),
+                disableParamsWhenThin(toggleField("overrideThicknessValue", "G • Thickness", true, "Checked uses the constant thickness.")),
+                disableParamsWhenThin(numberField("thicknessValue", "Thickness override", 1.0, 0.0, 1.0, 0.005, "Constant normalized thickness.")),
                 toggleField("overrideAnisotropy", "B • Anisotropy", true, "Checked uses the constant anisotropy."),
                 numberField("anisotropy", "Anisotropy override", 0.5, 0.0, 1.0, 0.005, "OpenPBR subsurface_scatter_anisotropy stored 0-1: g = 2a - 1, 0.5 isotropic. Forward scattering (above 0.5) strengthens thin transmission by 1 + g."),
-                numberField("maxRadius", "Max radius", 1.0, 0.0, 1000.0, 0.01, "Scales the radius channel. Saved, not rendered yet."),
-                numberField("radiusScaleR", "Radius scale R", 1.0, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale red. Saved, not rendered yet."),
-                numberField("radiusScaleG", "Radius scale G", 0.5, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale green. Saved, not rendered yet."),
-                numberField("radiusScaleB", "Radius scale B", 0.25, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale blue. Saved, not rendered yet.")
+                disableParamsWhenThin(numberField("maxRadius", "Max radius", 1.0, 0.0, 1000.0, 0.01, "Scales the radius channel. Saved, not rendered yet.")),
+                disableParamsWhenThin(numberField("radiusScaleR", "Radius scale R", 1.0, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale red. Saved, not rendered yet.")),
+                disableParamsWhenThin(numberField("radiusScaleG", "Radius scale G", 0.5, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale green. Saved, not rendered yet.")),
+                disableParamsWhenThin(numberField("radiusScaleB", "Radius scale B", 0.25, 0.0, 1.0, 0.005, "OpenPBR subsurface_radius_scale blue. Saved, not rendered yet."))
             }, {"R", "G", "B"}));
     }
     if (mode == Pbr::ShaderMode::HairSurface || all) {
@@ -487,7 +510,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 numberField("coverage", "Foam coverage override", 1.0, 0.0, 1.0, 0.005, "Constant foam coverage.")
             }));
     }
-    if (mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
         add(slot(prefix + "SubsurfaceDetail", tr("Subsurface Detail"), "SKIN", "Linear • R epidermal / G blood / B oil / A mask", QColor(181, 102, 89), false, {},
             "Optional profile mixing and high-frequency skin response.", {
                 toggleField("overrideEpidermal", "R • Epidermal", true, "Checked replaces sampled epidermal weight with a constant."),

@@ -502,7 +502,7 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_alphaThreshold = float(document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("threshold"), .5).toDouble());
     m_depthWrite=document.setting(QStringLiteral("Transparency/Depth"),QStringLiteral("depthWrite"),m_compositionMode<=1).toBool();
     m_depthTest=document.setting(QStringLiteral("Transparency/Depth"),QStringLiteral("depthTest"),true).toBool();
-    m_materialTwoSided=document.setting(QStringLiteral("Shading/Core"),QStringLiteral("twoSided"),document.shaderMode()==Pbr::ShaderMode::VegetationSurface||document.shaderMode()==Pbr::ShaderMode::HairSurface).toBool();
+    m_materialTwoSided=document.setting(QStringLiteral("Shading/Core"),QStringLiteral("twoSided"),document.thinWalled()||document.shaderMode()==Pbr::ShaderMode::HairSurface).toBool();
     const QString normalSpace = document.setting(QStringLiteral("Shading/Core"), QStringLiteral("normalSpace"), QStringLiteral("Tangent")).toString();
     m_normalSpace = normalSpace == QStringLiteral("Model") ? 1 : (normalSpace == QStringLiteral("World") ? 2 : 0);
     m_globalNormalStrength = float(document.setting(QStringLiteral("Shading/Core"), QStringLiteral("normalStrength"), 1.0).toDouble());
@@ -1093,7 +1093,7 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
     // falls back to the base color channel.
     companion.alphaSource = alphaSource == QStringLiteral("Constant") ? 3 : 0;
     companion.twoSided = document.setting(QStringLiteral("Shading/Core"), QStringLiteral("twoSided"),
-        document.shaderMode() == Pbr::ShaderMode::VegetationSurface || document.shaderMode() == Pbr::ShaderMode::HairSurface).toBool();
+        document.thinWalled() || document.shaderMode() == Pbr::ShaderMode::HairSurface).toBool();
     const QString normalSpace = document.setting(QStringLiteral("Shading/Core"), QStringLiteral("normalSpace"), QStringLiteral("Tangent")).toString();
     companion.normalSpace = normalSpace == QStringLiteral("Model") ? 1 : (normalSpace == QStringLiteral("World") ? 2 : 0);
     companion.globalNormalStrength = float(document.setting(QStringLiteral("Shading/Core"), QStringLiteral("normalStrength"), 1.0).toDouble());
@@ -1147,6 +1147,7 @@ void PbrPreviewGL::applyCompanionUniforms(const CompanionMaterial& companion)
     // the active material's state, so nothing needs to be saved here.
     m_program->setUniformValue("uShaderMode", int(Pbr::ShaderMode::StandardSurface));
     m_program->setUniformValue("uSpecialMask", 0);
+    m_program->setUniformValue("uThinWalled", false);
     m_program->setUniformValue("uSecondaryLayerActive", false);
     m_program->setUniformValue("uTertiaryLayerActive", false);
     m_program->setUniformValue("uParticleActive", false);
@@ -1735,6 +1736,7 @@ void PbrPreviewGL::initializeGL()
         uniform float uGradientOpacity,uGradientIntensity,uGradientConstant,uUnlitIntensity;
         uniform float uDynamicStrength,uDynamicDriverValue,uDynamicInputMin,uDynamicInputMax;
         uniform float uSubsurfaceWeight,uSubsurfaceTransmission,uSubsurfaceThickness;
+        uniform bool uThinWalled;uniform float uSubsurfaceAnisotropy;
         uniform bool uSssUseBase;uniform float uSssBaseSaturation,uSssBaseBrightness;
         // Use base colour (Fusion Shaders f4fs_pbrm_thin_transmission.hlsli F4FSPbrmSssBaseColour): base^s with the
         // base colour's luminance kept, times brightness.
@@ -2726,13 +2728,23 @@ void PbrPreviewGL::initializeGL()
                 // AO-derived fallback would sneak AO onto direct light.
                 spec*=1.0-clamp((curvature-.5)*2.0,0.0,1.0)*uCavitySpecOcclusion;
             }
-            vec3 diffuse=(1.0-F)*(1.0-metal)*base/PI;
+            bool thinWalledOn=uThinWalled&&hasSpecial(3)&&!defaults;
+            vec3 diffBase=base,thinBackAlbedo=vec3(0.0);
+            if(thinWalledOn){
+                // OpenPBR v1.1.2 thin-walled mode (eq. 84-85): front mix by w, back lobe 1/2 w (1+g) S, S in [0,1].
+                vec3 sssTint=pow(max(specialSample(3,uv).rgb,vec3(0.0)),vec3(2.2));
+                vec3 thinS=clamp(uSssUseBase?sssBaseColour(base)*sssTint:sssTint,vec3(0.0),vec3(1.0));
+                float thinW=clamp(uSubsurfaceWeight,0.0,1.0),thinG=clamp(uSubsurfaceAnisotropy,-1.0,1.0);
+                diffBase=mix(base,0.5*thinS*(1.0-thinG),thinW);
+                thinBackAlbedo=0.5*thinW*(1.0+thinG)*thinS;
+            }
+            vec3 diffuse=(1.0-F)*(1.0-metal)*diffBase/PI;
             if(uDiffuseRoughness>0.0&&!defaults){
                 // OpenPBR base_diffuse_roughness: EON, the energy-preserving
                 // Fujii Oren-Nayar with its multi-scatter compensation term.
                 float dr=clamp(uDiffuseRoughness,0.0,1.0),AF=1.0/(1.0+0.287861*dr);
                 float sON=dot(L,V)-NoL*NoV,stinv=sON>0.0?sON/max(max(NoL,NoV),.001):sON;
-                vec3 rho=(1.0-metal)*base,fss=rho/PI*AF*(1.0+dr*stinv);
+                vec3 rho=(1.0-metal)*diffBase,fss=rho/PI*AF*(1.0+dr*stinv);
                 float EFo=eonAlbedo(NoV,dr),EFi=eonAlbedo(NoL,dr),avgEF=AF*(1.0+0.072488*dr);
                 vec3 rhoMs=rho*rho*avgEF/max(vec3(1.0)-rho*(1.0-avgEF),vec3(.001));
                 vec3 fms=rhoMs/PI*max(.01,1.0-EFo)*max(.01,1.0-EFi)/max(.01,1.0-avgEF);
@@ -2762,10 +2774,16 @@ void PbrPreviewGL::initializeGL()
             }
             vec3 envDiffuse=diffuseIrradiance(diffuseN);
             vec3 environmentF=fresnel(NoV,f0);
-            vec3 environmentDiffuse=(1.0-environmentF)*(1.0-metal)*base*envDiffuse*.45*uDiffuseScale;
+            vec3 environmentDiffuse=(1.0-environmentF)*(1.0-metal)*diffBase*envDiffuse*.45*uDiffuseScale;
             vec3 environmentSpecular=envSpec*(f0*brdf.x+brdf.y*mix(vec3(1.0),metalTint,metal))*filmTint*multiScatter*specularOcclusion*uSpecularScale;
             vec3 environmentLighting=(environmentDiffuse+environmentSpecular)*uEnvironmentIntensity*ao;
             if(uShaderMode!=10)color+=environmentLighting;
+            if(thinWalledOn&&uShaderMode!=10){
+                float backNoL=max(dot(-N,L),0.0);
+                vec3 envBackDiffuse=diffuseIrradiance(-diffuseN);
+                color+=(1.0-environmentF)*(1.0-metal)*thinBackAlbedo/PI*uDiffuseScale*uKeyColor*uKeyIntensity*backNoL;
+                color+=(1.0-environmentF)*(1.0-metal)*thinBackAlbedo*envBackDiffuse*.45*uDiffuseScale*uEnvironmentIntensity*ao;
+            }
             if(uParticleActive&&uShaderMode>=10&&hasSpecial(uSixWayALayer)&&hasSpecial(uSixWayBLayer)&&!defaults){
                 // Six-way lightmap smoke: per-frame lighting baked from six axis
                 // directions, relit by projecting the scene light onto that basis.
@@ -2821,7 +2839,7 @@ void PbrPreviewGL::initializeGL()
                 }
             }
 
-            if(hasSpecial(3)&&uSubsurfaceMode>0&&!defaults){
+            if(hasSpecial(3)&&uSubsurfaceMode>0&&!uThinWalled&&!defaults){
                 vec4 subsurface=specialSample(3,uv);vec3 scatterTint=subsurface.rgb*uSubsurfaceProfileColor;
                 if(hasSpecial(10)){vec4 detail=specialSample(10,uv);scatterTint*=mix(vec3(1.0),vec3(1.15,.72,.58),detail.g*detail.a);rough=clamp(rough-detail.b*detail.a*.2,.035,1.0);}
                 // Pre-integrated-style scatter broadening: curvature widens the
@@ -3136,9 +3154,17 @@ void PbrPreviewGL::initializeGL()
         uniform float uKeyIntensity,uEnvironmentYaw,uEnvironmentIntensity,uColorScale;
         uniform float uRoughnessFallback,uMetallicFallback,uAoFallback,uEmissiveMaskFallback,uEmissiveIntensity;
         uniform float uNormalStrength,uSubsurfaceWeight,uSubsurfaceTransmission,uSubsurfaceThickness;
+        uniform bool uThinWalled;uniform float uSubsurfaceAnisotropy;uniform vec3 uSubsurfaceScatterTint;
         uniform bool uSssUseBase;uniform float uSssBaseSaturation,uSssBaseBrightness;
         vec3 sssBaseColour(vec3 base){if(!uSssUseBase)return base;vec3 b=max(base,vec3(0.0));float m=max(b.r,max(b.g,b.b));if(!(m>0.0))return vec3(0.0);
             vec3 c=pow(max(b/m,vec3(1e-6)),vec3(max(uSssBaseSaturation,0.0)));const vec3 Y=vec3(.2126,.7152,.0722);return c*(dot(b,Y)/dot(c,Y))*max(uSssBaseBrightness,0.0);}
+        void thinWalledAlbedos(vec3 base,out vec3 frontAlbedo,out vec3 backAlbedo){
+            float w=clamp(uSubsurfaceWeight,0.0,1.0),g=clamp(uSubsurfaceAnisotropy,-1.0,1.0);
+            vec3 sssTint=pow(max(uSubsurfaceScatterTint,vec3(0.0)),vec3(2.2));
+            vec3 S=clamp(uSssUseBase?sssBaseColour(base)*sssTint:sssTint,vec3(0.0),vec3(1.0));
+            frontAlbedo=mix(base,0.5*S*(1.0-g),w);
+            backAlbedo=0.5*w*(1.0+g)*S;
+        }
         uniform bool uGroundEnabled,uUseBaseMap,uUseRmaosMap,uUseEmissiveMap,uUseNormalMap,uNeeEnabled,uEmissiveAlphaTint;
         const float PI=3.14159265359;
         const float GROUND_Y=-1.08;
@@ -3237,12 +3263,16 @@ void PbrPreviewGL::initializeGL()
         // Unoccluded split-sum IBL for a surface point - the raster's answer.
         // Used to terminate paths gracefully (bounce cap, rays bent under the
         // horizon by normal maps): every path ends in light, never in black.
-        vec3 iblApproximation(vec3 n,vec3 v,vec3 base,float rough,float metal,float ao){
+        vec3 iblApproximation(vec3 n,vec3 v,vec3 base,float rough,float metal,float ao,bool ground){
             vec3 f0=mix(vec3(0.04),base,metal);
             vec2 envBrdf=texture(uBrdfLut,vec2(max(dot(n,v),0.001),rough)).rg;
             vec3 spec=(f0*envBrdf.x+vec3(envBrdf.y))
                 *textureLod(uPrefilteredEnvironment,environmentDirection(reflect(-v,n)),rough*uPrefilteredEnvironmentMaxLod).rgb*uEnvironmentIntensity;
-            vec3 diff=base*(1.0-metal)*mix(1.0,ao,0.85)*diffuseIrradianceEnv(n);
+            vec3 diffBase=base;
+            if(!ground&&uThinWalled){
+                vec3 backAlbedo;thinWalledAlbedos(base,diffBase,backAlbedo);
+            }
+            vec3 diff=diffBase*(1.0-metal)*mix(1.0,ao,0.85)*diffuseIrradianceEnv(n);
             return spec+diff;
         }
         float dGgx(float NoH,float a){float a2=a*a;float d=NoH*NoH*(a2-1.0)+1.0;return a2/(PI*d*d);}
@@ -3273,6 +3303,8 @@ void PbrPreviewGL::initializeGL()
             vec3 t=normalize(cross(up,l)),b=cross(l,t);
             float r1=rnd(seed)*6.2831853,r2=rnd(seed)*0.03;
             l=normalize(l+t*cos(r1)*r2+b*sin(r1)*r2);
+            vec3 diffBase=base,backAlbedo=vec3(0.0);
+            if(!ground&&uThinWalled)thinWalledAlbedos(base,diffBase,backAlbedo);
             float NoL=dot(n,l);
             vec3 result=vec3(0);
             if(NoL>0.0){
@@ -3283,13 +3315,17 @@ void PbrPreviewGL::initializeGL()
                     vec3 f0=mix(vec3(0.04),base,metal);
                     float alpha=rough*rough,k=(rough+1.0)*(rough+1.0)/8.0;
                     vec3 spec=dGgx(NoH,alpha)*g1(NoL,k)*g1(NoV,k)*fresnel(VoH,f0)/max(4.0*NoL*NoV,0.001);
-                    vec3 diffuse=base*(1.0-metal)/PI;
+                    vec3 diffuse=diffBase*(1.0-metal)/PI;
                     result=(diffuse+spec)*uKeyColor*uKeyIntensity*NoL;
                 }
             }
+            if(!ground&&uThinWalled){
+                float backNoL=max(dot(-n,l),0.0);
+                result+=backAlbedo*(1.0-metal)/PI*uKeyColor*uKeyIntensity*backNoL;
+            }
             // Subsurface mirrors the raster model (unshadowed by design: wrap
             // fills the terminator, transmission is light through the body).
-            if(!ground&&uSubsurfaceMode>0){
+            if(!ground&&!uThinWalled&&uSubsurfaceMode>0){
                 vec3 scatterTint=uSubsurfaceProfileColor;
                 float wrap=.45;
                 float wrapped=max((NoL+wrap)/(1.0+wrap),0.0);
@@ -3374,25 +3410,29 @@ void PbrPreviewGL::initializeGL()
                 vec3 base;float rough,metal,ao;vec3 emission;
                 material(hit,base,rough,metal,ao,emission);
                 if(bounce==0){fragAux=vec4(n,hit.t);fragAlbedo=vec4(base+emission,dot(base,vec3(0.333))*(1.0-metal));} // alpha = diffuse energy, gates the denoiser
+                vec3 diffBase=base,thinBackAlbedo=vec3(0.0);
+                if(!hit.ground&&uThinWalled)thinWalledAlbedos(base,diffBase,thinBackAlbedo);
                 // NEE covers the diffuse response, so diffuse-continued paths
                 // skip implicit emission; specular paths keep it (mirror glows).
                 if(specularPath||!uNeeEnabled)radiance+=throughput*emission;
                 radiance+=throughput*directLight(p,gn,n,v,base,rough,metal,hit.ground,seed);
-                radiance+=throughput*sampleEmissive(p,gn,n,base,metal,seed);
-                if(bounce==2){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao);break;} // cap: terminate into light
+                radiance+=throughput*sampleEmissive(p,gn,n,diffBase,metal,seed);
+                if(!hit.ground&&uThinWalled)
+                    radiance+=throughput*thinBackAlbedo*(1.0-metal)*mix(1.0,ao,0.85)*diffuseIrradianceEnv(-n);
+                if(bounce==2){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao,hit.ground);break;} // cap: terminate into light
                 // Russian-roulette-free continuation: pick diffuse or specular
                 // with equal probability and compensate by 2x.
                 vec3 f0=mix(vec3(0.04),base,metal);
                 // Energy-proportional lobe choice: pure metals always take the
                 // specular branch (their diffuse term is zero, so a 50/50 pick
                 // wastes half the samples on black - visible 1 spp speckle).
-                float pd=dot(base,vec3(0.333))*(1.0-metal);
+                float pd=dot(diffBase,vec3(0.333))*(1.0-metal);
                 float ps=dot(f0,vec3(0.333));
                 float pDiffuse=clamp(pd/max(pd+ps,1e-4),0.0,1.0);
                 if(rnd(seed)<pDiffuse){
                     rd=cosineSample(n,seed);
-                    if(dot(rd,gn)<=0.0){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao);break;} // bent under the surface
-                    throughput*=base*(1.0-metal)*mix(1.0,ao,0.85)/max(pDiffuse,1e-4); // cosine pdf cancels NoL/PI
+                    if(dot(rd,gn)<=0.0){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao,hit.ground);break;} // bent under the surface
+                    throughput*=diffBase*(1.0-metal)*mix(1.0,ao,0.85)/max(pDiffuse,1e-4); // cosine pdf cancels NoL/PI
                     specularPath=false;
                     pathRoughness=-1.0;
                     diffuseNormal=n;
@@ -3401,7 +3441,7 @@ void PbrPreviewGL::initializeGL()
                     // LUT), lobe width deferred to the prefiltered env on miss.
                     // No stochastic lobe sampling = no specular sparkle.
                     rd=reflect(-v,n);
-                    if(dot(rd,gn)<=0.0||dot(rd,n)<=0.0){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao);break;} // grazing normal-map bend
+                    if(dot(rd,gn)<=0.0||dot(rd,n)<=0.0){radiance+=throughput*iblApproximation(n,v,base,rough,metal,ao,hit.ground);break;} // grazing normal-map bend
                     vec2 envBrdf=texture(uBrdfLut,vec2(max(dot(n,v),0.001),rough)).rg;
                     throughput*=(f0*envBrdf.x+vec3(envBrdf.y))/max(1.0-pDiffuse,1e-4);
                     specularPath=true;
@@ -5001,10 +5041,17 @@ void PbrPreviewGL::renderPathTraced(int pixelWidth, int pixelHeight)
         const Pbr::TextureSlotState subsurfaceSlot = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
         const QJsonObject subsurface = subsurfaceSlot.values;
         const QString sssMode = subsurfaceSlot.enabled
-            ? subsurface.value(QStringLiteral("mode")).toString(m_document.shaderMode() == Pbr::ShaderMode::VegetationSurface ? QStringLiteral("Thin Transmission") : QStringLiteral("Diffusion Profile"))
+            ? subsurface.value(QStringLiteral("mode")).toString(QStringLiteral("Diffusion Profile"))
             : QStringLiteral("Disabled");
         m_traceProgram->setUniformValue("uSubsurfaceMode",
             sssMode == QStringLiteral("Diffusion Profile") ? 1 : (sssMode == QStringLiteral("Thin Transmission") ? 2 : (sssMode == QStringLiteral("Combined") ? 3 : 0)));
+        m_traceProgram->setUniformValue("uThinWalled", m_document.thinWalled() && subsurfaceSlot.enabled);
+        const Pbr::TextureSlotState sssParams = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
+        const float sssG = sssParams.enabled
+            ? std::clamp(numberValue(sssParams.values, QStringLiteral("anisotropy"), 0.5f) * 2.0f - 1.0f, -1.0f, 1.0f)
+            : 0.0f;
+        m_traceProgram->setUniformValue("uSubsurfaceAnisotropy", sssG);
+        m_traceProgram->setUniformValue("uSubsurfaceScatterTint", jsonColor(subsurface, QStringLiteral("scatterTint"), QStringLiteral("#FFFFFF")));
         const QString profile = subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));
         const QVector3D profileColor = profile == QStringLiteral("Wax") ? QVector3D(1, .72f, .4f)
             : (profile == QStringLiteral("Flesh") ? QVector3D(1, .3f, .22f)
@@ -5333,7 +5380,11 @@ void PbrPreviewGL::paintGL()
     m_program->setUniformValue("uDynamicDriverSource",dynamicSource==QStringLiteral("Animation Parameter")?1:(dynamicSource==QStringLiteral("Vertex Value")?2:(dynamicSource==QStringLiteral("Constant")?3:0)));
     const QString dynamicBlend=dynamic.value(QStringLiteral("blend")).toString(QStringLiteral("Reoriented"));m_program->setUniformValue("uDynamicBlend",dynamicBlend==QStringLiteral("Whiteout")?1:(dynamicBlend==QStringLiteral("Linear")?2:0));
     m_program->setUniformValue("uDynamicDriverValue",float(dynamic.value(QStringLiteral("constantValue")).toDouble(1.0)));m_program->setUniformValue("uDynamicInputMin",float(dynamic.value(QStringLiteral("minimum")).toDouble(0.0)));m_program->setUniformValue("uDynamicInputMax",float(dynamic.value(QStringLiteral("maximum")).toDouble(1.0)));m_program->setUniformValue("uDynamicInvert",dynamic.value(QStringLiteral("invert")).toBool(false));m_program->setUniformValue("uDynamicStrength",numberValue(slot(QStringLiteral("DynamicNormal")).values,QStringLiteral("strength"),1.0f));
-    const auto subsurfaceState=slot(QStringLiteral("Subsurface"));const QJsonObject subsurface=subsurfaceState.values;const QString subsurfaceMode=subsurfaceState.enabled?subsurface.value(QStringLiteral("mode")).toString(m_document.shaderMode()==Pbr::ShaderMode::VegetationSurface?QStringLiteral("Thin Transmission"):QStringLiteral("Diffusion Profile")):QStringLiteral("Disabled");m_program->setUniformValue("uSubsurfaceMode",subsurfaceMode==QStringLiteral("Diffusion Profile")?1:(subsurfaceMode==QStringLiteral("Thin Transmission")?2:(subsurfaceMode==QStringLiteral("Combined")?3:0)));
+    const auto subsurfaceState=slot(QStringLiteral("Subsurface"));const QJsonObject subsurface=subsurfaceState.values;const QString subsurfaceMode=subsurfaceState.enabled?subsurface.value(QStringLiteral("mode")).toString(QStringLiteral("Diffusion Profile")):QStringLiteral("Disabled");m_program->setUniformValue("uSubsurfaceMode",subsurfaceMode==QStringLiteral("Diffusion Profile")?1:(subsurfaceMode==QStringLiteral("Thin Transmission")?2:(subsurfaceMode==QStringLiteral("Combined")?3:0)));
+    m_program->setUniformValue("uThinWalled",m_document.thinWalled()&&subsurfaceState.enabled);
+    const auto sssParamsState=slot(QStringLiteral("SubsurfaceParams"));
+    const float sssAnisotropy=sssParamsState.enabled?std::clamp(numberValue(sssParamsState.values,QStringLiteral("anisotropy"),0.5f)*2.0f-1.0f,-1.0f,1.0f):0.0f;
+    m_program->setUniformValue("uSubsurfaceAnisotropy",sssAnisotropy);
     const QString profile=subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));QVector3D profileColor=profile==QStringLiteral("Wax")?QVector3D(1,.72,.4):(profile==QStringLiteral("Flesh")?QVector3D(1,.3,.22):(profile==QStringLiteral("Plant")?QVector3D(.42,.8,.28):(profile==QStringLiteral("Custom")?jsonColor(subsurface,QStringLiteral("customScatterColor"),QStringLiteral("#FFB39D")):QVector3D(1,.55,.42))));
     // Layout v2: the profile no longer tints (baked into scatterTint by the migration).
     if(subsurface.value(QStringLiteral("layout")).toString()==QStringLiteral("Layout v2"))profileColor=QVector3D(1,1,1);

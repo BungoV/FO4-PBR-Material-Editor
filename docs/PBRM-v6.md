@@ -255,7 +255,7 @@ not yet consume.
 | `subsurface_color` | color3 `[0,1]³`, default 0.8 grey | `primarySubsurface` RGB × the profile tint (layout v1); the sRGB RGB alone (layout v2) | Different meaning: OpenPBR constrains it as a single-scatter albedo, ours tints a screen-space blur |
 | `subsurface_radius` × `subsurface_radius_scale` | length per channel, default 1 × (1, 0.5, 0.25) | `profile` (Skin/Wax/Flesh/Plant) or `customRadiusR/G/B` | Different: the runtime blur radius is one global screen-space width per material class (`[SubsurfaceScattering]`), not a per-material world-space mean free path; `customRadiusR/G/B` play `subsurface_radius_scale` in the preview only. Approximation, not a gap the format can close in a deferred G-buffer with no radius channel |
 | `subsurface_scatter_anisotropy` | float `[−1,1]` | layout v2: `primarySubsurfaceParams` B / `anisotropy` (g encoded 0..1) | Partial (2026-12-04): the thin-transmission lobe scales by `1 + g`; the diffusion blur has no phase function and ignores it. Layout v1 has no anisotropy |
-| — (thin-walled `subsurface_*`) | — | `transmission` `[0,4]`, default 0, × `transmissionTint` × the scatter tint × thickness | PBRM extension. In OpenPBR's thin-walled mode subsurface becomes diffuse transmission (a Lambert lobe on the back face); `mode` `Thin Transmission` is that lobe with an over-unity strength scale. The default `mode` is `Thin Transmission` on Vegetation and `Diffusion Profile` elsewhere; at `transmission` 0 nothing passes through, in the preview and the runtime alike |
+| — (thin-walled `subsurface_*`) | — | root `thinWalled: true` + `primarySubsurface` `weight` `[0,1]`, `scatterTint` (or `useBaseColor`), `primarySubsurfaceParams` `anisotropy` `g = 2a − 1` | Present (OpenPBR Surface v1.1.2 eq. 84–85): front `f_R = ½ S (1 − g) f+`, back `f_T = ½ S (1 + g) f−`, `E_R + E_T = S ≤ 1`, `base = mix(glossy-diffuse, subsurface, w)` under the same dielectric specular; radius and thickness are ignored. Legacy migration (on load, thin-walled files only): `mode` `"Thin Transmission"` (or absent `mode` on the retired `Vegetation` shader with `primarySubsurface` enabled) migrates to root `thinWalled: true` (+ `requirements["standard.thinWalled"] = 1`), `weight = clamp(transmission × thickness × thicknessValue, 0, 1)`, linear-multiplies non-white `transmissionTint` into `scatterTint` (sRGB-encoded back, `overrideScatterTint = true`), and drops `mode`/`transmission`/`transmissionTint`. Over-unity `transmission` (> 1) clamps to 1 and cannot be preserved because OpenPBR bounds `E_R + E_T ≤ 1`. Bulk files (`Diffusion Profile`, `Combined`, absent `mode` on non-Vegetation, or disabled slot) are untouched and round-trip byte-identically |
 | `fuzz_weight` | float `[0,1]`, default 0 | `SurfaceEffects` R ("fuzz") | Editor-only |
 | `fuzz_color` | color3 `[0,1]³`, default white | `primarySurfaceEffects` `fuzzColor` (sRGB, default white) | Present (2026-09-17): the albedo of the fuzz itself; it no longer tints the base |
 | `fuzz_roughness` | float `[0,1]`, default 0.5 | `fuzzRoughness` (default 0.5 since 2026-12-04; was 0.6, and an older file that omits it loads as 0.6) | Present (2026-09-17): the Zeltner-2022 SGGX fibre sheen through its 32×32 LTC fit; what lies beneath is dimmed by `1 − w·R` |
@@ -274,7 +274,7 @@ not yet consume.
 | `emission_luminance` | cd/m² (nits), `[0,∞)`, norm `[0,1000]`, default 0 | `primaryEmissive` `luminance` × the A mask | Present (2026-09-17): nits; the preview maps 100 nits to display white before exposure; a pre-2026-09-17 `intensity` loads as luminance = intensity × 100 |
 | `emission_color` | color3 `[0,∞)³`, default white | `primaryEmissive` RGB (sRGB) | Present; OpenPBR permits values above 1 for HDR textures, ours caps at 1 and puts the headroom in the intensity scalar |
 | `geometry_opacity` | float `[0,1]`, default 1 | `primaryBaseColor` A + global opacity + alpha threshold | Present, richer |
-| `geometry_thin_walled` | bool | — | Absent by design |
+| `geometry_thin_walled` | bool | root `thinWalled` (sparse; omitted when false) + `requirements["standard.thinWalled"] = 1` (also accepts `openPbr.geometry_thin_walled`) | Present (OpenPBR Surface v1.1.2 eq. 84–85): switches subsurface to thin-walled diffuse reflection/transmission split; replaces the retired `Vegetation` shader and `Thin Transmission` mode |
 | `geometry_normal` | vector | `primaryNormal` RG (+B height, +A curvature) | Present, richer |
 | `geometry_tangent` | vector | `Anisotropy` RG | Editor-only |
 | `geometry_coat_normal` | vector | `Clearcoat` RG | Editor-only |
@@ -323,7 +323,9 @@ that does not provide the named capability at the required version keeps the
 PBRM document valid but must fail closed instead of partially rendering it.
 The initial runtime provides `standard.primaryUv` version `1`.
 Fusion Shaders from 2026-12-04 also provides `standard.subsurface` version `2`
-(below); the editor writes it only for a layout v2 material.
+(below); the editor writes it only for a layout v2 material. Root `thinWalled: true`
+writes `standard.thinWalled` version `1` so older runtimes fail closed instead of
+drawing Diffusion Profile.
 
 ### Subsurface layout v2
 

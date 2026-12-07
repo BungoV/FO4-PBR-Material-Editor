@@ -66,6 +66,9 @@ public:
     bool tertiaryUvEnabled() const;
     void setTertiaryUvEnabled(bool enabled);
 
+    bool thinWalled() const;
+    void setThinWalled(bool enabled);
+
     TextureSlotState textureSlot(const QString& uvSet, const QString& key) const;
     void setTextureSlot(const QString& uvSet, const QString& key, const TextureSlotState& state);
     void removeTextureSlot(const QString& uvSet, const QString& key);
@@ -92,6 +95,7 @@ public:
     // toJson writes the root requirement standard.subsurface 2 for v2 instead, and fromJson sets
     // `layout` back from that requirement. The Fusion Shaders runtime reads v2 from 2026-12-04 on.
     static constexpr int SubsurfaceLayoutRequirement = 2;
+    static constexpr int ThinWalledRequirement = 1;
     int subsurfaceLayout() const;
     // Constants-only migration v1 -> v2: bakes the v1 profile colour into scatterTint, moves the
     // constant thickness to primarySubsurfaceParams and switches the layout. A slot that samples
@@ -102,6 +106,7 @@ private:
     ShaderMode m_shaderMode = ShaderMode::StandardSurface;
     bool m_secondaryUvEnabled = false;
     bool m_tertiaryUvEnabled = false;
+    bool m_thinWalled = false;
     QJsonObject m_uv0;
     QJsonObject m_uv1;
     // Serialized sparsely: "tertiaryUv"/"tertiaryUvEnabled" are only written
