@@ -433,6 +433,49 @@ int runSetSlot(const QStringList& args)
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("set-slot"));
 }
 
+// Turns one texture slot off and clears its path (a deleted map; the runtime then treats the feature as off).
+int runDisableSlot(const QStringList& args)
+{
+    const Options options = parseOptions(args, {QStringLiteral("--set"), QStringLiteral("--slot")});
+    const QString setName = options.value(QStringLiteral("--set")).isEmpty() ? QStringLiteral("UV0")
+        : options.value(QStringLiteral("--set"));
+    const QString slot = options.value(QStringLiteral("--slot"));
+    if (slot.isEmpty()) {
+        out() << "usage: pbrm disable-slot [--set UV0] --slot <slot key> <files-or-folders...>\n" << Qt::flush;
+        return 2;
+    }
+    const bool dryRun = options.has(QStringLiteral("--dry-run"));
+    const QStringList files = collectMaterialFiles(options.paths);
+    if (files.isEmpty()) { out() << "no .pbrm files found\n" << Qt::flush; return 1; }
+    QVector<Finding> findings;
+    for (const QString& file : files) {
+        Pbr::MaterialDocument document;
+        QString error;
+        if (!document.load(file, &error)) {
+            findings.append({file, true, error});
+            continue;
+        }
+        const QJsonObject set = document.textureSet(setName);
+        if (!set.contains(slot)) {
+            findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": no such slot")});
+            continue;
+        }
+        auto state = Pbr::TextureSlotState::fromJson(set.value(slot).toObject());
+        if (!state.enabled && state.path.isEmpty()) continue;
+        const QString before = state.path;
+        state.enabled = false;
+        state.path.clear();
+        document.setTextureSlot(setName, slot, state);
+        if (!dryRun && !document.save(file, &error)) {
+            findings.append({file, true, QStringLiteral("save failed: ") + error});
+            continue;
+        }
+        findings.append({file, false, (dryRun ? QStringLiteral("would disable ") : QStringLiteral("disabled ")) + setName
+            + QLatin1Char('/') + slot + QStringLiteral(" (was ") + before + QLatin1Char(')')});
+    }
+    return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("disable-slot"));
+}
+
 // copy-slot: the whole slot (enabled, path, values) from --from into each material, through the editor's load/save.
 // Made for giving paint variants their base material's tint mask (12-05).
 int runCopySlot(const QStringList& args)
@@ -481,6 +524,120 @@ int runCopySlot(const QStringList& args)
             + QLatin1Char('/') + slot + QStringLiteral(" from ") + from});
     }
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("copy-slot"));
+}
+
+// Sets values on the UV0 primarySubsurface slot (mode, transmission, base-color scatter).
+int runSetSubsurface(const QStringList& args)
+{
+    const Options options = parseOptions(args, {QStringLiteral("--mode"), QStringLiteral("--transmission"),
+        QStringLiteral("--use-base-color"), QStringLiteral("--saturation"), QStringLiteral("--brightness")});
+    const bool hasMode = options.has(QStringLiteral("--mode"));
+    const bool hasTransmission = options.has(QStringLiteral("--transmission"));
+    const bool hasUseBaseColor = options.has(QStringLiteral("--use-base-color"));
+    const bool hasSaturation = options.has(QStringLiteral("--saturation"));
+    const bool hasBrightness = options.has(QStringLiteral("--brightness"));
+    if (!hasMode && !hasTransmission && !hasUseBaseColor && !hasSaturation && !hasBrightness) {
+        out() << "usage: pbrm set-subsurface <files-or-folders...> [--mode \"Diffusion Profile\"|\"Thin Transmission\"|\"Combined\"] "
+                 "[--transmission 0..4] [--use-base-color true|false] [--saturation 0..4] [--brightness 0..4] "
+                 "[--json] [--dry-run]\n" << Qt::flush;
+        return 2;
+    }
+    const QString mode = options.value(QStringLiteral("--mode"));
+    if (hasMode && mode != QStringLiteral("Diffusion Profile") && mode != QStringLiteral("Thin Transmission")
+        && mode != QStringLiteral("Combined")) {
+        out() << "error: --mode must be \"Diffusion Profile\", \"Thin Transmission\", or \"Combined\" (got '"
+              << mode << "')\n" << Qt::flush;
+        return 2;
+    }
+    const auto parseRange = [&](const QString& flag, double& outValue) -> bool {
+        bool ok = false;
+        const double value = options.value(flag).toDouble(&ok);
+        if (!ok || !std::isfinite(value) || value < 0.0 || value > 4.0) {
+            out() << "error: " << flag << " must be a number in 0..4 (got '" << options.value(flag) << "')\n" << Qt::flush;
+            return false;
+        }
+        outValue = value;
+        return true;
+    };
+    double transmission = 0.0, saturation = 0.0, brightness = 0.0;
+    if (hasTransmission && !parseRange(QStringLiteral("--transmission"), transmission)) return 2;
+    if (hasSaturation && !parseRange(QStringLiteral("--saturation"), saturation)) return 2;
+    if (hasBrightness && !parseRange(QStringLiteral("--brightness"), brightness)) return 2;
+    bool useBaseColor = false;
+    if (hasUseBaseColor) {
+        const QString raw = options.value(QStringLiteral("--use-base-color"));
+        if (raw.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) useBaseColor = true;
+        else if (raw.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0) useBaseColor = false;
+        else {
+            out() << "error: --use-base-color must be true or false (got '" << raw << "')\n" << Qt::flush;
+            return 2;
+        }
+    }
+    const bool dryRun = options.has(QStringLiteral("--dry-run"));
+    const QStringList files = collectMaterialFiles(options.paths);
+    if (files.isEmpty()) { out() << "no .pbrm files found\n" << Qt::flush; return 1; }
+    const QString setName = QStringLiteral("UV0");
+    const QString slot = QStringLiteral("primarySubsurface");
+    QVector<Finding> findings;
+    for (const QString& file : files) {
+        Pbr::MaterialDocument document;
+        QString error;
+        if (!document.load(file, &error)) {
+            findings.append({file, true, error});
+            continue;
+        }
+        const QJsonObject set = document.textureSet(setName);
+        if (!set.contains(slot)) {
+            findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": no such slot")});
+            continue;
+        }
+        auto state = Pbr::TextureSlotState::fromJson(set.value(slot).toObject());
+        if (!state.enabled) {
+            findings.append({file, true, setName + QLatin1Char('/') + slot + QStringLiteral(": slot is disabled")});
+            continue;
+        }
+        QStringList changes;
+        const auto setNumber = [&](const QString& key, double value) {
+            const QJsonValue prev = state.values.value(key);
+            if (prev.isDouble() && prev.toDouble() == value) return;
+            const QString before = prev.isDouble() ? QString::number(prev.toDouble()) : QStringLiteral("<unset>");
+            state.values.insert(key, value);
+            changes.append(key + QLatin1Char(' ') + before + QStringLiteral("->") + QString::number(value));
+        };
+        const auto setBool = [&](const QString& key, bool value) {
+            const QJsonValue prev = state.values.value(key);
+            if (prev.isBool() && prev.toBool() == value) return;
+            const QString before = prev.isBool() ? (prev.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                : QStringLiteral("<unset>");
+            state.values.insert(key, value);
+            changes.append(key + QLatin1Char(' ') + before + QStringLiteral("->")
+                + (value ? QStringLiteral("true") : QStringLiteral("false")));
+        };
+        if (hasMode) {
+            const QJsonValue prev = state.values.value(QStringLiteral("mode"));
+            if (!prev.isString() || prev.toString() != mode) {
+                const QString before = prev.isString() ? prev.toString() : QStringLiteral("<unset>");
+                state.values.insert(QStringLiteral("mode"), mode);
+                changes.append(QStringLiteral("mode ") + before + QStringLiteral("->") + mode);
+            }
+        }
+        if (hasTransmission) setNumber(QStringLiteral("transmission"), transmission);
+        if (hasUseBaseColor) {
+            setBool(QStringLiteral("useBaseColor"), useBaseColor);
+            if (useBaseColor) setBool(QStringLiteral("overrideScatterTint"), true);
+        }
+        if (hasSaturation) setNumber(QStringLiteral("baseColorSaturation"), saturation);
+        if (hasBrightness) setNumber(QStringLiteral("baseColorBrightness"), brightness);
+        if (changes.isEmpty()) continue;
+        document.setTextureSlot(setName, slot, state);
+        if (!dryRun && !document.save(file, &error)) {
+            findings.append({file, true, QStringLiteral("save failed: ") + error});
+            continue;
+        }
+        findings.append({file, false, (dryRun ? QStringLiteral("would set ") : QString())
+            + QStringLiteral("subsurface UV0: ") + changes.join(QStringLiteral(", "))});
+    }
+    return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("set-subsurface"));
 }
 
 int runExportDefinitions(const QStringList& args)
@@ -1051,7 +1208,9 @@ QString helpText()
         "  set-setting         set one setting key across materials\n"
         "  repair-paths        re-point broken texture paths by filename\n"
         "  set-slot            point one texture slot at a given texture (siblings sharing a map)\n"
+        "  disable-slot        turn one texture slot off and clear its path (map deleted)\n"
         "  copy-slot           copy one slot (enabled, path, values) from a source material into materials\n"
+        "  set-subsurface      set UV0 primarySubsurface slot values (mode, transmission, base-color scatter)\n"
         "  export-definitions  write the built-in surface state definitions JSON\n"
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"
@@ -1076,7 +1235,9 @@ int runVerb(const QString& verb, const QStringList& args)
     if (verb == QLatin1String("set-setting")) return runSetSetting(args);
     if (verb == QLatin1String("repair-paths")) return runRepairPaths(args);
     if (verb == QLatin1String("set-slot")) return runSetSlot(args);
+    if (verb == QLatin1String("disable-slot")) return runDisableSlot(args);
     if (verb == QLatin1String("copy-slot")) return runCopySlot(args);
+    if (verb == QLatin1String("set-subsurface")) return runSetSubsurface(args);
     if (verb == QLatin1String("export-definitions")) return runExportDefinitions(args);
     if (verb == QLatin1String("export-json")) return runExportJson(args);
     if (verb == QLatin1String("pack")) return runPack(args);

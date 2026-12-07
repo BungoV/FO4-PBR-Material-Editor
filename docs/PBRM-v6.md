@@ -358,6 +358,25 @@ channels with the v1 meaning.
   used; the A weight and the params maps are not sampled by the preview (the
   runtime samples both).
 
+### Subsurface colour from the base colour
+
+`primarySubsurface` values `useBaseColor` (bool, default false),
+`baseColorSaturation` (`[0,4]`, default 2) and `baseColorBrightness` (`[0,4]`,
+default 1).
+
+- On: the subsurface colour is the base colour shaped as
+  `c = base^s × (lum(base) / lum(base^s)) × brightness`, lum with Rec. 709
+  weights (linear), then × `scatterTint`. s = 1 is the base colour as is, 2 is
+  roughly light filtered twice through a leaf, 0 is grey at the base
+  luminance. The map's RGB is not read (`overrideScatterTint` has no effect).
+- On: the map is a one-channel mask read from **R** (R8 lossless or BC4), in
+  the role A has otherwise: thickness in layout v1, weight in layout v2,
+  behind the same override toggle.
+- Off: unchanged: RGB colour, mask in A (a four-channel map).
+- A runtime that does not know `useBaseColor` reads the map with the old
+  meaning: with the overrides at their defaults it samples nothing, so it
+  renders the constants.
+
 ## Minimal Standard runtime slice
 
 The first Community Shaders runtime slice recognizes only `Standard`
