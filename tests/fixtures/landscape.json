@@ -3,6 +3,9 @@
   "schemaVersion": 6,
   "shader": "Landscape",
   "secondaryUvEnabled": false,
+  "requirements": {
+    "standard.openPbrNames": 1
+  },
   "primaryUv": {},
   "secondaryUv": {},
   "resources": {
@@ -18,8 +21,8 @@
         "expanded": true,
         "path": "textures\\landscape\\golden_normal_height_array.dds",
         "values": {
-          "heightInBlue": true,
-          "normalStrength": 1.0
+          "geometry_height_in_blue": true,
+          "geometry_normal_strength": 1.0
         }
       },
       "rmaosArray": {
@@ -27,11 +30,11 @@
         "expanded": true,
         "path": "textures\\landscape\\golden_rmaos_array.dds",
         "values": {
-          "overrideRoughness": false,
-          "overrideMetallic": false,
-          "overrideAo": false,
-          "overrideSpecularWeight": true,
-          "specularWeight": 1.0
+          "specular_roughness_override": false,
+          "base_metalness_override": false,
+          "ambient_occlusion_override": false,
+          "specular_weight_override": true,
+          "specular_weight": 1.0
         }
       }
     }

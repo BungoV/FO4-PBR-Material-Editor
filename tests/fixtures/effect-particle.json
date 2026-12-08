@@ -3,15 +3,18 @@
   "schemaVersion": 6,
   "shader": "Unlit Effect",
   "secondaryUvEnabled": true,
+  "requirements": {
+    "standard.openPbrNames": 1
+  },
   "primaryUv": {
     "primaryBaseColor": {
       "enabled": true,
       "expanded": true,
       "path": "textures\\effects\\golden_fx_base.dds",
       "values": {
-        "tint": "#FFD9A0",
-        "scale": 4.0,
-        "blend": "Base"
+        "base_color_tint": "#FFD9A0",
+        "base_color_scale": 4.0,
+        "base_layer_blend": "Base"
       }
     },
     "primaryParticleGradient": {
@@ -19,7 +22,7 @@
       "expanded": true,
       "path": "textures\\effects\\golden_fx_gradient.dds",
       "values": {
-        "driver": "Particle Age"
+        "particle_gradient_driver": "Particle Age"
       }
     }
   },
@@ -29,9 +32,9 @@
       "expanded": false,
       "path": "textures\\effects\\golden_fx_noise.dds",
       "values": {
-        "tint": "#FFFFFF",
-        "scale": 1.0,
-        "blend": "Screen"
+        "base_color_tint": "#FFFFFF",
+        "base_color_scale": 1.0,
+        "base_layer_blend": "Screen"
       }
     }
   },

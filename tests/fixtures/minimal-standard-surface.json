@@ -3,15 +3,18 @@
   "schemaVersion": 6,
   "shader": "Standard",
   "secondaryUvEnabled": false,
+  "requirements": {
+    "standard.openPbrNames": 1
+  },
   "primaryUv": {
     "primaryBaseColor": {
       "enabled": true,
       "expanded": true,
       "path": "textures\\pbr\\golden_base.dds",
       "values": {
-        "tint": "#FFFFFF",
-        "scale": 1.0,
-        "blend": "Base"
+        "base_color_tint": "#FFFFFF",
+        "base_color_scale": 1.0,
+        "base_layer_blend": "Base"
       }
     },
     "primaryNormal": {
@@ -19,8 +22,8 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_n.dds",
       "values": {
-        "strength": 1.0,
-        "heightInBlue": false
+        "geometry_normal_strength": 1.0,
+        "geometry_height_in_blue": false
       }
     },
     "primaryRmaos": {
@@ -28,14 +31,14 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_rmaos.dds",
       "values": {
-        "overrideRoughness": false,
-        "roughness": 0.5,
-        "overrideMetallic": false,
-        "metallic": 0.0,
-        "overrideAo": false,
-        "ao": 1.0,
-        "overrideSpecularWeight": true,
-        "specularWeight": 1.0
+        "specular_roughness_override": false,
+        "specular_roughness": 0.5,
+        "base_metalness_override": false,
+        "base_metalness": 0.0,
+        "ambient_occlusion_override": false,
+        "ambient_occlusion": 1.0,
+        "specular_weight_override": true,
+        "specular_weight": 1.0
       }
     },
     "primaryEmissive": {
@@ -43,8 +46,8 @@
       "expanded": false,
       "path": "",
       "values": {
-        "color": "#FFFFFF",
-        "luminance": 0.0
+        "emission_color": "#FFFFFF",
+        "emission_luminance": 0.0
       }
     }
   },

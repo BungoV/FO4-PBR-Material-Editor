@@ -272,10 +272,10 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
             base.enabled = true;
             base.expanded = false;
             base.values = QJsonObject{
-                {QStringLiteral("overrideColor"), true},
-                {QStringLiteral("color"), QColor::fromRgbF(material.baseColor.x(), material.baseColor.y(), material.baseColor.z()).name()},
-                {QStringLiteral("overrideOpacity"), true},
-                {QStringLiteral("opacity"), double(material.alpha)}};
+                {QStringLiteral("base_color_override"), true},
+                {QStringLiteral("base_color"), QColor::fromRgbF(material.baseColor.x(), material.baseColor.y(), material.baseColor.z()).name()},
+                {QStringLiteral("geometry_opacity_override"), true},
+                {QStringLiteral("geometry_opacity"), double(material.alpha)}};
             document.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"), base);
             result.notes.append(QStringLiteral("texture-free effect material: constants-only sibling"));
             if (!options.dryRun) {
@@ -521,12 +521,12 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
     mapParameters(material, &document, &result.notes);
     if (!basePortable.isEmpty())
         wireSlot(&document, QStringLiteral("primaryBaseColor"), basePortable,
-            bgem ? QJsonObject{{QStringLiteral("tint"),
+            bgem ? QJsonObject{{QStringLiteral("base_color_tint"),
                 QColor::fromRgbF(material.baseColor.x(), material.baseColor.y(), material.baseColor.z()).name()}} : QJsonObject{});
     if (!normalPortable.isEmpty()) {
-        QJsonObject values{{QStringLiteral("alphaCarries"),
+        QJsonObject values{{QStringLiteral("geometry_normal_alpha_carries"),
             carriesCurvature ? QStringLiteral("Curvature") : QStringLiteral("None")}};
-        if (options.heightInBlue) values.insert(QStringLiteral("heightInBlue"), true);
+        if (options.heightInBlue) values.insert(QStringLiteral("geometry_height_in_blue"), true);
         wireSlot(&document, QStringLiteral("primaryNormal"), normalPortable, values);
     }
     if (!rmaosPortable.isEmpty()) {
@@ -538,17 +538,17 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
     }
     if (!emissivePortable.isEmpty())
         wireSlot(&document, QStringLiteral("primaryEmissive"), emissivePortable,
-            QJsonObject{{QStringLiteral("luminance"), double(std::max(material.emittanceMult, 0.0f)) * 100.0}});
+            QJsonObject{{QStringLiteral("emission_luminance"), double(std::max(material.emittanceMult, 0.0f)) * 100.0}});
     if (!subsurfacePortable.isEmpty()) {
         // The scatter tint is the material's own subsurface colour; the map
         // says where it applies. mapParameters already set the profile.
         const QVector3D scatter = material.translucencySubsurfaceColor;
         wireSlot(&document, QStringLiteral("primarySubsurface"), subsurfacePortable,
-            QJsonObject{{QStringLiteral("scatterTint"),
+            QJsonObject{{QStringLiteral("subsurface_color"),
                              QColor::fromRgbF(std::clamp(scatter.x(), 0.0f, 1.0f),
                                  std::clamp(scatter.y(), 0.0f, 1.0f),
                                  std::clamp(scatter.z(), 0.0f, 1.0f)).name()},
-                {QStringLiteral("weight"), 1.0}});
+                {QStringLiteral("subsurface_weight"), 1.0}});
     }
 
     if (!specularColorPortable.isEmpty()) {
@@ -556,7 +556,7 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
         // (checked = the constant colour) is written off; the IOR constants
         // follow below.
         wireSlot(&document, QStringLiteral("primarySpecularColor"), specularColorPortable,
-            QJsonObject{{QStringLiteral("overrideColor"), false}});
+            QJsonObject{{QStringLiteral("specular_color_override"), false}});
     }
     {
         // v6: the reflectance level is the specular IOR on the specular colour
@@ -564,7 +564,7 @@ JobResult convertParsed(Bgsm::Material& material, JobResult result, const QStrin
         // file states its anchor. The slot stays as wired (or disabled, no
         // map): the scalar is read either way.
         Pbr::TextureSlotState specularColorSlot = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"));
-        specularColorSlot.values.insert(QStringLiteral("ior"), double(converted.specularIor));
+        specularColorSlot.values.insert(QStringLiteral("specular_ior"), double(converted.specularIor));
         document.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"), specularColorSlot);
     }
 

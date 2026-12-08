@@ -707,8 +707,8 @@ QWidget* MainWindow::createGeometryPage()
             ? (normalBlue ? QStringLiteral("normalHeightArray") : QStringLiteral("heightArray"))
             : prefix + (normalBlue ? QStringLiteral("Normal") : QStringLiteral("SeparateHeight"));
         const Pbr::TextureSlotState state = m_document.textureSlot(set, key);
-        const bool featureEnabled = !normalBlue || state.values.value(QStringLiteral("heightInBlue")).toBool(false);
-        const bool constantOverride = state.values.value(QStringLiteral("overrideHeight")).toBool(true);
+        const bool featureEnabled = !normalBlue || state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false);
+        const bool constantOverride = state.values.value(QStringLiteral("geometry_height_override")).toBool(true);
         validHeightSource = state.enabled && featureEnabled
             && (constantOverride || !TextureImage::resolvePath(state.path, m_textureRoot).isEmpty());
     }
@@ -866,14 +866,14 @@ QWidget* MainWindow::createSurfaceResponsePage()
     // the slots that own them.
     const auto rmaos = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"));
     const auto normal = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal"));
-    const bool alphaPorosity = rmaos.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
-    const bool porosityOverride = rmaos.values.value(QStringLiteral("overridePorosity")).toBool(false);
+    const bool alphaPorosity = rmaos.values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
+    const bool porosityOverride = rmaos.values.value(QStringLiteral("porosity_override")).toBool(false);
     const QString porositySource = porosityOverride
         ? tr("constant %1").arg(rmaos.values.value(QStringLiteral("porosity")).toDouble(.5))
         : (alphaPorosity && !rmaos.path.trimmed().isEmpty()
             ? tr("RMAOS alpha — %1").arg(rmaos.path)
             : tr("derived — saturate(roughness × (1 − metallic))"));
-    const bool curvatureAuthored = normal.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("None")) == QLatin1String("Curvature") && !normal.path.trimmed().isEmpty();
+    const bool curvatureAuthored = normal.values.value(QStringLiteral("geometry_normal_alpha_carries")).toString(QStringLiteral("None")) == QLatin1String("Curvature") && !normal.path.trimmed().isEmpty();
     const QString curvatureSource = curvatureAuthored
         ? tr("Normal alpha — %1").arg(normal.path)
         : tr("derived from AO (concave only: no edge shedding, no cavity specular occlusion)");
@@ -1096,23 +1096,23 @@ QWidget* MainWindow::createValidationPage()
                 m_document.setTextureSlot(setName, key, slotState);
             };
             if (spec.key.contains(QStringLiteral("Normal"), Qt::CaseInsensitive)) {
-                const bool height = state.values.value(QStringLiteral("heightInBlue")).toBool(false);
+                const bool height = state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false);
                 if (height && !info.channels.contains(QStringLiteral("B")))
                     addFix(true, tr("%1/%2 enables \"B contains height\" but the texture has no blue channel.").arg(setName, spec.name),
                         tr("Disable height flag"), tr("Disable B contains height on %1").arg(spec.name),
-                        [setSlotValue] { setSlotValue(QStringLiteral("heightInBlue"), false); });
+                        [setSlotValue] { setSlotValue(QStringLiteral("geometry_height_in_blue"), false); });
                 else if (height && info.format != QStringLiteral("BC7"))
                     warnings << tr("%1/%2 packs height and should use BC7.").arg(setName, spec.name);
                 else if (!height && info.format != QStringLiteral("BC5") && info.format != QStringLiteral("BC7"))
                     warnings << tr("%1/%2 should use BC5 or BC7.").arg(setName, spec.name);
             }
             if (spec.key.contains(QStringLiteral("Rmaos"), Qt::CaseInsensitive)) {
-                const bool alphaPorosity = state.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
-                if (!alphaPorosity && !state.values.value(QStringLiteral("overrideSpecularWeight")).toBool(true)
+                const bool alphaPorosity = state.values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
+                if (!alphaPorosity && !state.values.value(QStringLiteral("specular_weight_override")).toBool(true)
                     && !info.channels.contains(QStringLiteral("A")))
                     addFix(true, tr("%1/%2 samples specular weight but the texture has no alpha channel.").arg(setName, spec.name),
                         tr("Use weight constant"), tr("Use the weight constant on %1").arg(spec.name),
-                        [setSlotValue] { setSlotValue(QStringLiteral("overrideSpecularWeight"), true); });
+                        [setSlotValue] { setSlotValue(QStringLiteral("specular_weight_override"), true); });
                 // PBRM v5 authored alpha as dielectric F0; v6 reads it as specular
                 // weight. The repack rewrites the texture (docs/PBRM-v6-Specular.md
                 // section 4) and clears the marker the loader left.
@@ -1124,13 +1124,13 @@ QWidget* MainWindow::createValidationPage()
                             if (!SpecularMigrate::repackRmaosSlot(&m_document, setName, key, m_textureRoot, &repackError))
                                 QMessageBox::warning(this, tr("Repack failed"), repackError);
                         });
-                if (alphaPorosity && !state.values.value(QStringLiteral("overridePorosity")).toBool(false)
+                if (alphaPorosity && !state.values.value(QStringLiteral("porosity_override")).toBool(false)
                     && !info.channels.contains(QStringLiteral("A")))
                     addFix(true, tr("%1/%2 declares alpha as porosity but the texture has no alpha channel.").arg(setName, spec.name),
                         tr("Use porosity constant"), tr("Use the porosity constant on %1").arg(spec.name),
-                        [setSlotValue] { setSlotValue(QStringLiteral("overridePorosity"), true); });
-                if (alphaPorosity && state.values.value(QStringLiteral("overrideMetallic")).toBool(true)
-                    && state.values.value(QStringLiteral("metallic")).toDouble(0.0) > .5)
+                        [setSlotValue] { setSlotValue(QStringLiteral("porosity_override"), true); });
+                if (alphaPorosity && state.values.value(QStringLiteral("base_metalness_override")).toBool(true)
+                    && state.values.value(QStringLiteral("base_metalness")).toDouble(0.0) > .5)
                     warnings << tr("%1/%2 dedicates alpha to porosity on a strongly metallic material; sealed metal has no meaningful porosity and specular weight authoring is sacrificed.").arg(setName, spec.name);
             }
             if (spec.channels.size() == 1 && info.channels.size() > 1 && info.format != QStringLiteral("BC4"))
@@ -1143,15 +1143,15 @@ QWidget* MainWindow::createValidationPage()
                 && m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QStringLiteral("Opaque"))
                 warnings << tr("%1/%2 carries an alpha channel that Opaque composition never samples; BC1 would halve the memory.").arg(setName, spec.name);
             if (spec.key.contains(QStringLiteral("Normal"), Qt::CaseInsensitive) && !spec.key.contains(QStringLiteral("Dynamic"), Qt::CaseInsensitive)) {
-                const QString normalAlpha = state.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("None"));
+                const QString normalAlpha = state.values.value(QStringLiteral("geometry_normal_alpha_carries")).toString(QStringLiteral("None"));
                 if (normalAlpha != QLatin1String("None") && !info.channels.contains(QStringLiteral("A")))
                     addFix(true, tr("%1/%2 declares alpha as %3 but the texture has no alpha channel.").arg(setName, spec.name, normalAlpha),
                         tr("Clear alpha selector"), tr("Clear the alpha selector on %1").arg(spec.name),
-                        [setSlotValue] { setSlotValue(QStringLiteral("alphaCarries"), QStringLiteral("None")); });
-                if (normalAlpha == QLatin1String("Cone Map") && !state.values.value(QStringLiteral("heightInBlue")).toBool(false))
+                        [setSlotValue] { setSlotValue(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("None")); });
+                if (normalAlpha == QLatin1String("Cone Map") && !state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false))
                     addFix(true, tr("%1/%2 declares alpha as a cone map but B does not carry height; a cone map is baked from the height beside it.").arg(setName, spec.name),
                         tr("Clear alpha selector"), tr("Clear the alpha selector on %1").arg(spec.name),
-                        [setSlotValue] { setSlotValue(QStringLiteral("alphaCarries"), QStringLiteral("None")); });
+                        [setSlotValue] { setSlotValue(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("None")); });
                 if (state.values.value(QStringLiteral("layerMaskInAlpha")).toBool(false))
                     addFix(false, tr("%1/%2 carries the retired layer-modulation-in-alpha flag; Normal alpha now carries signed curvature. Repack the old mask into a Layer Coverage texture or switch the layer to Height Blend coverage first if the mask mattered.").arg(setName, spec.name),
                         tr("Remove retired keys"), tr("Remove retired layer-mask keys from %1").arg(spec.name),
@@ -1161,7 +1161,7 @@ QWidget* MainWindow::createValidationPage()
                                 slotState.values.remove(retired);
                             m_document.setTextureSlot(setName, key, slotState);
                         });
-                if (!state.values.value(QStringLiteral("heightInBlue")).toBool(false)
+                if (!state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false)
                     && normalAlpha == QLatin1String("None")
                     && (info.channels.contains(QStringLiteral("B")) || info.channels.contains(QStringLiteral("A")))
                     && info.format != QStringLiteral("BC5"))
@@ -1181,7 +1181,7 @@ QWidget* MainWindow::createValidationPage()
             QStringList providedOverrides;
             bool allOverridden = true;
             for (const FieldSpec& field : spec.fields) {
-                if (field.type != FieldType::Toggle || !field.key.startsWith(QStringLiteral("override"))) continue;
+                if (field.type != FieldType::Toggle || !field.key.endsWith(QStringLiteral("_override"))) continue;
                 overrideToggles << field.key;
                 allOverridden = allOverridden && state.values.value(field.key).toBool(field.defaultValue.toBool());
                 // Channel letters before the bullet in the label (the slot
@@ -1272,11 +1272,11 @@ QWidget* MainWindow::createValidationPage()
                         slotState.enabled = true;
                         m_document.setTextureSlot(set, key, slotState);
                     });
-            if (normalBlue && !sourceState.values.value(QStringLiteral("heightInBlue")).toBool(false))
+            if (normalBlue && !sourceState.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false))
                 addFix(true, tr("The selected Normal Blue source does not have 'B contains height' enabled."),
                     tr("Enable height flag"), tr("Enable B contains height on the parallax source"),
-                    [setSourceValue] { setSourceValue(QStringLiteral("heightInBlue"), true); });
-            const bool overridden = sourceState.values.value(QStringLiteral("overrideHeight")).toBool(true);
+                    [setSourceValue] { setSourceValue(QStringLiteral("geometry_height_in_blue"), true); });
+            const bool overridden = sourceState.values.value(QStringLiteral("geometry_height_override")).toBool(true);
             if (sourceState.path.trimmed().isEmpty() && overridden)
                 warnings << tr("Parallax uses a constant height override; without texture variation it cannot produce surface detail.");
         }
@@ -1463,58 +1463,58 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
     if (templateName == QStringLiteral("Standard Metal")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), true,
-            {{"roughness", 0.22}, {"metallic", 1.0}, {"ao", 1.0}, {"specularWeight", 1.0}});
+            {{"specular_roughness", 0.22}, {"base_metalness", 1.0}, {"ambient_occlusion", 1.0}, {"specular_weight", 1.0}});
     } else if (templateName == QStringLiteral("Painted Metal")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), true,
-            {{"roughness", 0.32}, {"metallic", 0.15}, {"ao", 1.0}, {"specularWeight", 1.0}});
+            {{"specular_roughness", 0.32}, {"base_metalness", 0.15}, {"ambient_occlusion", 1.0}, {"specular_weight", 1.0}});
         m_document.setSecondaryUvEnabled(true);
         setSlot(QStringLiteral("UV1"), QStringLiteral("secondaryBaseColor"), true,
-            {{"tint", QStringLiteral("#FFFFFF")}, {"blend", QStringLiteral("Masked Replace")}});
+            {{"base_color_tint", QStringLiteral("#FFFFFF")}, {"base_layer_blend", QStringLiteral("Masked Replace")}});
         setSlot(QStringLiteral("UV1"), QStringLiteral("secondaryLayerCoverage"), true);
     } else if (templateName == QStringLiteral("Plastic")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), true,
-            {{"roughness", 0.42}, {"metallic", 0.0}, {"ao", 1.0}, {"specularWeight", 1.0}});
+            {{"specular_roughness", 0.42}, {"base_metalness", 0.0}, {"ambient_occlusion", 1.0}, {"specular_weight", 1.0}});
     } else if (templateName == QStringLiteral("Glass")) {
         m_document.setShaderMode(Pbr::ShaderMode::GlassSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryTransmissionAbsorption"), true,
-            {{"absorption", QStringLiteral("#EAF7FF")}, {"thickness", 1.0}, {"ior", 1.5}});
+            {{"transmission_color", QStringLiteral("#EAF7FF")}, {"transmission_thickness", 1.0}, {"transmission_ior", 1.5}});
         m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Physical Transmission"));
     } else if (templateName == QStringLiteral("Skin")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
-            {{"scatterTint", QStringLiteral("#F2A38F")}, {"weight", 0.8}, {"thickness", 1.0},
-                {"mode", QStringLiteral("Combined")}, {"profile", QStringLiteral("Skin")}});
+            {{"subsurface_color", QStringLiteral("#F2A38F")}, {"subsurface_weight", 0.8}, {"subsurface_thickness_scale", 1.0},
+                {"subsurface_mode", QStringLiteral("Combined")}, {"subsurface_profile", QStringLiteral("Skin")}});
         // Templates start on subsurface layout v2 with the v1 look (the profile colour baked in).
         m_document.upgradeSubsurfaceLayoutV2();
     } else if (templateName == QStringLiteral("Leaves") || templateName == QStringLiteral("Vegetation")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
-            {{"scatterTint", QStringLiteral("#A9C779")}, {"weight", 0.45}});
+            {{"subsurface_color", QStringLiteral("#A9C779")}, {"subsurface_weight", 0.45}});
         m_document.setThinWalled(true);
         m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Alpha Test"));
     } else if (templateName == QStringLiteral("Hair")) {
         m_document.setShaderMode(Pbr::ShaderMode::HairSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryHairDirection"), true);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryHairScatter"), true,
-            {{"scatterTint", QStringLiteral("#8B5A3C")}});
+            {{"hair_scatter_color", QStringLiteral("#8B5A3C")}});
     } else if (templateName == QStringLiteral("Water")) {
         m_document.setShaderMode(Pbr::ShaderMode::WaterSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryWaterFlow"), true,
-            {{"speed", 0.05}, {"strength", 1.0}});
+            {{"water_flow_speed", 0.05}, {"water_flow_strength", 1.0}});
         m_document.setSetting(QStringLiteral("Shading/Water"), QStringLiteral("ior"), 1.333);
     } else if (templateName == QStringLiteral("Physically Lit Effect")) {
         m_document.setShaderMode(Pbr::ShaderMode::PhysicallyLitEffect);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryParticleGradient"), true);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive"), true,
-            {{"color", QStringLiteral("#FFFFFF")}, {"intensity", 1.0}});
+            {{"emission_color", QStringLiteral("#FFFFFF")}, {"intensity", 1.0}});
     } else if (templateName == QStringLiteral("Landscape")) {
         m_document.setShaderMode(Pbr::ShaderMode::LandscapeSurface);
         setSlot(QStringLiteral("Landscape"), QStringLiteral("baseColorArray"), true);
         setSlot(QStringLiteral("Landscape"), QStringLiteral("normalHeightArray"), true);
         setSlot(QStringLiteral("Landscape"), QStringLiteral("rmaosArray"), true,
-            {{"specularWeight", 1.0}});
+            {{"specular_weight", 1.0}});
     }
     m_undoStack->clear();
     m_undoStack->resetClean();

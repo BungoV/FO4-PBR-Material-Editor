@@ -153,13 +153,13 @@ QVector3D jsonColor(const QJsonObject& values, const QString& key, const QString
 // Tint mask animation, as Fusion Shaders reads it: 0 None, 1 Hue Cycle, 2 Color Cycle; bit i = channel R/G/B/A animates.
 int tintAnimationMode(const QJsonObject& values)
 {
-    const QString mode=values.value(QStringLiteral("animation")).toString(QStringLiteral("None"));
+    const QString mode=values.value(QStringLiteral("tint_animation")).toString(QStringLiteral("None"));
     return mode==QStringLiteral("Hue Cycle")?1:(mode==QStringLiteral("Color Cycle")?2:0);
 }
 
 int tintAnimateMask(const QJsonObject& values)
 {
-    int mask=0;const char* keys[]={"animateR","animateG","animateB","animateA"};
+    int mask=0;const char* keys[]={"tint_animate_r","tint_animate_g","tint_animate_b","tint_animate_a"};
     for(int i=0;i<4;++i)if(values.value(QLatin1String(keys[i])).toBool(false))mask|=1<<i;
     return mask;
 }
@@ -386,12 +386,12 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
         ? (m_heightBlueChannel?QStringLiteral("normalHeightArray"):QStringLiteral("heightArray"))
         : heightPrefix+(m_heightBlueChannel?QStringLiteral("Normal"):QStringLiteral("SeparateHeight")));
     const bool heightSourceEnabled = heightSource != QStringLiteral("None")
-        && (!m_heightBlueChannel || boolValue(heightState.values, QStringLiteral("heightInBlue"), false));
+        && (!m_heightBlueChannel || boolValue(heightState.values, QStringLiteral("geometry_height_in_blue"), false));
     m_heightImage = heightSourceEnabled ? loadTexture(heightState, textureRoot, heightLandscape?m_landscapeLayer:-1) : QImage();
-    m_overrideHeight = boolValue(heightState.values, QStringLiteral("overrideHeight"), m_heightImage.isNull());
-    m_heightFallback = numberValue(heightState.values, QStringLiteral("height"), .5f);
+    m_overrideHeight = boolValue(heightState.values, QStringLiteral("geometry_height_override"), m_heightImage.isNull());
+    m_heightFallback = numberValue(heightState.values, QStringLiteral("geometry_height"), .5f);
     m_hasHeight = heightSourceEnabled && (m_overrideHeight || !m_heightImage.isNull());
-    const bool sourceInvert = boolValue(heightState.values, QStringLiteral("invert"), false);
+    const bool sourceInvert = boolValue(heightState.values, QStringLiteral("geometry_height_invert"), false);
     m_heightInvert = document.setting(QStringLiteral("Geometry/Source"), QStringLiteral("invert"), false).toBool() != sourceInvert;
     m_heightCenter = static_cast<float>(document.setting(QStringLiteral("Geometry/Source"), QStringLiteral("center"), .5).toDouble());
     m_heightBias = static_cast<float>(document.setting(QStringLiteral("Geometry/Source"), QStringLiteral("bias"), 0.0).toDouble());
@@ -477,7 +477,7 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     const QString dynamicSection = secondary ? QStringLiteral("DynamicNormals/Secondary") : QStringLiteral("DynamicNormals/Primary");
     const bool dynamicDriven = animatedDynamic.enabled
         && document.setting(dynamicSection, QStringLiteral("source"), QStringLiteral("Facial Expression")).toString() != QStringLiteral("Constant");
-    const bool gradientAnimated=gradient.enabled&&gradient.values.value(QStringLiteral("driver")).toString(QStringLiteral("Particle Age"))!=QStringLiteral("Constant");
+    const bool gradientAnimated=gradient.enabled&&gradient.values.value(QStringLiteral("particle_gradient_driver")).toString(QStringLiteral("Particle Age"))!=QStringLiteral("Constant");
     const auto tintSlot=document.textureSlot(set, prefix+QStringLiteral("TintMask"));
     const bool tintAnimated=tintSlot.enabled&&tintAnimationMode(tintSlot.values)!=0&&tintAnimateMask(tintSlot.values)!=0;
     const bool animated = !m_uvAnimation0.isNull() || !m_uvAnimation1.isNull() || !m_uvAnimation2.isNull() || dynamicDriven || gradientAnimated || tintAnimated
@@ -512,65 +512,65 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_materialEnvironmentYaw = float(document.setting(QStringLiteral("Environment"), QStringLiteral("rotation"), 0.0).toDouble());
     m_hasBase = !m_baseImage.isNull(); m_hasNormal = !m_normalImage.isNull();
     m_hasRmaos = !m_rmaosImage.isNull(); m_hasEmissive = !m_emissiveImage.isNull();
-    const QColor baseColor(base.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    const QColor baseColor(base.values.value(QStringLiteral("base_color")).toString(QStringLiteral("#FFFFFF")));
     m_baseColor = baseColor.isValid() ? baseColor : Qt::white;
-    m_opacity = numberValue(base.values, QStringLiteral("opacity"), 1.0f);
-    m_overrideBaseColor = boolValue(base.values, QStringLiteral("overrideColor"), !m_hasBase);
-    m_overrideOpacity = boolValue(base.values, QStringLiteral("overrideOpacity"), !m_hasBase);
-    const QColor tint(base.values.value(QStringLiteral("tint")).toString(QStringLiteral("#FFFFFF")));
+    m_opacity = numberValue(base.values, QStringLiteral("geometry_opacity"), 1.0f);
+    m_overrideBaseColor = boolValue(base.values, QStringLiteral("base_color_override"), !m_hasBase);
+    m_overrideOpacity = boolValue(base.values, QStringLiteral("geometry_opacity_override"), !m_hasBase);
+    const QColor tint(base.values.value(QStringLiteral("base_color_tint")).toString(QStringLiteral("#FFFFFF")));
     m_tint = tint.isValid() ? tint : Qt::white;
-    m_colorScale = numberValue(base.values, QStringLiteral("scale"), 1.0f);
-    const QColor normalColor(normal.values.value(QStringLiteral("normal")).toString(QStringLiteral("#8080FF")));
+    m_colorScale = numberValue(base.values, QStringLiteral("base_color_scale"), 1.0f);
+    const QColor normalColor(normal.values.value(QStringLiteral("geometry_normal")).toString(QStringLiteral("#8080FF")));
     m_normalColor = normalColor.isValid() ? normalColor : QColor(QStringLiteral("#8080FF"));
-    m_overrideNormal = boolValue(normal.values, QStringLiteral("overrideNormal"), !m_hasNormal);
-    m_normalStrength = numberValue(normal.values, QStringLiteral("strength"), 1.0f);
-    m_roughness = numberValue(rmaos.values, QStringLiteral("roughness"), 0.5f);
-    m_metallic = numberValue(rmaos.values, QStringLiteral("metallic"), 0.0f);
-    m_ao = numberValue(rmaos.values, QStringLiteral("ao"), 1.0f);
-    m_specularWeight = numberValue(rmaos.values, QStringLiteral("specularWeight"), 1.0f);
-    m_useRoughness = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideRoughness"), !m_hasRmaos);
-    m_useMetallic = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideMetallic"), !m_hasRmaos);
-    m_useAo = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideAo"), !m_hasRmaos);
-    m_useSpecularWeight = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideSpecularWeight"), !m_hasRmaos);
+    m_overrideNormal = boolValue(normal.values, QStringLiteral("geometry_normal_override"), !m_hasNormal);
+    m_normalStrength = numberValue(normal.values, QStringLiteral("geometry_normal_strength"), 1.0f);
+    m_roughness = numberValue(rmaos.values, QStringLiteral("specular_roughness"), 0.5f);
+    m_metallic = numberValue(rmaos.values, QStringLiteral("base_metalness"), 0.0f);
+    m_ao = numberValue(rmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
+    m_specularWeight = numberValue(rmaos.values, QStringLiteral("specular_weight"), 1.0f);
+    m_useRoughness = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !m_hasRmaos);
+    m_useMetallic = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !m_hasRmaos);
+    m_useAo = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasRmaos);
+    m_useSpecularWeight = m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !m_hasRmaos);
     // Alpha duty: RMAOS.A carries specular weight (v6) or porosity. The weight
     // samples the channel only while it owns it; porosity resolves alpha ->
     // constant -> derived saturate(rough * (1 - metal)).
-    m_rmaosAlphaPorosity = rmaos.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
+    m_rmaosAlphaPorosity = rmaos.values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
     {
         // v6: the IOR scalar and the map ceiling live on the specular colour
         // slot (feature parameters sit with their texture). The scalar is read
         // whether or not the slot is enabled; the map only behind its override.
         const auto specularColorSlot = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"));
-        m_specularIor = numberValue(specularColorSlot.values, QStringLiteral("ior"), 1.5f);
-        m_specularIorMax = numberValue(specularColorSlot.values, QStringLiteral("iorMax"), 4.25f);
-        m_iorInAlpha = !boolValue(specularColorSlot.values, QStringLiteral("overrideIor"), true);
+        m_specularIor = numberValue(specularColorSlot.values, QStringLiteral("specular_ior"), 1.5f);
+        m_specularIorMax = numberValue(specularColorSlot.values, QStringLiteral("specular_ior_max"), 4.25f);
+        m_iorInAlpha = !boolValue(specularColorSlot.values, QStringLiteral("specular_ior_override"), true);
     }
     m_useSpecularWeight = m_useSpecularWeight && !m_rmaosAlphaPorosity;
-    m_porosityOverride = boolValue(rmaos.values, QStringLiteral("overridePorosity"), false);
+    m_porosityOverride = boolValue(rmaos.values, QStringLiteral("porosity_override"), false);
     m_porosityConstant = numberValue(rmaos.values, QStringLiteral("porosity"), .5f);
     // Signed curvature rides the primary normal alpha when the selector says
     // so; it has no constant. "Cone Map" reserves the alpha for a parallax
     // cone map (v6) and yields the AO-derived curvature like "None".
-    m_curvatureInAlpha = m_hasNormal && normal.values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("None")) == QLatin1String("Curvature");
-    m_cavitySpecOcclusion = numberValue(normal.values, QStringLiteral("cavitySpecOcclusion"), 1.0f);
-    const QColor emission(emissive.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    m_curvatureInAlpha = m_hasNormal && normal.values.value(QStringLiteral("geometry_normal_alpha_carries")).toString(QStringLiteral("None")) == QLatin1String("Curvature");
+    m_cavitySpecOcclusion = numberValue(normal.values, QStringLiteral("geometry_cavity_specular_occlusion"), 1.0f);
+    const QColor emission(emissive.values.value(QStringLiteral("emission_color")).toString(QStringLiteral("#FFFFFF")));
     m_emissiveColor = emission.isValid() ? emission : Qt::white;
     // alphaTintMask: alpha is the emissive tint mask, filled with the emission colour (the runtime's E default),
     // so the RGB is read as overridden; off keeps alpha as the intensity scalar.
-    m_emissiveAlphaTint = boolValue(emissive.values, QStringLiteral("alphaTintMask"), false);
-    m_overrideEmissiveColor = m_emissiveAlphaTint || boolValue(emissive.values, QStringLiteral("overrideColor"), !m_hasEmissive);
-    m_overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("overrideMask"), !m_hasEmissive);
-    m_emissiveMask = numberValue(emissive.values, QStringLiteral("mask"), 1.0f);
-    m_emissiveIntensity = numberValue(emissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
+    m_emissiveAlphaTint = boolValue(emissive.values, QStringLiteral("emission_alpha_tint_mask"), false);
+    m_overrideEmissiveColor = m_emissiveAlphaTint || boolValue(emissive.values, QStringLiteral("emission_color_override"), !m_hasEmissive);
+    m_overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("emission_mask_override"), !m_hasEmissive);
+    m_emissiveMask = numberValue(emissive.values, QStringLiteral("emission_mask"), 1.0f);
+    m_emissiveIntensity = numberValue(emissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     m_hasGradient = !m_gradientImage.isNull();
-    const QColor gradientColor(gradient.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    const QColor gradientColor(gradient.values.value(QStringLiteral("particle_gradient_color")).toString(QStringLiteral("#FFFFFF")));
     m_gradientColor = gradientColor.isValid() ? gradientColor : Qt::white;
-    m_overrideGradientColor = boolValue(gradient.values, QStringLiteral("overrideColor"), !m_hasGradient);
-    m_overrideGradientOpacity = boolValue(gradient.values, QStringLiteral("overrideOpacity"), !m_hasGradient);
-    m_gradientOpacity = numberValue(gradient.values, QStringLiteral("opacity"), 1.0f);
-    m_gradientIntensity = numberValue(gradient.values, QStringLiteral("intensity"), 1.0f);
-    m_gradientConstant = numberValue(gradient.values, QStringLiteral("constantDriver"), .5f);
-    const QString gradientDriver=gradient.values.value(QStringLiteral("driver")).toString(QStringLiteral("Particle Age"));
+    m_overrideGradientColor = boolValue(gradient.values, QStringLiteral("particle_gradient_color_override"), !m_hasGradient);
+    m_overrideGradientOpacity = boolValue(gradient.values, QStringLiteral("particle_gradient_opacity_override"), !m_hasGradient);
+    m_gradientOpacity = numberValue(gradient.values, QStringLiteral("particle_gradient_opacity"), 1.0f);
+    m_gradientIntensity = numberValue(gradient.values, QStringLiteral("particle_gradient_intensity"), 1.0f);
+    m_gradientConstant = numberValue(gradient.values, QStringLiteral("particle_gradient_constant_driver"), .5f);
+    const QString gradientDriver=gradient.values.value(QStringLiteral("particle_gradient_driver")).toString(QStringLiteral("Particle Age"));
     m_gradientDriver=gradientDriver==QStringLiteral("Global Time")?1:(gradientDriver==QStringLiteral("Vertex Alpha")?2:(gradientDriver==QStringLiteral("Constant")?3:0));
     m_unlitIntensity=float(document.setting(QStringLiteral("Shading/Unlit"),QStringLiteral("intensity"),1.0).toDouble());
     m_unlitVertexColor=document.setting(QStringLiteral("Shading/Unlit"),QStringLiteral("vertexColor"),true).toBool();
@@ -580,19 +580,19 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_hasSecondaryRmaos = combined && !m_secondaryRmaosImage.isNull();
     m_hasSecondaryEmissive = combined && !m_secondaryEmissiveImage.isNull();
     m_hasLayerCoverage = combined && !m_layerCoverageImage.isNull();
-    m_overrideLayerCoverage=boolValue(layerCoverage.values,QStringLiteral("overrideCoverage"),!m_hasLayerCoverage);
-    m_layerCoverageFallback=numberValue(layerCoverage.values,QStringLiteral("coverage"),1.0f);
-    m_invertLayerCoverage=boolValue(layerCoverage.values,QStringLiteral("invert"),false);
-    m_layerCoverageSlotBias=numberValue(layerCoverage.values,QStringLiteral("bias"),0.0f);
-    m_layerCoverageSlotContrast=numberValue(layerCoverage.values,QStringLiteral("contrast"),1.0f);
-    const QColor secondaryBaseColor(secondaryBase.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    m_overrideLayerCoverage=boolValue(layerCoverage.values,QStringLiteral("layer_coverage_override"),!m_hasLayerCoverage);
+    m_layerCoverageFallback=numberValue(layerCoverage.values,QStringLiteral("layer_coverage"),1.0f);
+    m_invertLayerCoverage=boolValue(layerCoverage.values,QStringLiteral("layer_coverage_invert"),false);
+    m_layerCoverageSlotBias=numberValue(layerCoverage.values,QStringLiteral("layer_coverage_bias"),0.0f);
+    m_layerCoverageSlotContrast=numberValue(layerCoverage.values,QStringLiteral("layer_coverage_contrast"),1.0f);
+    const QColor secondaryBaseColor(secondaryBase.values.value(QStringLiteral("base_color")).toString(QStringLiteral("#FFFFFF")));
     m_secondaryBaseColor = secondaryBaseColor.isValid() ? secondaryBaseColor : Qt::white;
-    const QColor secondaryTint(secondaryBase.values.value(QStringLiteral("tint")).toString(QStringLiteral("#FFFFFF")));
+    const QColor secondaryTint(secondaryBase.values.value(QStringLiteral("base_color_tint")).toString(QStringLiteral("#FFFFFF")));
     m_secondaryTint = secondaryTint.isValid() ? secondaryTint : Qt::white;
-    m_secondaryOpacity = numberValue(secondaryBase.values, QStringLiteral("opacity"), 1.0f);
-    m_secondaryColorScale = numberValue(secondaryBase.values, QStringLiteral("scale"), 1.0f);
-    m_overrideSecondaryBaseColor = boolValue(secondaryBase.values, QStringLiteral("overrideColor"), !m_hasSecondaryBase);
-    m_overrideSecondaryOpacity = boolValue(secondaryBase.values, QStringLiteral("overrideOpacity"), !m_hasSecondaryBase);
+    m_secondaryOpacity = numberValue(secondaryBase.values, QStringLiteral("geometry_opacity"), 1.0f);
+    m_secondaryColorScale = numberValue(secondaryBase.values, QStringLiteral("base_color_scale"), 1.0f);
+    m_overrideSecondaryBaseColor = boolValue(secondaryBase.values, QStringLiteral("base_color_override"), !m_hasSecondaryBase);
+    m_overrideSecondaryOpacity = boolValue(secondaryBase.values, QStringLiteral("geometry_opacity_override"), !m_hasSecondaryBase);
     const auto blendModeIndex = [](const QString& blend) {
         return blend == QStringLiteral("Multiply") ? 1
             : blend == QStringLiteral("Modulate 2x") ? 2
@@ -603,25 +603,25 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
             : blend == QStringLiteral("Max (Lighten)") ? 7
             : blend == QStringLiteral("Overlay") ? 8 : 0;
     };
-    m_secondaryBlendMode = blendModeIndex(secondaryBase.values.value(QStringLiteral("blend")).toString(QStringLiteral("Masked Replace")));
-    const QColor secondaryNormalColor(secondaryNormal.values.value(QStringLiteral("normal")).toString(QStringLiteral("#8080FF")));
+    m_secondaryBlendMode = blendModeIndex(secondaryBase.values.value(QStringLiteral("base_layer_blend")).toString(QStringLiteral("Masked Replace")));
+    const QColor secondaryNormalColor(secondaryNormal.values.value(QStringLiteral("geometry_normal")).toString(QStringLiteral("#8080FF")));
     m_secondaryNormalColor = secondaryNormalColor.isValid() ? secondaryNormalColor : QColor(QStringLiteral("#8080FF"));
-    m_secondaryNormalStrength = numberValue(secondaryNormal.values, QStringLiteral("strength"), 1.0f);
-    m_overrideSecondaryNormal = boolValue(secondaryNormal.values, QStringLiteral("overrideNormal"), !m_hasSecondaryNormal);
-    m_secondaryRoughness = numberValue(secondaryRmaos.values, QStringLiteral("roughness"), .5f);
-    m_secondaryMetallic = numberValue(secondaryRmaos.values, QStringLiteral("metallic"), 0.0f);
-    m_secondaryAo = numberValue(secondaryRmaos.values, QStringLiteral("ao"), 1.0f);
-    m_secondarySpecularWeight = numberValue(secondaryRmaos.values, QStringLiteral("specularWeight"), 1.0f);
-    m_useSecondaryRoughness = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("overrideRoughness"), !m_hasSecondaryRmaos);
-    m_useSecondaryMetallic = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("overrideMetallic"), !m_hasSecondaryRmaos);
-    m_useSecondaryAo = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("overrideAo"), !m_hasSecondaryRmaos);
-    m_useSecondarySpecularWeight = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("overrideSpecularWeight"), !m_hasSecondaryRmaos);
-    const QColor secondaryEmission(secondaryEmissive.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    m_secondaryNormalStrength = numberValue(secondaryNormal.values, QStringLiteral("geometry_normal_strength"), 1.0f);
+    m_overrideSecondaryNormal = boolValue(secondaryNormal.values, QStringLiteral("geometry_normal_override"), !m_hasSecondaryNormal);
+    m_secondaryRoughness = numberValue(secondaryRmaos.values, QStringLiteral("specular_roughness"), .5f);
+    m_secondaryMetallic = numberValue(secondaryRmaos.values, QStringLiteral("base_metalness"), 0.0f);
+    m_secondaryAo = numberValue(secondaryRmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
+    m_secondarySpecularWeight = numberValue(secondaryRmaos.values, QStringLiteral("specular_weight"), 1.0f);
+    m_useSecondaryRoughness = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("specular_roughness_override"), !m_hasSecondaryRmaos);
+    m_useSecondaryMetallic = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("base_metalness_override"), !m_hasSecondaryRmaos);
+    m_useSecondaryAo = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasSecondaryRmaos);
+    m_useSecondarySpecularWeight = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("specular_weight_override"), !m_hasSecondaryRmaos);
+    const QColor secondaryEmission(secondaryEmissive.values.value(QStringLiteral("emission_color")).toString(QStringLiteral("#FFFFFF")));
     m_secondaryEmissiveColor = secondaryEmission.isValid() ? secondaryEmission : Qt::white;
-    m_overrideSecondaryEmissiveColor = boolValue(secondaryEmissive.values, QStringLiteral("overrideColor"), !m_hasSecondaryEmissive);
-    m_overrideSecondaryEmissiveMask = boolValue(secondaryEmissive.values, QStringLiteral("overrideMask"), !m_hasSecondaryEmissive);
-    m_secondaryEmissiveMask = numberValue(secondaryEmissive.values, QStringLiteral("mask"), 1.0f);
-    m_secondaryEmissiveIntensity = numberValue(secondaryEmissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
+    m_overrideSecondaryEmissiveColor = boolValue(secondaryEmissive.values, QStringLiteral("emission_color_override"), !m_hasSecondaryEmissive);
+    m_overrideSecondaryEmissiveMask = boolValue(secondaryEmissive.values, QStringLiteral("emission_mask_override"), !m_hasSecondaryEmissive);
+    m_secondaryEmissiveMask = numberValue(secondaryEmissive.values, QStringLiteral("emission_mask"), 1.0f);
+    m_secondaryEmissiveIntensity = numberValue(secondaryEmissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     const QJsonObject layer = document.settingGroup(QStringLiteral("UV1/Composition"));
     const QString coverageMode = layer.value(QStringLiteral("coverageMode")).toString(QStringLiteral("Multiply"));
     m_coverageMode = coverageMode == QStringLiteral("Vertex Only") ? 0
@@ -642,38 +642,38 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_hasTertiaryRmaos = m_tertiaryLayerActive && !m_tertiaryRmaosImage.isNull();
     m_hasTertiaryEmissive = m_tertiaryLayerActive && !m_tertiaryEmissiveImage.isNull();
     m_hasTertiaryCoverage = m_tertiaryLayerActive && !m_tertiaryCoverageImage.isNull();
-    m_overrideTertiaryCoverage=boolValue(tertiaryCoverage.values,QStringLiteral("overrideCoverage"),!m_hasTertiaryCoverage);
-    m_tertiaryCoverageFallback=numberValue(tertiaryCoverage.values,QStringLiteral("coverage"),1.0f);
-    m_invertTertiaryCoverage=boolValue(tertiaryCoverage.values,QStringLiteral("invert"),false);
-    m_tertiaryCoverageSlotBias=numberValue(tertiaryCoverage.values,QStringLiteral("bias"),0.0f);
-    m_tertiaryCoverageSlotContrast=numberValue(tertiaryCoverage.values,QStringLiteral("contrast"),1.0f);
-    const QColor tertiaryBaseColor(tertiaryBase.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    m_overrideTertiaryCoverage=boolValue(tertiaryCoverage.values,QStringLiteral("layer_coverage_override"),!m_hasTertiaryCoverage);
+    m_tertiaryCoverageFallback=numberValue(tertiaryCoverage.values,QStringLiteral("layer_coverage"),1.0f);
+    m_invertTertiaryCoverage=boolValue(tertiaryCoverage.values,QStringLiteral("layer_coverage_invert"),false);
+    m_tertiaryCoverageSlotBias=numberValue(tertiaryCoverage.values,QStringLiteral("layer_coverage_bias"),0.0f);
+    m_tertiaryCoverageSlotContrast=numberValue(tertiaryCoverage.values,QStringLiteral("layer_coverage_contrast"),1.0f);
+    const QColor tertiaryBaseColor(tertiaryBase.values.value(QStringLiteral("base_color")).toString(QStringLiteral("#FFFFFF")));
     m_tertiaryBaseColor = tertiaryBaseColor.isValid() ? tertiaryBaseColor : Qt::white;
-    const QColor tertiaryTint(tertiaryBase.values.value(QStringLiteral("tint")).toString(QStringLiteral("#FFFFFF")));
+    const QColor tertiaryTint(tertiaryBase.values.value(QStringLiteral("base_color_tint")).toString(QStringLiteral("#FFFFFF")));
     m_tertiaryTint = tertiaryTint.isValid() ? tertiaryTint : Qt::white;
-    m_tertiaryOpacity = numberValue(tertiaryBase.values, QStringLiteral("opacity"), 1.0f);
-    m_tertiaryColorScale = numberValue(tertiaryBase.values, QStringLiteral("scale"), 1.0f);
-    m_overrideTertiaryBaseColor = boolValue(tertiaryBase.values, QStringLiteral("overrideColor"), !m_hasTertiaryBase);
-    m_overrideTertiaryOpacity = boolValue(tertiaryBase.values, QStringLiteral("overrideOpacity"), !m_hasTertiaryBase);
-    m_tertiaryBlendMode = blendModeIndex(tertiaryBase.values.value(QStringLiteral("blend")).toString(QStringLiteral("Masked Replace")));
-    const QColor tertiaryNormalColor(tertiaryNormal.values.value(QStringLiteral("normal")).toString(QStringLiteral("#8080FF")));
+    m_tertiaryOpacity = numberValue(tertiaryBase.values, QStringLiteral("geometry_opacity"), 1.0f);
+    m_tertiaryColorScale = numberValue(tertiaryBase.values, QStringLiteral("base_color_scale"), 1.0f);
+    m_overrideTertiaryBaseColor = boolValue(tertiaryBase.values, QStringLiteral("base_color_override"), !m_hasTertiaryBase);
+    m_overrideTertiaryOpacity = boolValue(tertiaryBase.values, QStringLiteral("geometry_opacity_override"), !m_hasTertiaryBase);
+    m_tertiaryBlendMode = blendModeIndex(tertiaryBase.values.value(QStringLiteral("base_layer_blend")).toString(QStringLiteral("Masked Replace")));
+    const QColor tertiaryNormalColor(tertiaryNormal.values.value(QStringLiteral("geometry_normal")).toString(QStringLiteral("#8080FF")));
     m_tertiaryNormalColor = tertiaryNormalColor.isValid() ? tertiaryNormalColor : QColor(QStringLiteral("#8080FF"));
-    m_tertiaryNormalStrength = numberValue(tertiaryNormal.values, QStringLiteral("strength"), 1.0f);
-    m_overrideTertiaryNormal = boolValue(tertiaryNormal.values, QStringLiteral("overrideNormal"), !m_hasTertiaryNormal);
-    m_tertiaryRoughness = numberValue(tertiaryRmaos.values, QStringLiteral("roughness"), .5f);
-    m_tertiaryMetallic = numberValue(tertiaryRmaos.values, QStringLiteral("metallic"), 0.0f);
-    m_tertiaryAo = numberValue(tertiaryRmaos.values, QStringLiteral("ao"), 1.0f);
-    m_tertiarySpecularWeight = numberValue(tertiaryRmaos.values, QStringLiteral("specularWeight"), 1.0f);
-    m_useTertiaryRoughness = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("overrideRoughness"), !m_hasTertiaryRmaos);
-    m_useTertiaryMetallic = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("overrideMetallic"), !m_hasTertiaryRmaos);
-    m_useTertiaryAo = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("overrideAo"), !m_hasTertiaryRmaos);
-    m_useTertiarySpecularWeight = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("overrideSpecularWeight"), !m_hasTertiaryRmaos);
-    const QColor tertiaryEmission(tertiaryEmissive.values.value(QStringLiteral("color")).toString(QStringLiteral("#FFFFFF")));
+    m_tertiaryNormalStrength = numberValue(tertiaryNormal.values, QStringLiteral("geometry_normal_strength"), 1.0f);
+    m_overrideTertiaryNormal = boolValue(tertiaryNormal.values, QStringLiteral("geometry_normal_override"), !m_hasTertiaryNormal);
+    m_tertiaryRoughness = numberValue(tertiaryRmaos.values, QStringLiteral("specular_roughness"), .5f);
+    m_tertiaryMetallic = numberValue(tertiaryRmaos.values, QStringLiteral("base_metalness"), 0.0f);
+    m_tertiaryAo = numberValue(tertiaryRmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
+    m_tertiarySpecularWeight = numberValue(tertiaryRmaos.values, QStringLiteral("specular_weight"), 1.0f);
+    m_useTertiaryRoughness = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_roughness_override"), !m_hasTertiaryRmaos);
+    m_useTertiaryMetallic = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("base_metalness_override"), !m_hasTertiaryRmaos);
+    m_useTertiaryAo = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasTertiaryRmaos);
+    m_useTertiarySpecularWeight = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_weight_override"), !m_hasTertiaryRmaos);
+    const QColor tertiaryEmission(tertiaryEmissive.values.value(QStringLiteral("emission_color")).toString(QStringLiteral("#FFFFFF")));
     m_tertiaryEmissiveColor = tertiaryEmission.isValid() ? tertiaryEmission : Qt::white;
-    m_overrideTertiaryEmissiveColor = boolValue(tertiaryEmissive.values, QStringLiteral("overrideColor"), !m_hasTertiaryEmissive);
-    m_overrideTertiaryEmissiveMask = boolValue(tertiaryEmissive.values, QStringLiteral("overrideMask"), !m_hasTertiaryEmissive);
-    m_tertiaryEmissiveMask = numberValue(tertiaryEmissive.values, QStringLiteral("mask"), 1.0f);
-    m_tertiaryEmissiveIntensity = numberValue(tertiaryEmissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
+    m_overrideTertiaryEmissiveColor = boolValue(tertiaryEmissive.values, QStringLiteral("emission_color_override"), !m_hasTertiaryEmissive);
+    m_overrideTertiaryEmissiveMask = boolValue(tertiaryEmissive.values, QStringLiteral("emission_mask_override"), !m_hasTertiaryEmissive);
+    m_tertiaryEmissiveMask = numberValue(tertiaryEmissive.values, QStringLiteral("emission_mask"), 1.0f);
+    m_tertiaryEmissiveIntensity = numberValue(tertiaryEmissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     const QJsonObject tertiaryLayer = document.settingGroup(QStringLiteral("UV2/Composition"));
     const QString tCoverageMode = tertiaryLayer.value(QStringLiteral("coverageMode")).toString(QStringLiteral("Multiply"));
     m_tCoverageMode = tCoverageMode == QStringLiteral("Vertex Only") ? 0
@@ -686,9 +686,9 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_tCoverageContrast = float(tertiaryLayer.value(QStringLiteral("contrast")).toDouble(1.0));
     m_tCoverageSoftness = float(tertiaryLayer.value(QStringLiteral("edgeSoftness")).toDouble(.1));
     // Height Blend coverage compares layer heights packed in Normal+Height blue.
-    m_primaryHeightInBlue = boolValue(document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal")).values, QStringLiteral("heightInBlue"), false);
-    m_secondaryHeightInBlue = boolValue(secondaryNormal.values, QStringLiteral("heightInBlue"), false);
-    m_tertiaryHeightInBlue = boolValue(tertiaryNormal.values, QStringLiteral("heightInBlue"), false);
+    m_primaryHeightInBlue = boolValue(document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal")).values, QStringLiteral("geometry_height_in_blue"), false);
+    m_secondaryHeightInBlue = boolValue(secondaryNormal.values, QStringLiteral("geometry_height_in_blue"), false);
+    m_tertiaryHeightInBlue = boolValue(tertiaryNormal.values, QStringLiteral("geometry_height_in_blue"), false);
 
     for (int layer = 0; layer < 3; ++layer) {
         const QJsonObject group = document.settingGroup(QStringLiteral("Particles/Layer") + QString::number(layer));
@@ -751,70 +751,70 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     };
     {
         const auto state=stateFor(QStringLiteral("TintMask"));
-        addSpecial(TintMaskLayer,QStringLiteral("TintMask"),QVector4D(numberValue(state.values,"maskR",0),numberValue(state.values,"maskG",0),numberValue(state.values,"maskB",0),numberValue(state.values,"maskA",0)),
-            QVector4D(used(state.values,"overrideMaskR"),used(state.values,"overrideMaskG"),used(state.values,"overrideMaskB"),used(state.values,"overrideMaskA")));
+        addSpecial(TintMaskLayer,QStringLiteral("TintMask"),QVector4D(numberValue(state.values,"tint_mask_r",0),numberValue(state.values,"tint_mask_g",0),numberValue(state.values,"tint_mask_b",0),numberValue(state.values,"tint_mask_a",0)),
+            QVector4D(used(state.values,"tint_mask_r_override"),used(state.values,"tint_mask_g_override"),used(state.values,"tint_mask_b_override"),used(state.values,"tint_mask_a_override")));
     }
     {
         const auto state=stateFor(QStringLiteral("SurfaceEffects"));
-        addSpecial(SurfaceEffectsLayer,QStringLiteral("SurfaceEffects"),QVector4D(numberValue(state.values,"fuzzFallback",0),numberValue(state.values,"glintsFallback",0),numberValue(state.values,"filmFallback",.5f),numberValue(state.values,"iridescenceFallback",0)),
-            QVector4D(used(state.values,"overrideFuzz"),used(state.values,"overrideGlints"),used(state.values,"overrideFilm"),used(state.values,"overrideIridescence")));
+        addSpecial(SurfaceEffectsLayer,QStringLiteral("SurfaceEffects"),QVector4D(numberValue(state.values,"fuzz_mask",0),numberValue(state.values,"glints_mask",0),numberValue(state.values,"thin_film_thickness_norm",.5f),numberValue(state.values,"thin_film_mask",0)),
+            QVector4D(used(state.values,"fuzz_mask_override"),used(state.values,"glints_mask_override"),used(state.values,"thin_film_thickness_norm_override"),used(state.values,"thin_film_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("DynamicNormal"));const QVector3D color=jsonColor(state.values,"normal","#8080FF");
-        const float use=used(state.values,"overrideNormal");addSpecial(DynamicNormalLayer,QStringLiteral("DynamicNormal"),QVector4D(color,1),QVector4D(use,use,0,0));
+        const auto state=stateFor(QStringLiteral("DynamicNormal"));const QVector3D color=jsonColor(state.values,"dynamic_normal","#8080FF");
+        const float use=used(state.values,"dynamic_normal_override");addSpecial(DynamicNormalLayer,QStringLiteral("DynamicNormal"),QVector4D(color,1),QVector4D(use,use,0,0));
     }
     {
-        const auto state=stateFor(QStringLiteral("Subsurface"));const QVector3D color=jsonColor(state.values,"scatterTint","#FFFFFF");
+        const auto state=stateFor(QStringLiteral("Subsurface"));const QVector3D color=jsonColor(state.values,"subsurface_color","#FFFFFF");
         // Use base colour: the colour is the shaped base colour (shader), the map is a one-channel mask in R.
-        const bool useBase=boolValue(state.values,QStringLiteral("useBaseColor"),false);
-        const float useColor=useBase?0.0f:used(state.values,"overrideScatterTint");
+        const bool useBase=boolValue(state.values,QStringLiteral("subsurface_use_base_color"),false);
+        const float useColor=useBase?0.0f:used(state.values,"subsurface_color_override");
         // Layout v2: A is the weight, thickness is Subsurface Params G. The preview takes the params constant
         // (1 when that input is off) and does not sample the weight or params maps (the runtime does).
         const bool layoutV2=state.values.value(QStringLiteral("layout")).toString()==QStringLiteral("Layout v2");
         const auto params=stateFor(QStringLiteral("SubsurfaceParams"));
-        const float v2Thickness=params.enabled?numberValue(params.values,"thicknessValue",1):1.0f;
-        addSpecial(SubsurfaceLayer,QStringLiteral("Subsurface"),QVector4D(color,layoutV2?v2Thickness:numberValue(state.values,"thicknessValue",1)),
-            QVector4D(useColor,useColor,useColor,layoutV2?1.0f:used(state.values,"overrideThicknessValue")),QString(),QString(),useBase);
+        const float v2Thickness=params.enabled?numberValue(params.values,"subsurface_thickness",1):1.0f;
+        addSpecial(SubsurfaceLayer,QStringLiteral("Subsurface"),QVector4D(color,layoutV2?v2Thickness:numberValue(state.values,"subsurface_thickness",1)),
+            QVector4D(useColor,useColor,useColor,layoutV2?1.0f:used(state.values,"subsurface_thickness_override")),QString(),QString(),useBase);
         // Authored SSS thickness always wins; the convex-curvature proxy only
         // stands in when the alpha is not texture-authored.
         m_sssAlphaAuthored=!layoutV2&&state.enabled&&!state.path.trimmed().isEmpty()
-            &&!boolValue(state.values,QStringLiteral("overrideThicknessValue"),false);
+            &&!boolValue(state.values,QStringLiteral("subsurface_thickness_override"),false);
     }
     {
-        const auto state=stateFor(QStringLiteral("HairDirection"));const QVector3D flow=jsonColor(state.values,"flow","#808000");const float useFlow=used(state.values,"overrideFlow");
-        addSpecial(HairDirectionLayer,QStringLiteral("HairDirection"),QVector4D(flow.x(),flow.y(),numberValue(state.values,"lobeShift",.5f),numberValue(state.values,"scatter",1)),QVector4D(useFlow,useFlow,used(state.values,"overrideLobeShift"),used(state.values,"overrideScatter")));
+        const auto state=stateFor(QStringLiteral("HairDirection"));const QVector3D flow=jsonColor(state.values,"hair_flow","#808000");const float useFlow=used(state.values,"hair_flow_override");
+        addSpecial(HairDirectionLayer,QStringLiteral("HairDirection"),QVector4D(flow.x(),flow.y(),numberValue(state.values,"hair_lobe_shift",.5f),numberValue(state.values,"hair_scatter_mask",1)),QVector4D(useFlow,useFlow,used(state.values,"hair_lobe_shift_override"),used(state.values,"hair_scatter_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("HairScatter"));const QVector3D color=jsonColor(state.values,"scatterTint","#8B5A3C");const float useColor=used(state.values,"overrideScatterTint");
-        addSpecial(HairScatterLayer,QStringLiteral("HairScatter"),QVector4D(color,numberValue(state.values,"backlight",1)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideBacklight")));
+        const auto state=stateFor(QStringLiteral("HairScatter"));const QVector3D color=jsonColor(state.values,"hair_scatter_color","#8B5A3C");const float useColor=used(state.values,"hair_scatter_color_override");
+        addSpecial(HairScatterLayer,QStringLiteral("HairScatter"),QVector4D(color,numberValue(state.values,"hair_backlight_mask",1)),QVector4D(useColor,useColor,useColor,used(state.values,"hair_backlight_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("TransmissionAbsorption"));const QVector3D color=jsonColor(state.values,"absorption","#FFFFFF");const float useColor=used(state.values,"overrideAbsorption");
-        addSpecial(TransmissionLayer,QStringLiteral("TransmissionAbsorption"),QVector4D(color,std::min(numberValue(state.values,"thickness",1),1.0f)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideThickness")));
+        const auto state=stateFor(QStringLiteral("TransmissionAbsorption"));const QVector3D color=jsonColor(state.values,"transmission_color","#FFFFFF");const float useColor=used(state.values,"transmission_color_override");
+        addSpecial(TransmissionLayer,QStringLiteral("TransmissionAbsorption"),QVector4D(color,std::min(numberValue(state.values,"transmission_thickness",1),1.0f)),QVector4D(useColor,useColor,useColor,used(state.values,"transmission_thickness_override")));
     }
     {
         const auto state=stateFor(QStringLiteral("Imperfections"));
-        addSpecial(ImperfectionsLayer,QStringLiteral("Imperfections"),QVector4D(numberValue(state.values,"smudges",0),numberValue(state.values,"scratches",0),numberValue(state.values,"dust",0),numberValue(state.values,"mask",1)),QVector4D(used(state.values,"overrideSmudges"),used(state.values,"overrideScratches"),used(state.values,"overrideDust"),used(state.values,"overrideMask")));
+        addSpecial(ImperfectionsLayer,QStringLiteral("Imperfections"),QVector4D(numberValue(state.values,"imperfections_smudges",0),numberValue(state.values,"imperfections_scratches",0),numberValue(state.values,"imperfections_dust",0),numberValue(state.values,"imperfections_mask",1)),QVector4D(used(state.values,"imperfections_smudges_override"),used(state.values,"imperfections_scratches_override"),used(state.values,"imperfections_dust_override"),used(state.values,"imperfections_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("WaterFlow"));const QVector3D flow=jsonColor(state.values,"flow","#808000");const float useFlow=used(state.values,"overrideFlow");
-        addSpecial(WaterFlowLayer,QStringLiteral("WaterFlow"),QVector4D(flow.x(),flow.y(),numberValue(state.values,"turbulence",0),numberValue(state.values,"shoreline",0)),QVector4D(useFlow,useFlow,used(state.values,"overrideTurbulence"),used(state.values,"overrideShoreline")));
+        const auto state=stateFor(QStringLiteral("WaterFlow"));const QVector3D flow=jsonColor(state.values,"water_flow","#808000");const float useFlow=used(state.values,"water_flow_override");
+        addSpecial(WaterFlowLayer,QStringLiteral("WaterFlow"),QVector4D(flow.x(),flow.y(),numberValue(state.values,"water_turbulence",0),numberValue(state.values,"water_shoreline",0)),QVector4D(useFlow,useFlow,used(state.values,"water_turbulence_override"),used(state.values,"water_shoreline_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("Foam"));const QVector3D color=jsonColor(state.values,"color","#E8F0F2");const float useColor=used(state.values,"overrideColor");
-        addSpecial(FoamLayer,QStringLiteral("Foam"),QVector4D(color,numberValue(state.values,"coverage",1)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideCoverage")));
+        const auto state=stateFor(QStringLiteral("Foam"));const QVector3D color=jsonColor(state.values,"foam_color","#E8F0F2");const float useColor=used(state.values,"foam_color_override");
+        addSpecial(FoamLayer,QStringLiteral("Foam"),QVector4D(color,numberValue(state.values,"foam_coverage",1)),QVector4D(useColor,useColor,useColor,used(state.values,"foam_coverage_override")));
     }
     {
         const auto state=stateFor(QStringLiteral("SubsurfaceDetail"));
-        addSpecial(SubsurfaceDetailLayer,QStringLiteral("SubsurfaceDetail"),QVector4D(numberValue(state.values,"epidermal",0),numberValue(state.values,"blood",0),numberValue(state.values,"oil",0),numberValue(state.values,"mask",1)),QVector4D(used(state.values,"overrideEpidermal"),used(state.values,"overrideBlood"),used(state.values,"overrideOil"),used(state.values,"overrideMask")));
+        addSpecial(SubsurfaceDetailLayer,QStringLiteral("SubsurfaceDetail"),QVector4D(numberValue(state.values,"subsurface_detail_epidermal",0),numberValue(state.values,"subsurface_detail_blood",0),numberValue(state.values,"subsurface_detail_oil",0),numberValue(state.values,"subsurface_detail_mask",1)),QVector4D(used(state.values,"subsurface_detail_epidermal_override"),used(state.values,"subsurface_detail_blood_override"),used(state.values,"subsurface_detail_oil_override"),used(state.values,"subsurface_detail_mask_override")));
     }
     {
         const auto state=stateFor(QStringLiteral("IrisMasks"));
-        addSpecial(IrisMasksLayer,QStringLiteral("IrisMasks"),QVector4D(numberValue(state.values,"height",.5f),numberValue(state.values,"limbal",0),numberValue(state.values,"pupil",0),numberValue(state.values,"cornea",1)),QVector4D(used(state.values,"overrideHeight"),used(state.values,"overrideLimbal"),used(state.values,"overridePupil"),used(state.values,"overrideCornea")));
+        addSpecial(IrisMasksLayer,QStringLiteral("IrisMasks"),QVector4D(numberValue(state.values,"iris_height",.5f),numberValue(state.values,"iris_limbal",0),numberValue(state.values,"iris_pupil",0),numberValue(state.values,"iris_cornea_coverage",1)),QVector4D(used(state.values,"iris_height_override"),used(state.values,"iris_limbal_override"),used(state.values,"iris_pupil_override"),used(state.values,"iris_cornea_coverage_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("Cornea"));const QVector3D normalColor=jsonColor(state.values,"normal","#8080FF");const float useNormal=used(state.values,"overrideNormal");
-        addSpecial(CorneaLayer,QStringLiteral("Cornea"),QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"roughness",.025f),numberValue(state.values,"coverage",1)),QVector4D(useNormal,useNormal,used(state.values,"overrideRoughness"),used(state.values,"overrideCoverage")));
+        const auto state=stateFor(QStringLiteral("Cornea"));const QVector3D normalColor=jsonColor(state.values,"cornea_normal","#8080FF");const float useNormal=used(state.values,"cornea_normal_override");
+        addSpecial(CorneaLayer,QStringLiteral("Cornea"),QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"cornea_roughness",.025f),numberValue(state.values,"cornea_coverage",1)),QVector4D(useNormal,useNormal,used(state.values,"cornea_roughness_override"),used(state.values,"cornea_coverage_override")));
     }
     {
         // A clearcoat can be authored on any UV layer; visible instances follow
@@ -823,26 +823,26 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
         const int soloLayer=m_uvSet<=2?m_uvSet:0;const bool combinedView=m_uvSet==3;
         const auto addCoat=[&](int layerIndex,const QString& coatSet,const QString& coatPrefix,bool active){
             if(!active)return;
-            const auto state=stateFor(QStringLiteral("Clearcoat"),coatSet,coatPrefix);const QVector3D normalColor=jsonColor(state.values,"normal","#8080FF");const float useNormal=used(state.values,"overrideNormal");
-            addSpecial(layerIndex,QStringLiteral("Clearcoat"),QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"roughness",.1f),numberValue(state.values,"coverage",1)),QVector4D(useNormal,useNormal,used(state.values,"overrideRoughness"),used(state.values,"overrideCoverage")),coatSet,coatPrefix);
+            const auto state=stateFor(QStringLiteral("Clearcoat"),coatSet,coatPrefix);const QVector3D normalColor=jsonColor(state.values,"geometry_coat_normal","#8080FF");const float useNormal=used(state.values,"geometry_coat_normal_override");
+            addSpecial(layerIndex,QStringLiteral("Clearcoat"),QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"coat_roughness",.1f),numberValue(state.values,"coat_weight",1)),QVector4D(useNormal,useNormal,used(state.values,"coat_roughness_override"),used(state.values,"coat_weight_override")),coatSet,coatPrefix);
         };
         addCoat(ClearcoatLayer,QStringLiteral("UV0"),QStringLiteral("primary"),soloLayer==0||combinedView);
         addCoat(ClearcoatSecondaryLayer,QStringLiteral("UV1"),QStringLiteral("secondary"),soloLayer==1||(combinedView&&document.secondaryUvEnabled()));
         addCoat(ClearcoatTertiaryLayer,QStringLiteral("UV2"),QStringLiteral("tertiary"),soloLayer==2||(combinedView&&document.tertiaryUvEnabled()));
     }
     {
-        const auto state=stateFor(QStringLiteral("ScreenDistortion"));const QVector3D direction=jsonColor(state.values,"direction","#808000");const float useDirection=used(state.values,"overrideDirection");
-        addSpecial(DistortionLayer,QStringLiteral("ScreenDistortion"),QVector4D(direction.x(),direction.y(),numberValue(state.values,"strength",0),numberValue(state.values,"mask",1)),QVector4D(useDirection,useDirection,used(state.values,"overrideStrength"),used(state.values,"overrideMask")));
+        const auto state=stateFor(QStringLiteral("ScreenDistortion"));const QVector3D direction=jsonColor(state.values,"distortion_direction","#808000");const float useDirection=used(state.values,"distortion_direction_override");
+        addSpecial(DistortionLayer,QStringLiteral("ScreenDistortion"),QVector4D(direction.x(),direction.y(),numberValue(state.values,"distortion_strength",0),numberValue(state.values,"distortion_mask",1)),QVector4D(useDirection,useDirection,used(state.values,"distortion_strength_override"),used(state.values,"distortion_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("Anisotropy"));const QVector3D direction=jsonColor(state.values,"direction","#FF8000");const float useDirection=used(state.values,"overrideDirection");
-        addSpecial(AnisotropyLayer,QStringLiteral("Anisotropy"),QVector4D(direction.x(),direction.y(),numberValue(state.values,"strength",0),numberValue(state.values,"mask",1)),QVector4D(useDirection,useDirection,used(state.values,"overrideStrength"),used(state.values,"overrideMask")));
+        const auto state=stateFor(QStringLiteral("Anisotropy"));const QVector3D direction=jsonColor(state.values,"geometry_tangent","#FF8000");const float useDirection=used(state.values,"geometry_tangent_override");
+        addSpecial(AnisotropyLayer,QStringLiteral("Anisotropy"),QVector4D(direction.x(),direction.y(),numberValue(state.values,"specular_roughness_anisotropy",0),numberValue(state.values,"specular_anisotropy_mask",1)),QVector4D(useDirection,useDirection,used(state.values,"specular_roughness_anisotropy_override"),used(state.values,"specular_anisotropy_mask_override")));
     }
     {
-        const auto state=stateFor(QStringLiteral("BentNormal"));const QVector3D normalColor=jsonColor(state.values,"normal","#8080FF");const float useNormal=used(state.values,"overrideNormal");
+        const auto state=stateFor(QStringLiteral("BentNormal"));const QVector3D normalColor=jsonColor(state.values,"bent_normal","#8080FF");const float useNormal=used(state.values,"bent_normal_override");
         addSpecial(BentNormalLayer,QStringLiteral("BentNormal"),
-            QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"coneOcclusion",1),numberValue(state.values,"mask",1)),
-            QVector4D(useNormal,useNormal,used(state.values,"overrideConeOcclusion"),used(state.values,"overrideMask")));
+            QVector4D(normalColor.x(),normalColor.y(),numberValue(state.values,"bent_normal_cone_occlusion",1),numberValue(state.values,"bent_normal_mask",1)),
+            QVector4D(useNormal,useNormal,used(state.values,"bent_normal_cone_occlusion_override"),used(state.values,"bent_normal_mask_override")));
     }
     {
         // v6: the constants live on the slot. RGB packs the specular colour
@@ -851,29 +851,29 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
         // enabled slot with no map, or with a channel overridden, resolves to
         // its constants. A disabled slot is not bound: white tint, constant
         // IOR downstream.
-        const auto state=stateFor(QStringLiteral("SpecularColor"));const QVector3D color=jsonColor(state.values,"color","#FFFFFF");const float useColor=used(state.values,"overrideColor");
-        const float iorMax=numberValue(state.values,"iorMax",4.25f);const float iorTexel=std::clamp(numberValue(state.values,"ior",1.5f)/std::max(iorMax,1e-3f),0.0f,1.0f);
-        addSpecial(SpecularColorLayer,QStringLiteral("SpecularColor"),QVector4D(color,iorTexel),QVector4D(useColor,useColor,useColor,used(state.values,"overrideIor")));
+        const auto state=stateFor(QStringLiteral("SpecularColor"));const QVector3D color=jsonColor(state.values,"specular_color","#FFFFFF");const float useColor=used(state.values,"specular_color_override");
+        const float iorMax=numberValue(state.values,"specular_ior_max",4.25f);const float iorTexel=std::clamp(numberValue(state.values,"specular_ior",1.5f)/std::max(iorMax,1e-3f),0.0f,1.0f);
+        addSpecial(SpecularColorLayer,QStringLiteral("SpecularColor"),QVector4D(color,iorTexel),QVector4D(useColor,useColor,useColor,used(state.values,"specular_ior_override")));
     }
     {
         // Retroreflection is its own input (bungo 2026-09-17): R masks the
         // lobe, the strength and width sit on the slot. Bound only while the
         // slot is enabled, so the slot checkbox is the feature switch.
         const auto state=stateFor(QStringLiteral("Retroreflection"));
-        addSpecial(RetroreflectionLayer,QStringLiteral("Retroreflection"),QVector4D(numberValue(state.values,"retroFallback",1),0,0,0),QVector4D(used(state.values,"overrideRetro"),0,0,0));
+        addSpecial(RetroreflectionLayer,QStringLiteral("Retroreflection"),QVector4D(numberValue(state.values,"retroreflection_mask",1),0,0,0),QVector4D(used(state.values,"retroreflection_mask_override"),0,0,0));
     }
     {
-        const auto state=stateFor(QStringLiteral("DetailNormal"));const QVector3D normalColor=jsonColor(state.values,"normal","#8080FF");const float useNormal=used(state.values,"overrideNormal");
+        const auto state=stateFor(QStringLiteral("DetailNormal"));const QVector3D normalColor=jsonColor(state.values,"detail_normal","#8080FF");const float useNormal=used(state.values,"detail_normal_override");
         addSpecial(DetailNormalLayer,QStringLiteral("DetailNormal"),
-            QVector4D(normalColor.x(),normalColor.y(),.5f,numberValue(state.values,"mask",1)),
-            QVector4D(useNormal,useNormal,used(state.values,"overrideRoughVariation"),used(state.values,"overrideMask")));
+            QVector4D(normalColor.x(),normalColor.y(),.5f,numberValue(state.values,"detail_normal_mask",1)),
+            QVector4D(useNormal,useNormal,used(state.values,"detail_normal_roughness_variation_override"),used(state.values,"detail_normal_mask_override")));
     }
     {
         // Dedicated per-state masks are per-material and live on the primary set.
         const auto masks=stateFor(QStringLiteral("StateMasks"),QStringLiteral("UV0"),QStringLiteral("primary"));
         addSpecial(StateMasksLayer,QStringLiteral("StateMasks"),
-            QVector4D(numberValue(masks.values,"maskRFallback",0),numberValue(masks.values,"maskGFallback",0),numberValue(masks.values,"maskBFallback",0),numberValue(masks.values,"maskAFallback",0)),
-            QVector4D(used(masks.values,"overrideMaskR"),used(masks.values,"overrideMaskG"),used(masks.values,"overrideMaskB"),used(masks.values,"overrideMaskA")),QStringLiteral("UV0"),QStringLiteral("primary"));
+            QVector4D(numberValue(masks.values,"state_mask_r",0),numberValue(masks.values,"state_mask_g",0),numberValue(masks.values,"state_mask_b",0),numberValue(masks.values,"state_mask_a",0)),
+            QVector4D(used(masks.values,"state_mask_r_override"),used(masks.values,"state_mask_g_override"),used(masks.values,"state_mask_b_override"),used(masks.values,"state_mask_a_override")),QStringLiteral("UV0"),QStringLiteral("primary"));
         // v5: state behavior comes from the runtime-owned definitions, never
         // the material. The material contributes only the SurfaceResponse
         // bindings: adhesion constant, shelter vertex channel, and StateMasks
@@ -900,13 +900,13 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
         // (or opaque smoke cards) ignore the texture channel. Unlike other
         // overrides it defaults OFF so existing materials keep sampling alpha.
         addSpecial(SixWayALayer,QStringLiteral("SixWayA"),
-            QVector4D(numberValue(stateA.values,"rightFallback",1),numberValue(stateA.values,"topFallback",1),numberValue(stateA.values,"frontFallback",1),numberValue(stateA.values,"opacity",1)),
-            QVector4D(used(stateA.values,"overrideRight"),used(stateA.values,"overrideTop"),used(stateA.values,"overrideFront"),boolValue(stateA.values,QStringLiteral("overrideOpacity"),false)?0.0f:1.0f));
+            QVector4D(numberValue(stateA.values,"six_way_right",1),numberValue(stateA.values,"six_way_top",1),numberValue(stateA.values,"six_way_front",1),numberValue(stateA.values,"six_way_opacity",1)),
+            QVector4D(used(stateA.values,"six_way_right_override"),used(stateA.values,"six_way_top_override"),used(stateA.values,"six_way_front_override"),boolValue(stateA.values,QStringLiteral("six_way_opacity_override"),false)?0.0f:1.0f));
         const auto stateB=stateFor(QStringLiteral("SixWayB"));
         // B alpha is the fire/emissive mask; defaults to the constant override (0).
         addSpecial(SixWayBLayer,QStringLiteral("SixWayB"),
-            QVector4D(numberValue(stateB.values,"leftFallback",1),numberValue(stateB.values,"bottomFallback",1),numberValue(stateB.values,"backFallback",1),numberValue(stateB.values,"emissive",0)),
-            QVector4D(used(stateB.values,"overrideLeft"),used(stateB.values,"overrideBottom"),used(stateB.values,"overrideBack"),used(stateB.values,"overrideEmissive")));
+            QVector4D(numberValue(stateB.values,"six_way_left",1),numberValue(stateB.values,"six_way_bottom",1),numberValue(stateB.values,"six_way_back",1),numberValue(stateB.values,"six_way_fire_mask",0)),
+            QVector4D(used(stateB.values,"six_way_left_override"),used(stateB.values,"six_way_bottom_override"),used(stateB.values,"six_way_back_override"),used(stateB.values,"six_way_fire_mask_override")));
         addSpecial(MotionVectorsLayer,QStringLiteral("MotionVectors"),QVector4D(.5f,.5f,0,0),QVector4D(1,1,0,0));
         Q_UNUSED(stateA);
     }
@@ -919,22 +919,22 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
             m_interiorFaces=TextureImage::loadCubemapFaces(state.path,textureRoot,&interiorError);
             m_interiorEnabled=m_interiorFaces.size()==6;
         }
-        m_interiorRoomsU=numberValue(state.values,QStringLiteral("roomsU"),1.0f);
-        m_interiorRoomsV=numberValue(state.values,QStringLiteral("roomsV"),1.0f);
-        m_interiorDepth=numberValue(state.values,QStringLiteral("depth"),1.0f);
-        m_interiorBrightness=numberValue(state.values,QStringLiteral("brightness"),1.0f);
-        m_interiorEmissive=numberValue(state.values,QStringLiteral("windowEmissive"),0.0f);
+        m_interiorRoomsU=numberValue(state.values,QStringLiteral("interior_rooms_u"),1.0f);
+        m_interiorRoomsV=numberValue(state.values,QStringLiteral("interior_rooms_v"),1.0f);
+        m_interiorDepth=numberValue(state.values,QStringLiteral("interior_depth"),1.0f);
+        m_interiorBrightness=numberValue(state.values,QStringLiteral("interior_brightness"),1.0f);
+        m_interiorEmissive=numberValue(state.values,QStringLiteral("interior_window_emissive"),0.0f);
         // The cubemap's alpha (lit-window mask) has the editor-wide override: x = use the texture, y = the constant.
-        m_interiorWindowMask=QVector2D(used(state.values,"overrideWindowMask"),numberValue(state.values,QStringLiteral("windowMaskFallback"),0.0f));
+        m_interiorWindowMask=QVector2D(used(state.values,"interior_window_mask_override"),numberValue(state.values,QStringLiteral("interior_window_mask"),0.0f));
     }
     {
-        const auto state=document.textureSlot(QStringLiteral("Landscape"),QStringLiteral("macroVariation"));const QVector3D color=jsonColor(state.values,"color","#808080");const float useColor=used(state.values,"overrideColor");
-        QImage image=resolvedPackedImage(state,textureRoot,QVector4D(color,numberValue(state.values,"roughness",.5f)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideRoughness")));
+        const auto state=document.textureSlot(QStringLiteral("Landscape"),QStringLiteral("macroVariation"));const QVector3D color=jsonColor(state.values,"macro_color","#808080");const float useColor=used(state.values,"macro_color_override");
+        QImage image=resolvedPackedImage(state,textureRoot,QVector4D(color,numberValue(state.values,"macro_roughness",.5f)),QVector4D(useColor,useColor,useColor,used(state.values,"macro_roughness_override")));
         if(!image.isNull()){m_specialImages[LandscapeMacroLayer]=std::move(image);m_specialMask|=1<<LandscapeMacroLayer;}
     }
     {
-        const auto state=document.textureSlot(QStringLiteral("UV1"),QStringLiteral("secondaryGradient"));const QVector3D color=jsonColor(state.values,"color","#FFFFFF");const float useColor=used(state.values,"overrideColor");
-        QImage image=resolvedPackedImage(state,textureRoot,QVector4D(color,numberValue(state.values,"coverage",1)),QVector4D(useColor,useColor,useColor,used(state.values,"overrideCoverage")));
+        const auto state=document.textureSlot(QStringLiteral("UV1"),QStringLiteral("secondaryGradient"));const QVector3D color=jsonColor(state.values,"gradient_color","#FFFFFF");const float useColor=used(state.values,"gradient_color_override");
+        QImage image=resolvedPackedImage(state,textureRoot,QVector4D(color,numberValue(state.values,"gradient_coverage",1)),QVector4D(useColor,useColor,useColor,used(state.values,"gradient_coverage_override")));
         if(!image.isNull()){m_specialImages[SecondaryGradientLayer]=std::move(image);m_specialMask|=1<<SecondaryGradientLayer;}
     }
     const QJsonObject displacement=document.settingGroup(QStringLiteral("Geometry/Displacement"));
@@ -1042,29 +1042,29 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
     companion.hasNormal = !companion.normalImage.isNull();
     companion.hasRmaos = !companion.rmaosImage.isNull();
     companion.hasEmissive = !companion.emissiveImage.isNull();
-    companion.baseFallback = jsonColor(base.values, QStringLiteral("color"), QStringLiteral("#FFFFFF"));
-    companion.tint = jsonColor(base.values, QStringLiteral("tint"), QStringLiteral("#FFFFFF"));
-    companion.opacity = numberValue(base.values, QStringLiteral("opacity"), 1.0f);
-    companion.colorScale = numberValue(base.values, QStringLiteral("scale"), 1.0f);
-    companion.overrideBaseColor = boolValue(base.values, QStringLiteral("overrideColor"), !companion.hasBase);
-    companion.overrideOpacity = boolValue(base.values, QStringLiteral("overrideOpacity"), !companion.hasBase);
-    companion.normalFallback = jsonColor(normal.values, QStringLiteral("normal"), QStringLiteral("#8080FF"));
-    companion.overrideNormal = boolValue(normal.values, QStringLiteral("overrideNormal"), !companion.hasNormal);
-    companion.normalStrength = numberValue(normal.values, QStringLiteral("strength"), 1.0f);
-    companion.roughness = numberValue(rmaos.values, QStringLiteral("roughness"), .5f);
-    companion.metallic = numberValue(rmaos.values, QStringLiteral("metallic"), 0.0f);
-    companion.ao = numberValue(rmaos.values, QStringLiteral("ao"), 1.0f);
-    companion.specularWeight = numberValue(rmaos.values, QStringLiteral("specularWeight"), 1.0f);
-    companion.useRoughness = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideRoughness"), !companion.hasRmaos);
-    companion.useMetallic = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideMetallic"), !companion.hasRmaos);
-    companion.useAo = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideAo"), !companion.hasRmaos);
-    companion.useSpecularWeight = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("overrideSpecularWeight"), !companion.hasRmaos);
-    companion.emissiveColor = jsonColor(emissive.values, QStringLiteral("color"), QStringLiteral("#FFFFFF"));
-    companion.overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("alphaTintMask"), false)
-        || boolValue(emissive.values, QStringLiteral("overrideColor"), !companion.hasEmissive);
-    companion.overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("overrideMask"), !companion.hasEmissive);
-    companion.emissiveMask = numberValue(emissive.values, QStringLiteral("mask"), 1.0f);
-    companion.emissiveIntensity = numberValue(emissive.values, QStringLiteral("luminance"), 0.0f) / 100.0f;
+    companion.baseFallback = jsonColor(base.values, QStringLiteral("base_color"), QStringLiteral("#FFFFFF"));
+    companion.tint = jsonColor(base.values, QStringLiteral("base_color_tint"), QStringLiteral("#FFFFFF"));
+    companion.opacity = numberValue(base.values, QStringLiteral("geometry_opacity"), 1.0f);
+    companion.colorScale = numberValue(base.values, QStringLiteral("base_color_scale"), 1.0f);
+    companion.overrideBaseColor = boolValue(base.values, QStringLiteral("base_color_override"), !companion.hasBase);
+    companion.overrideOpacity = boolValue(base.values, QStringLiteral("geometry_opacity_override"), !companion.hasBase);
+    companion.normalFallback = jsonColor(normal.values, QStringLiteral("geometry_normal"), QStringLiteral("#8080FF"));
+    companion.overrideNormal = boolValue(normal.values, QStringLiteral("geometry_normal_override"), !companion.hasNormal);
+    companion.normalStrength = numberValue(normal.values, QStringLiteral("geometry_normal_strength"), 1.0f);
+    companion.roughness = numberValue(rmaos.values, QStringLiteral("specular_roughness"), .5f);
+    companion.metallic = numberValue(rmaos.values, QStringLiteral("base_metalness"), 0.0f);
+    companion.ao = numberValue(rmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
+    companion.specularWeight = numberValue(rmaos.values, QStringLiteral("specular_weight"), 1.0f);
+    companion.useRoughness = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !companion.hasRmaos);
+    companion.useMetallic = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !companion.hasRmaos);
+    companion.useAo = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !companion.hasRmaos);
+    companion.useSpecularWeight = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !companion.hasRmaos);
+    companion.emissiveColor = jsonColor(emissive.values, QStringLiteral("emission_color"), QStringLiteral("#FFFFFF"));
+    companion.overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("emission_alpha_tint_mask"), false)
+        || boolValue(emissive.values, QStringLiteral("emission_color_override"), !companion.hasEmissive);
+    companion.overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("emission_mask_override"), !companion.hasEmissive);
+    companion.emissiveMask = numberValue(emissive.values, QStringLiteral("emission_mask"), 1.0f);
+    companion.emissiveIntensity = numberValue(emissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     companion.uvTransform = QVector4D(
         float(document.setting(QStringLiteral("UV0"), QStringLiteral("scaleU"), 1.0).toDouble()),
         float(document.setting(QStringLiteral("UV0"), QStringLiteral("scaleV"), 1.0).toDouble()),
@@ -5041,33 +5041,33 @@ void PbrPreviewGL::renderPathTraced(int pixelWidth, int pixelHeight)
         const Pbr::TextureSlotState subsurfaceSlot = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
         const QJsonObject subsurface = subsurfaceSlot.values;
         const QString sssMode = subsurfaceSlot.enabled
-            ? subsurface.value(QStringLiteral("mode")).toString(QStringLiteral("Diffusion Profile"))
+            ? subsurface.value(QStringLiteral("subsurface_mode")).toString(QStringLiteral("Diffusion Profile"))
             : QStringLiteral("Disabled");
         m_traceProgram->setUniformValue("uSubsurfaceMode",
             sssMode == QStringLiteral("Diffusion Profile") ? 1 : (sssMode == QStringLiteral("Thin Transmission") ? 2 : (sssMode == QStringLiteral("Combined") ? 3 : 0)));
         m_traceProgram->setUniformValue("uThinWalled", m_document.thinWalled() && subsurfaceSlot.enabled);
         const Pbr::TextureSlotState sssParams = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
         const float sssG = sssParams.enabled
-            ? std::clamp(numberValue(sssParams.values, QStringLiteral("anisotropy"), 0.5f) * 2.0f - 1.0f, -1.0f, 1.0f)
+            ? std::clamp(numberValue(sssParams.values, QStringLiteral("subsurface_scatter_anisotropy_norm"), 0.5f) * 2.0f - 1.0f, -1.0f, 1.0f)
             : 0.0f;
         m_traceProgram->setUniformValue("uSubsurfaceAnisotropy", sssG);
-        m_traceProgram->setUniformValue("uSubsurfaceScatterTint", jsonColor(subsurface, QStringLiteral("scatterTint"), QStringLiteral("#FFFFFF")));
-        const QString profile = subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));
+        m_traceProgram->setUniformValue("uSubsurfaceScatterTint", jsonColor(subsurface, QStringLiteral("subsurface_color"), QStringLiteral("#FFFFFF")));
+        const QString profile = subsurface.value(QStringLiteral("subsurface_profile")).toString(QStringLiteral("Skin"));
         const QVector3D profileColor = profile == QStringLiteral("Wax") ? QVector3D(1, .72f, .4f)
             : (profile == QStringLiteral("Flesh") ? QVector3D(1, .3f, .22f)
             : (profile == QStringLiteral("Plant") ? QVector3D(.42f, .8f, .28f)
-            : (profile == QStringLiteral("Custom") ? jsonColor(subsurface, QStringLiteral("customScatterColor"), QStringLiteral("#FFB39D"))
+            : (profile == QStringLiteral("Custom") ? jsonColor(subsurface, QStringLiteral("subsurface_custom_scatter_color"), QStringLiteral("#FFB39D"))
             : QVector3D(1, .55f, .42f))));
         // Layout v2: the profile no longer tints (its colour is baked into scatterTint by the migration).
         const bool sssLayoutV2 = subsurface.value(QStringLiteral("layout")).toString() == QStringLiteral("Layout v2");
         m_traceProgram->setUniformValue("uSubsurfaceProfileColor", sssLayoutV2 ? QVector3D(1, 1, 1) : profileColor);
-        m_traceProgram->setUniformValue("uSubsurfaceWeight", float(subsurface.value(QStringLiteral("weight")).toDouble(1.0)));
+        m_traceProgram->setUniformValue("uSubsurfaceWeight", float(subsurface.value(QStringLiteral("subsurface_weight")).toDouble(1.0)));
         m_traceProgram->setUniformValue("uSubsurfaceTransmission", float(subsurface.value(QStringLiteral("transmission")).toDouble(0.0)));
         m_traceProgram->setUniformValue("uTransmissionTint", jsonColor(subsurface, QStringLiteral("transmissionTint"), QStringLiteral("#FFFFFF")));
-        m_traceProgram->setUniformValue("uSubsurfaceThickness", float(subsurface.value(QStringLiteral("thickness")).toDouble(1.0)));
-        m_traceProgram->setUniformValue("uSssUseBase", subsurface.value(QStringLiteral("useBaseColor")).toBool(false));
-        m_traceProgram->setUniformValue("uSssBaseSaturation", float(subsurface.value(QStringLiteral("baseColorSaturation")).toDouble(2.0)));
-        m_traceProgram->setUniformValue("uSssBaseBrightness", float(subsurface.value(QStringLiteral("baseColorBrightness")).toDouble(1.0)));
+        m_traceProgram->setUniformValue("uSubsurfaceThickness", float(subsurface.value(QStringLiteral("subsurface_thickness_scale")).toDouble(1.0)));
+        m_traceProgram->setUniformValue("uSssUseBase", subsurface.value(QStringLiteral("subsurface_use_base_color")).toBool(false));
+        m_traceProgram->setUniformValue("uSssBaseSaturation", float(subsurface.value(QStringLiteral("subsurface_base_color_saturation")).toDouble(2.0)));
+        m_traceProgram->setUniformValue("uSssBaseBrightness", float(subsurface.value(QStringLiteral("subsurface_base_color_brightness")).toDouble(1.0)));
     }
     const bool emissiveConstant = m_emissiveMask > 0.001f
         && (m_emissiveColor.redF() + m_emissiveColor.greenF() + m_emissiveColor.blueF()) > 0.003;
@@ -5371,48 +5371,48 @@ void PbrPreviewGL::paintGL()
     const auto settingBool=[&](const QString& section,const QString& key,bool fallback){return m_document.setting(section,key,fallback).toBool(fallback);};
     const auto setColorUniform=[&](const char* name,const QJsonObject& values,const QString& key,const QString& fallback){m_program->setUniformValue(name,jsonColor(values,key,fallback));};
     const auto tintState=slot(QStringLiteral("TintMask"));
-    setColorUniform("uTintColorR",tintState.values,"colorR","#FFFFFF");setColorUniform("uTintColorG",tintState.values,"colorG","#FFFFFF");setColorUniform("uTintColorB",tintState.values,"colorB","#FFFFFF");setColorUniform("uTintColorA",tintState.values,"colorA","#FFFFFF");
-    const QString tintOverlap=tintState.values.value(QStringLiteral("overlap")).toString(QStringLiteral("Normalize"));m_program->setUniformValue("uTintOverlap",tintOverlap==QStringLiteral("Add")?1:(tintOverlap==QStringLiteral("Priority RGBA")?2:0));
-    setColorUniform("uTintColorR2",tintState.values,"colorR2","#FFFFFF");setColorUniform("uTintColorG2",tintState.values,"colorG2","#FFFFFF");setColorUniform("uTintColorB2",tintState.values,"colorB2","#FFFFFF");setColorUniform("uTintColorA2",tintState.values,"colorA2","#FFFFFF");
+    setColorUniform("uTintColorR",tintState.values,"tint_color_r","#FFFFFF");setColorUniform("uTintColorG",tintState.values,"tint_color_g","#FFFFFF");setColorUniform("uTintColorB",tintState.values,"tint_color_b","#FFFFFF");setColorUniform("uTintColorA",tintState.values,"tint_color_a","#FFFFFF");
+    const QString tintOverlap=tintState.values.value(QStringLiteral("tint_overlap")).toString(QStringLiteral("Normalize"));m_program->setUniformValue("uTintOverlap",tintOverlap==QStringLiteral("Add")?1:(tintOverlap==QStringLiteral("Priority RGBA")?2:0));
+    setColorUniform("uTintColorR2",tintState.values,"tint_color_r2","#FFFFFF");setColorUniform("uTintColorG2",tintState.values,"tint_color_g2","#FFFFFF");setColorUniform("uTintColorB2",tintState.values,"tint_color_b2","#FFFFFF");setColorUniform("uTintColorA2",tintState.values,"tint_color_a2","#FFFFFF");
     m_program->setUniformValue("uTintAnimation",tintAnimationMode(tintState.values));m_program->setUniformValue("uTintAnimateMask",tintAnimateMask(tintState.values));
-    m_program->setUniformValue("uTintInvPeriod",float(1.0/std::clamp(tintState.values.value(QStringLiteral("animationPeriod")).toDouble(10.0),0.1,600.0)));
+    m_program->setUniformValue("uTintInvPeriod",float(1.0/std::clamp(tintState.values.value(QStringLiteral("tint_animation_period")).toDouble(10.0),0.1,600.0)));
     const QString dynamicSection=soloSet==1?QStringLiteral("DynamicNormals/Secondary"):(soloSet==2?QStringLiteral("DynamicNormals/Tertiary"):QStringLiteral("DynamicNormals/Primary"));const QJsonObject dynamic=m_document.settingGroup(dynamicSection);const QString dynamicSource=dynamic.value(QStringLiteral("source")).toString(QStringLiteral("Facial Expression"));
     m_program->setUniformValue("uDynamicDriverSource",dynamicSource==QStringLiteral("Animation Parameter")?1:(dynamicSource==QStringLiteral("Vertex Value")?2:(dynamicSource==QStringLiteral("Constant")?3:0)));
     const QString dynamicBlend=dynamic.value(QStringLiteral("blend")).toString(QStringLiteral("Reoriented"));m_program->setUniformValue("uDynamicBlend",dynamicBlend==QStringLiteral("Whiteout")?1:(dynamicBlend==QStringLiteral("Linear")?2:0));
-    m_program->setUniformValue("uDynamicDriverValue",float(dynamic.value(QStringLiteral("constantValue")).toDouble(1.0)));m_program->setUniformValue("uDynamicInputMin",float(dynamic.value(QStringLiteral("minimum")).toDouble(0.0)));m_program->setUniformValue("uDynamicInputMax",float(dynamic.value(QStringLiteral("maximum")).toDouble(1.0)));m_program->setUniformValue("uDynamicInvert",dynamic.value(QStringLiteral("invert")).toBool(false));m_program->setUniformValue("uDynamicStrength",numberValue(slot(QStringLiteral("DynamicNormal")).values,QStringLiteral("strength"),1.0f));
-    const auto subsurfaceState=slot(QStringLiteral("Subsurface"));const QJsonObject subsurface=subsurfaceState.values;const QString subsurfaceMode=subsurfaceState.enabled?subsurface.value(QStringLiteral("mode")).toString(QStringLiteral("Diffusion Profile")):QStringLiteral("Disabled");m_program->setUniformValue("uSubsurfaceMode",subsurfaceMode==QStringLiteral("Diffusion Profile")?1:(subsurfaceMode==QStringLiteral("Thin Transmission")?2:(subsurfaceMode==QStringLiteral("Combined")?3:0)));
+    m_program->setUniformValue("uDynamicDriverValue",float(dynamic.value(QStringLiteral("constantValue")).toDouble(1.0)));m_program->setUniformValue("uDynamicInputMin",float(dynamic.value(QStringLiteral("minimum")).toDouble(0.0)));m_program->setUniformValue("uDynamicInputMax",float(dynamic.value(QStringLiteral("maximum")).toDouble(1.0)));m_program->setUniformValue("uDynamicInvert",dynamic.value(QStringLiteral("invert")).toBool(false));m_program->setUniformValue("uDynamicStrength",numberValue(slot(QStringLiteral("DynamicNormal")).values,QStringLiteral("dynamic_normal_strength"),1.0f));
+    const auto subsurfaceState=slot(QStringLiteral("Subsurface"));const QJsonObject subsurface=subsurfaceState.values;const QString subsurfaceMode=subsurfaceState.enabled?subsurface.value(QStringLiteral("subsurface_mode")).toString(QStringLiteral("Diffusion Profile")):QStringLiteral("Disabled");m_program->setUniformValue("uSubsurfaceMode",subsurfaceMode==QStringLiteral("Diffusion Profile")?1:(subsurfaceMode==QStringLiteral("Thin Transmission")?2:(subsurfaceMode==QStringLiteral("Combined")?3:0)));
     m_program->setUniformValue("uThinWalled",m_document.thinWalled()&&subsurfaceState.enabled);
     const auto sssParamsState=slot(QStringLiteral("SubsurfaceParams"));
-    const float sssAnisotropy=sssParamsState.enabled?std::clamp(numberValue(sssParamsState.values,QStringLiteral("anisotropy"),0.5f)*2.0f-1.0f,-1.0f,1.0f):0.0f;
+    const float sssAnisotropy=sssParamsState.enabled?std::clamp(numberValue(sssParamsState.values,QStringLiteral("subsurface_scatter_anisotropy_norm"),0.5f)*2.0f-1.0f,-1.0f,1.0f):0.0f;
     m_program->setUniformValue("uSubsurfaceAnisotropy",sssAnisotropy);
-    const QString profile=subsurface.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));QVector3D profileColor=profile==QStringLiteral("Wax")?QVector3D(1,.72,.4):(profile==QStringLiteral("Flesh")?QVector3D(1,.3,.22):(profile==QStringLiteral("Plant")?QVector3D(.42,.8,.28):(profile==QStringLiteral("Custom")?jsonColor(subsurface,QStringLiteral("customScatterColor"),QStringLiteral("#FFB39D")):QVector3D(1,.55,.42))));
+    const QString profile=subsurface.value(QStringLiteral("subsurface_profile")).toString(QStringLiteral("Skin"));QVector3D profileColor=profile==QStringLiteral("Wax")?QVector3D(1,.72,.4):(profile==QStringLiteral("Flesh")?QVector3D(1,.3,.22):(profile==QStringLiteral("Plant")?QVector3D(.42,.8,.28):(profile==QStringLiteral("Custom")?jsonColor(subsurface,QStringLiteral("subsurface_custom_scatter_color"),QStringLiteral("#FFB39D")):QVector3D(1,.55,.42))));
     // Layout v2: the profile no longer tints (baked into scatterTint by the migration).
     if(subsurface.value(QStringLiteral("layout")).toString()==QStringLiteral("Layout v2"))profileColor=QVector3D(1,1,1);
     m_program->setUniformValue("uSubsurfaceProfileColor",profileColor);
-    m_program->setUniformValue("uSssUseBase",subsurface.value(QStringLiteral("useBaseColor")).toBool(false));
-    m_program->setUniformValue("uSssBaseSaturation",float(subsurface.value(QStringLiteral("baseColorSaturation")).toDouble(2.0)));
-    m_program->setUniformValue("uSssBaseBrightness",float(subsurface.value(QStringLiteral("baseColorBrightness")).toDouble(1.0)));
-    m_program->setUniformValue("uSubsurfaceWeight",float(subsurface.value(QStringLiteral("weight")).toDouble(1.0)));m_program->setUniformValue("uSubsurfaceTransmission",float(subsurface.value(QStringLiteral("transmission")).toDouble(0.0)));m_program->setUniformValue("uTransmissionTint",jsonColor(subsurface,QStringLiteral("transmissionTint"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uSubsurfaceThickness",numberValue(subsurface,QStringLiteral("thickness"),1.0f));
-    const auto fxState=slot(QStringLiteral("SurfaceEffects"));m_program->setUniformValue("uDiffuseRoughness",numberValue(slot(QStringLiteral("BaseColor")).values,QStringLiteral("diffuseRoughness"),0));const float fxOn=fxState.enabled?1.0f:0.0f;
-    m_program->setUniformValue("uFuzzStrength",fxOn*numberValue(fxState.values,QStringLiteral("fuzzStrength"),1));m_program->setUniformValue("uFuzzRoughness",numberValue(fxState.values,QStringLiteral("fuzzRoughness"),.5f));m_program->setUniformValue("uFuzzColor",jsonColor(fxState.values,QStringLiteral("fuzzColor"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uGlintIntensity",fxOn*numberValue(fxState.values,QStringLiteral("glintIntensity"),0));m_program->setUniformValue("uGlintScale",numberValue(fxState.values,QStringLiteral("glintScale"),1));m_program->setUniformValue("uFilmIor",numberValue(fxState.values,QStringLiteral("filmIor"),1.4f));m_program->setUniformValue("uIridescenceStrength",fxOn*numberValue(fxState.values,QStringLiteral("iridescenceStrength"),0));
-    const QJsonObject hair=slot(QStringLiteral("HairDirection")).values;const QJsonObject hairScatter=slot(QStringLiteral("HairScatter")).values;m_program->setUniformValue("uHairPrimaryStrength",float(hair.value("primaryStrength").toDouble(1)));m_program->setUniformValue("uHairPrimaryRoughness",float(hair.value("primaryRoughness").toDouble(.25)));m_program->setUniformValue("uHairPrimaryShift",float(hair.value("primaryShift").toDouble(-.08)));m_program->setUniformValue("uHairSecondaryStrength",float(hair.value("secondaryStrength").toDouble(.5)));m_program->setUniformValue("uHairSecondaryRoughness",float(hair.value("secondaryRoughness").toDouble(.45)));m_program->setUniformValue("uHairSecondaryShift",float(hair.value("secondaryShift").toDouble(.12)));m_program->setUniformValue("uHairScatter",float(hairScatter.value("scatterStrength").toDouble(.5)));m_program->setUniformValue("uHairBacklight",float(hairScatter.value("backlightStrength").toDouble(.5)));m_program->setUniformValue("uHairDirectionStrength",numberValue(slot(QStringLiteral("HairDirection")).values,QStringLiteral("strength"),1));
-    const auto transmissionState=slot(QStringLiteral("TransmissionAbsorption"));m_program->setUniformValue("uGlassIor",numberValue(transmissionState.values,QStringLiteral("ior"),1.5f));m_program->setUniformValue("uGlassAbsorptionDistance",numberValue(transmissionState.values,QStringLiteral("absorptionDistance"),1));m_program->setUniformValue("uGlassRefractionRoughness",numberValue(transmissionState.values,QStringLiteral("refractionRoughness"),0));m_program->setUniformValue("uGlassThinWalled",boolValue(transmissionState.values,QStringLiteral("thinWalled"),false));m_program->setUniformValue("uGlassThickness",numberValue(transmissionState.values,QStringLiteral("thickness"),1));
-    const auto waterFlow=slot(QStringLiteral("WaterFlow"));m_program->setUniformValue("uWaterIor",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("ior"),1.333f));m_program->setUniformValue("uWaterAbsorptionDistance",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("absorptionDistance"),300));m_program->setUniformValue("uWaterScattering",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("scattering"),.25f));m_program->setUniformValue("uWaterReflectionStrength",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("reflectionStrength"),1));m_program->setUniformValue("uWaterShoreFoam",settingBool(QStringLiteral("Shading/Water"),QStringLiteral("shoreFoam"),true));m_program->setUniformValue("uWaterFlowSpeed",numberValue(waterFlow.values,QStringLiteral("speed"),.05f));m_program->setUniformValue("uWaterFlowStrength",numberValue(waterFlow.values,QStringLiteral("strength"),1));
+    m_program->setUniformValue("uSssUseBase",subsurface.value(QStringLiteral("subsurface_use_base_color")).toBool(false));
+    m_program->setUniformValue("uSssBaseSaturation",float(subsurface.value(QStringLiteral("subsurface_base_color_saturation")).toDouble(2.0)));
+    m_program->setUniformValue("uSssBaseBrightness",float(subsurface.value(QStringLiteral("subsurface_base_color_brightness")).toDouble(1.0)));
+    m_program->setUniformValue("uSubsurfaceWeight",float(subsurface.value(QStringLiteral("subsurface_weight")).toDouble(1.0)));m_program->setUniformValue("uSubsurfaceTransmission",float(subsurface.value(QStringLiteral("transmission")).toDouble(0.0)));m_program->setUniformValue("uTransmissionTint",jsonColor(subsurface,QStringLiteral("transmissionTint"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uSubsurfaceThickness",numberValue(subsurface,QStringLiteral("subsurface_thickness_scale"),1.0f));
+    const auto fxState=slot(QStringLiteral("SurfaceEffects"));m_program->setUniformValue("uDiffuseRoughness",numberValue(slot(QStringLiteral("BaseColor")).values,QStringLiteral("base_diffuse_roughness"),0));const float fxOn=fxState.enabled?1.0f:0.0f;
+    m_program->setUniformValue("uFuzzStrength",fxOn*numberValue(fxState.values,QStringLiteral("fuzz_weight"),1));m_program->setUniformValue("uFuzzRoughness",numberValue(fxState.values,QStringLiteral("fuzz_roughness"),.5f));m_program->setUniformValue("uFuzzColor",jsonColor(fxState.values,QStringLiteral("fuzz_color"),QStringLiteral("#FFFFFF")));m_program->setUniformValue("uGlintIntensity",fxOn*numberValue(fxState.values,QStringLiteral("glints_intensity"),0));m_program->setUniformValue("uGlintScale",numberValue(fxState.values,QStringLiteral("glints_scale"),1));m_program->setUniformValue("uFilmIor",numberValue(fxState.values,QStringLiteral("thin_film_ior"),1.4f));m_program->setUniformValue("uIridescenceStrength",fxOn*numberValue(fxState.values,QStringLiteral("thin_film_strength"),0));
+    const QJsonObject hair=slot(QStringLiteral("HairDirection")).values;const QJsonObject hairScatter=slot(QStringLiteral("HairScatter")).values;m_program->setUniformValue("uHairPrimaryStrength",float(hair.value("hair_primary_strength").toDouble(1)));m_program->setUniformValue("uHairPrimaryRoughness",float(hair.value("hair_primary_roughness").toDouble(.25)));m_program->setUniformValue("uHairPrimaryShift",float(hair.value("hair_primary_shift").toDouble(-.08)));m_program->setUniformValue("uHairSecondaryStrength",float(hair.value("hair_secondary_strength").toDouble(.5)));m_program->setUniformValue("uHairSecondaryRoughness",float(hair.value("hair_secondary_roughness").toDouble(.45)));m_program->setUniformValue("uHairSecondaryShift",float(hair.value("hair_secondary_shift").toDouble(.12)));m_program->setUniformValue("uHairScatter",float(hairScatter.value("hair_scatter_strength").toDouble(.5)));m_program->setUniformValue("uHairBacklight",float(hairScatter.value("hair_backlight_strength").toDouble(.5)));m_program->setUniformValue("uHairDirectionStrength",numberValue(slot(QStringLiteral("HairDirection")).values,QStringLiteral("hair_direction_strength"),1));
+    const auto transmissionState=slot(QStringLiteral("TransmissionAbsorption"));m_program->setUniformValue("uGlassIor",numberValue(transmissionState.values,QStringLiteral("transmission_ior"),1.5f));m_program->setUniformValue("uGlassAbsorptionDistance",numberValue(transmissionState.values,QStringLiteral("transmission_depth_world"),1));m_program->setUniformValue("uGlassRefractionRoughness",numberValue(transmissionState.values,QStringLiteral("transmission_refraction_roughness"),0));m_program->setUniformValue("uGlassThinWalled",boolValue(transmissionState.values,QStringLiteral("transmission_thin_walled"),false));m_program->setUniformValue("uGlassThickness",numberValue(transmissionState.values,QStringLiteral("transmission_thickness"),1));
+    const auto waterFlow=slot(QStringLiteral("WaterFlow"));m_program->setUniformValue("uWaterIor",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("ior"),1.333f));m_program->setUniformValue("uWaterAbsorptionDistance",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("absorptionDistance"),300));m_program->setUniformValue("uWaterScattering",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("scattering"),.25f));m_program->setUniformValue("uWaterReflectionStrength",settingNumber(QStringLiteral("Shading/Water"),QStringLiteral("reflectionStrength"),1));m_program->setUniformValue("uWaterShoreFoam",settingBool(QStringLiteral("Shading/Water"),QStringLiteral("shoreFoam"),true));m_program->setUniformValue("uWaterFlowSpeed",numberValue(waterFlow.values,QStringLiteral("water_flow_speed"),.05f));m_program->setUniformValue("uWaterFlowStrength",numberValue(waterFlow.values,QStringLiteral("water_flow_strength"),1));
     const QJsonObject corneaParams=slot(QStringLiteral("Cornea")).values,irisParams=slot(QStringLiteral("IrisMasks")).values;
-    m_program->setUniformValue("uEyeCorneaIor",numberValue(corneaParams,QStringLiteral("ior"),1.376f));m_program->setUniformValue("uEyeIrisDepth",numberValue(irisParams,QStringLiteral("irisDepth"),.08f));m_program->setUniformValue("uEyeLimbalStrength",numberValue(irisParams,QStringLiteral("limbalStrength"),1));m_program->setUniformValue("uEyePupilScale",numberValue(irisParams,QStringLiteral("pupilScale"),1));m_program->setUniformValue("uEyeWetness",numberValue(corneaParams,QStringLiteral("wetness"),1));
+    m_program->setUniformValue("uEyeCorneaIor",numberValue(corneaParams,QStringLiteral("cornea_ior"),1.376f));m_program->setUniformValue("uEyeIrisDepth",numberValue(irisParams,QStringLiteral("iris_depth"),.08f));m_program->setUniformValue("uEyeLimbalStrength",numberValue(irisParams,QStringLiteral("iris_limbal_strength"),1));m_program->setUniformValue("uEyePupilScale",numberValue(irisParams,QStringLiteral("iris_pupil_scale"),1));m_program->setUniformValue("uEyeWetness",numberValue(corneaParams,QStringLiteral("cornea_wetness"),1));
     {
         const char* coatSets[3]={"UV0","UV1","UV2"};const char* coatPrefixes[3]={"primary","secondary","tertiary"};
         GLfloat coatStrength[3],coatIor[3],coatNormalStrength[3],coatAbsorption[3],coatDarkening[3],coatAnisotropy[3];QVector3D coatTint[3];
         const GLint coatLayers[3]={ClearcoatLayer,ClearcoatSecondaryLayer,ClearcoatTertiaryLayer};
         for(int ci=0;ci<3;++ci){
             const auto state=m_document.textureSlot(QString::fromLatin1(coatSets[ci]),QString::fromLatin1(coatPrefixes[ci])+QStringLiteral("Clearcoat"));
-            coatStrength[ci]=numberValue(state.values,QStringLiteral("strength"),1);
-            coatIor[ci]=numberValue(state.values,QStringLiteral("ior"),1.6f);
-            coatNormalStrength[ci]=numberValue(state.values,QStringLiteral("normalStrength"),1);
-            coatAbsorption[ci]=numberValue(state.values,QStringLiteral("absorption"),1);
-            coatDarkening[ci]=numberValue(state.values,QStringLiteral("darkening"),1);
-            coatAnisotropy[ci]=numberValue(state.values,QStringLiteral("anisotropy"),0);
-            coatTint[ci]=jsonColor(state.values,QStringLiteral("tint"),QStringLiteral("#FFFFFF"));
+            coatStrength[ci]=numberValue(state.values,QStringLiteral("coat_strength"),1);
+            coatIor[ci]=numberValue(state.values,QStringLiteral("coat_ior"),1.6f);
+            coatNormalStrength[ci]=numberValue(state.values,QStringLiteral("geometry_coat_normal_strength"),1);
+            coatAbsorption[ci]=numberValue(state.values,QStringLiteral("coat_absorption"),1);
+            coatDarkening[ci]=numberValue(state.values,QStringLiteral("coat_darkening"),1);
+            coatAnisotropy[ci]=numberValue(state.values,QStringLiteral("coat_roughness_anisotropy"),0);
+            coatTint[ci]=jsonColor(state.values,QStringLiteral("coat_color"),QStringLiteral("#FFFFFF"));
         }
         m_program->setUniformValueArray("uCoatStrength",coatStrength,3,1);
         m_program->setUniformValueArray("uCoatIor",coatIor,3,1);
@@ -5423,25 +5423,25 @@ void PbrPreviewGL::paintGL()
         m_program->setUniformValueArray("uCoatTint",coatTint,3);
         m_program->setUniformValueArray("uCoatSpecialLayer",coatLayers,3);
     }
-    m_program->setUniformValue("uDistortionVectorScale",numberValue(slot(QStringLiteral("ScreenDistortion")).values,QStringLiteral("vectorScale"),1));
-    const auto anisotropy=slot(QStringLiteral("Anisotropy"));m_program->setUniformValue("uAnisotropyLayer",int(AnisotropyLayer));m_program->setUniformValue("uAnisotropyIntensity",numberValue(anisotropy.values,QStringLiteral("intensity"),1));m_program->setUniformValue("uAnisotropyRotation",numberValue(anisotropy.values,QStringLiteral("rotation"),0));
-    m_program->setUniformValue("uBentNormalLayer",int(BentNormalLayer));m_program->setUniformValue("uBentNormalStrength",numberValue(slot(QStringLiteral("BentNormal")).values,QStringLiteral("strength"),1));
+    m_program->setUniformValue("uDistortionVectorScale",numberValue(slot(QStringLiteral("ScreenDistortion")).values,QStringLiteral("distortion_vector_scale"),1));
+    const auto anisotropy=slot(QStringLiteral("Anisotropy"));m_program->setUniformValue("uAnisotropyLayer",int(AnisotropyLayer));m_program->setUniformValue("uAnisotropyIntensity",numberValue(anisotropy.values,QStringLiteral("specular_anisotropy_intensity"),1));m_program->setUniformValue("uAnisotropyRotation",numberValue(anisotropy.values,QStringLiteral("specular_anisotropy_rotation"),0));
+    m_program->setUniformValue("uBentNormalLayer",int(BentNormalLayer));m_program->setUniformValue("uBentNormalStrength",numberValue(slot(QStringLiteral("BentNormal")).values,QStringLiteral("bent_normal_strength"),1));
     const auto detailNormal=slot(QStringLiteral("DetailNormal"));
     m_program->setUniformValue("uDetailNormalLayer",int(DetailNormalLayer));
     m_program->setUniformValue("uSpecularColorLayer",int(SpecularColorLayer));m_program->setUniformValue("uRetroLayer",int(RetroreflectionLayer));
-    m_program->setUniformValue("uDetailNormalStrength",numberValue(detailNormal.values,QStringLiteral("strength"),1));
-    m_program->setUniformValue("uDetailNormalScale",numberValue(detailNormal.values,QStringLiteral("uvScale"),4));
-    m_program->setUniformValue("uDetailRoughVariation",numberValue(detailNormal.values,QStringLiteral("roughVariation"),.5f));
+    m_program->setUniformValue("uDetailNormalStrength",numberValue(detailNormal.values,QStringLiteral("detail_normal_strength"),1));
+    m_program->setUniformValue("uDetailNormalScale",numberValue(detailNormal.values,QStringLiteral("detail_normal_uv_scale"),4));
+    m_program->setUniformValue("uDetailRoughVariation",numberValue(detailNormal.values,QStringLiteral("detail_normal_roughness_variation"),.5f));
     const auto landscapeNormalArray=m_document.textureSlot(QStringLiteral("Landscape"),QStringLiteral("normalHeightArray"));
-    m_program->setUniformValue("uLandscapeUsePorosityTexture",!boolValue(landscapeNormalArray.values,QStringLiteral("overridePorosity"),true));
+    m_program->setUniformValue("uLandscapeUsePorosityTexture",!boolValue(landscapeNormalArray.values,QStringLiteral("porosity_override"),true));
     m_program->setUniformValue("uLandscapePorosity",numberValue(landscapeNormalArray.values,QStringLiteral("porosity"),.5f));
     m_program->setUniformValue("uSpecularAa",settingBool(QStringLiteral("Shading/Core"),QStringLiteral("specularAa"),true));m_program->setUniformValue("uSpecularAaStrength",settingNumber(QStringLiteral("Shading/Core"),QStringLiteral("specularAaStrength"),1.0f));
-    const auto retroState=slot(QStringLiteral("Retroreflection"));m_program->setUniformValue("uRetroStrength",retroState.enabled?numberValue(retroState.values,QStringLiteral("retroStrength"),1.0f):0.0f);m_program->setUniformValue("uRetroWidth",numberValue(retroState.values,QStringLiteral("retroWidth"),.25f));
+    const auto retroState=slot(QStringLiteral("Retroreflection"));m_program->setUniformValue("uRetroStrength",retroState.enabled?numberValue(retroState.values,QStringLiteral("retroreflection_strength"),1.0f):0.0f);m_program->setUniformValue("uRetroWidth",numberValue(retroState.values,QStringLiteral("retroreflection_width"),.25f));
     const QJsonObject decal=m_document.settingGroup(QStringLiteral("Decal"));const QString decalBlend=decal.value(QStringLiteral("blend")).toString(QStringLiteral("Normal"));m_program->setUniformValue("uDecalEnabled",decal.value(QStringLiteral("enabled")).toBool(false));m_program->setUniformValue("uDecalBlend",decalBlend==QStringLiteral("Modulate")?1:(decalBlend==QStringLiteral("Additive")?2:0));m_program->setUniformValue("uDecalAngleFade",float(decal.value(QStringLiteral("angleFade")).toDouble(.25)));m_program->setUniformValue("uDecalDistanceFade",float(decal.value(QStringLiteral("distanceFade")).toDouble(0)));
     const QJsonObject decalChannels=m_document.settingGroup(QStringLiteral("Decal/Channels"));m_program->setUniformValue("uDecalBaseColor",decalChannels.value(QStringLiteral("baseColor")).toBool(true));m_program->setUniformValue("uDecalNormal",decalChannels.value(QStringLiteral("normal")).toBool(true));m_program->setUniformValue("uDecalRoughness",decalChannels.value(QStringLiteral("roughness")).toBool(true));m_program->setUniformValue("uDecalMetallic",decalChannels.value(QStringLiteral("metallic")).toBool(false));m_program->setUniformValue("uDecalAo",decalChannels.value(QStringLiteral("ao")).toBool(false));m_program->setUniformValue("uDecalEmissive",decalChannels.value(QStringLiteral("emissive")).toBool(false));
     const QJsonObject displacement=m_document.settingGroup(QStringLiteral("Geometry/Displacement"));m_program->setUniformValue("uDisplacementEnabled",displacement.value(QStringLiteral("enabled")).toBool(false));m_program->setUniformValue("uDisplacementStrength",float(displacement.value(QStringLiteral("strength")).toDouble(0)));m_program->setUniformValue("uDisplacementFadeEnd",float(displacement.value(QStringLiteral("fadeEnd")).toDouble(1024)));
     const QJsonObject vegetationProfile=m_document.settingGroup(QStringLiteral("Vegetation/Profile")),vegetationMotion=m_document.settingGroup(QStringLiteral("Vegetation/Motion"));m_program->setUniformValue("uVegetationEnabled",shaderMode==int(Pbr::ShaderMode::VegetationSurface));m_program->setUniformValue("uWindDirection",float(vegetationProfile.value(QStringLiteral("direction")).toDouble(35)));m_program->setUniformValue("uWindStrength",float(vegetationProfile.value(QStringLiteral("strength")).toDouble(1)));m_program->setUniformValue("uWindTimeScale",float(vegetationProfile.value(QStringLiteral("timeScale")).toDouble(1)));m_program->setUniformValue("uSwayAmount",float(vegetationMotion.value(QStringLiteral("swayAmount")).toDouble(1)));m_program->setUniformValue("uSwaySpeed",float(vegetationMotion.value(QStringLiteral("swaySpeed")).toDouble(1)));m_program->setUniformValue("uBranchAmount",float(vegetationMotion.value(QStringLiteral("branchAmount")).toDouble(.35)));m_program->setUniformValue("uFlutterAmount",float(vegetationMotion.value(QStringLiteral("flutterAmount")).toDouble(.2)));m_program->setUniformValue("uFlutterSpeed",float(vegetationMotion.value(QStringLiteral("flutterSpeed")).toDouble(4)));m_program->setUniformValue("uGustStrength",float(vegetationMotion.value(QStringLiteral("gustStrength")).toDouble(.4)));m_program->setUniformValue("uTurbulence",float(vegetationMotion.value(QStringLiteral("turbulence")).toDouble(.5)));
-    const auto landscapeMacro=m_document.textureSlot(QStringLiteral("Landscape"),QStringLiteral("macroVariation"));m_program->setUniformValue("uLandscapeMacroScale",numberValue(landscapeMacro.values,QStringLiteral("scale"),2048));m_program->setUniformValue("uLandscapeMacroColorStrength",numberValue(landscapeMacro.values,QStringLiteral("colorStrength"),.15f));m_program->setUniformValue("uLandscapeMacroRoughnessStrength",numberValue(landscapeMacro.values,QStringLiteral("roughnessStrength"),.1f));
+    const auto landscapeMacro=m_document.textureSlot(QStringLiteral("Landscape"),QStringLiteral("macroVariation"));m_program->setUniformValue("uLandscapeMacroScale",numberValue(landscapeMacro.values,QStringLiteral("macro_world_scale"),2048));m_program->setUniformValue("uLandscapeMacroColorStrength",numberValue(landscapeMacro.values,QStringLiteral("macro_color_strength"),.15f));m_program->setUniformValue("uLandscapeMacroRoughnessStrength",numberValue(landscapeMacro.values,QStringLiteral("macro_roughness_strength"),.1f));
     m_program->setUniformValue("uAntiTiling",settingBool(QStringLiteral("Landscape/AntiTiling"),QStringLiteral("enabled"),false));m_program->setUniformValue("uAntiTileScale",settingNumber(QStringLiteral("Landscape/AntiTiling"),QStringLiteral("patchScale"),4.0f));m_program->setUniformValue("uAntiTileContrast",settingNumber(QStringLiteral("Landscape/AntiTiling"),QStringLiteral("blendContrast"),4.0f));
     m_program->setUniformValue("uStateMasksLayer",int(StateMasksLayer));
     // v5 material-side surface response: physical inputs and bindings only.
@@ -5530,14 +5530,14 @@ void PbrPreviewGL::paintGL()
         m_program->setUniformValue("uParticleAge",particleAge);m_program->setUniformValue("uParticleSeed",m_particleSeed);
         m_program->setUniformValue("uSixWayALayer",int(SixWayALayer));m_program->setUniformValue("uSixWayBLayer",int(SixWayBLayer));
         const auto sixWay=slot(QStringLiteral("SixWayA"));
-        m_program->setUniformValue("uSixWayAmbient",numberValue(sixWay.values,QStringLiteral("ambient"),1));
-        m_program->setUniformValue("uSixWayIntensity",numberValue(sixWay.values,QStringLiteral("intensity"),1));
+        m_program->setUniformValue("uSixWayAmbient",numberValue(sixWay.values,QStringLiteral("six_way_ambient"),1));
+        m_program->setUniformValue("uSixWayIntensity",numberValue(sixWay.values,QStringLiteral("six_way_intensity"),1));
         const auto sixWayB=slot(QStringLiteral("SixWayB"));
-        m_program->setUniformValue("uSixWayFireIntensity",numberValue(sixWayB.values,QStringLiteral("fireIntensity"),0));
+        m_program->setUniformValue("uSixWayFireIntensity",numberValue(sixWayB.values,QStringLiteral("six_way_fire_intensity"),0));
         m_program->setUniformValue("uMotionVectorsLayer",int(MotionVectorsLayer));
-        m_program->setUniformValue("uMotionStrength",numberValue(slot(QStringLiteral("MotionVectors")).values,QStringLiteral("strength"),1));
+        m_program->setUniformValue("uMotionStrength",numberValue(slot(QStringLiteral("MotionVectors")).values,QStringLiteral("motion_vectors_strength"),1));
     }
-    const auto secondaryGradient=m_document.textureSlot(QStringLiteral("UV1"),QStringLiteral("secondaryGradient"));const QString secondaryGradientDriver=secondaryGradient.values.value(QStringLiteral("driver")).toString(QStringLiteral("Coverage to U"));m_program->setUniformValue("uSecondaryGradientDriver",secondaryGradientDriver==QStringLiteral("Vertex Color to U")?1:(secondaryGradientDriver==QStringLiteral("Constant")?2:0));m_program->setUniformValue("uSecondaryGradientIntensity",numberValue(secondaryGradient.values,QStringLiteral("intensity"),1));m_program->setUniformValue("uSecondaryGradientConstant",numberValue(secondaryGradient.values,QStringLiteral("constantDriver"),.5f));
+    const auto secondaryGradient=m_document.textureSlot(QStringLiteral("UV1"),QStringLiteral("secondaryGradient"));const QString secondaryGradientDriver=secondaryGradient.values.value(QStringLiteral("gradient_driver")).toString(QStringLiteral("Coverage to U"));m_program->setUniformValue("uSecondaryGradientDriver",secondaryGradientDriver==QStringLiteral("Vertex Color to U")?1:(secondaryGradientDriver==QStringLiteral("Constant")?2:0));m_program->setUniformValue("uSecondaryGradientIntensity",numberValue(secondaryGradient.values,QStringLiteral("gradient_intensity"),1));m_program->setUniformValue("uSecondaryGradientConstant",numberValue(secondaryGradient.values,QStringLiteral("gradient_constant_driver"),.5f));
     const bool meshHasVertexColors=std::any_of(m_mesh.vertices.cbegin(),m_mesh.vertices.cend(),[](const PreviewVertex& vertex){return (vertex.color-QVector4D(1,1,1,1)).lengthSquared()>1e-6f;});m_program->setUniformValue("uMeshHasVertexColors",meshHasVertexColors);
     if(m_groundEnabled&&m_shape!=Shape::Plane){m_program->setUniformValue("uIsGround",true);m_groundVao->bind();glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_INT,nullptr);m_groundVao->release();}
     m_program->setUniformValue("uIsGround",false);m_vao->bind();

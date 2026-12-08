@@ -2,6 +2,7 @@
 
 #include <QDataStream>
 #include <QFile>
+#include <QVector>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -64,19 +65,57 @@ bool legacyShaderModeFromName(const QString& name, ShaderMode* mode)
     return false;
 }
 
-QJsonObject migrateOverrideValues(QJsonObject values)
+QJsonObject migrateOverrideValues(const QString& slotKey, QJsonObject values)
 {
+    const auto roughnessOverride = [&]() -> const char* {
+        if (slotKey.endsWith(QLatin1String("Clearcoat"))) return "coat_roughness_override";
+        if (slotKey.endsWith(QLatin1String("Cornea"))) return "cornea_roughness_override";
+        if (slotKey == QLatin1String("macroVariation")) return "macro_roughness_override";
+        return "specular_roughness_override";
+    };
+    const auto coverageOverride = [&]() -> const char* {
+        if (slotKey.endsWith(QLatin1String("Clearcoat"))) return "coat_weight_override";
+        if (slotKey.endsWith(QLatin1String("Cornea"))) return "cornea_coverage_override";
+        if (slotKey.endsWith(QLatin1String("Foam"))) return "foam_coverage_override";
+        if (slotKey.endsWith(QLatin1String("Gradient"))) return "gradient_coverage_override";
+        if (slotKey.endsWith(QLatin1String("LayerCoverage"))) return "layer_coverage_override";
+        if (slotKey == QLatin1String("baseColorArray")) return "base_coverage_override";
+        return "coat_weight_override";
+    };
+    const auto maskOverride = [&]() -> const char* {
+        if (slotKey.endsWith(QLatin1String("Emissive"))) return "emission_mask_override";
+        if (slotKey.endsWith(QLatin1String("ScreenDistortion"))) return "distortion_mask_override";
+        if (slotKey.endsWith(QLatin1String("BentNormal"))) return "bent_normal_mask_override";
+        if (slotKey.endsWith(QLatin1String("DetailNormal"))) return "detail_normal_mask_override";
+        if (slotKey.endsWith(QLatin1String("Anisotropy"))) return "specular_anisotropy_mask_override";
+        if (slotKey.endsWith(QLatin1String("Imperfections"))) return "imperfections_mask_override";
+        if (slotKey.endsWith(QLatin1String("SubsurfaceDetail"))) return "subsurface_detail_mask_override";
+        return "geometry_normal_mask_override";
+    };
+    const auto normalOverride = [&]() -> const char* {
+        if (slotKey.endsWith(QLatin1String("BentNormal"))) return "bent_normal_override";
+        if (slotKey.endsWith(QLatin1String("DetailNormal"))) return "detail_normal_override";
+        if (slotKey.endsWith(QLatin1String("DynamicNormal"))) return "dynamic_normal_override";
+        if (slotKey.endsWith(QLatin1String("Cornea"))) return "cornea_normal_override";
+        if (slotKey.endsWith(QLatin1String("Clearcoat"))) return "geometry_coat_normal_override";
+        return "geometry_normal_override";
+    };
+    const bool isStateMasks = slotKey == QLatin1String("primaryStateMasks");
+    const bool isIrisMasks = slotKey.endsWith(QLatin1String("IrisMasks"));
     const QPair<const char*, const char*> mappings[] = {
-        {"useRoughness", "overrideRoughness"}, {"useMetallic", "overrideMetallic"},
-        {"useAo", "overrideAo"}, {"useF0", "overrideF0"},
-        {"useSheen", "overrideSheen"}, {"useGlints", "overrideGlints"},
-        {"useFilm", "overrideFilm"}, {"useIridescence", "overrideIridescence"},
-        {"useThickness", "overrideThickness"}, {"useCoverage", "overrideCoverage"},
-        {"useMask", "overrideMask"}, {"useNormal", "overrideNormal"},
-        {"useR", "overrideMaskR"}, {"useG", "overrideMaskG"},
-        {"useB", "overrideMaskB"}, {"useA", "overrideMaskA"},
-        {"useHeight", "overrideHeight"}, {"useLimbal", "overrideLimbal"},
-        {"usePupil", "overridePupil"}, {"useCornea", "overrideCornea"}
+        {"useRoughness", roughnessOverride()}, {"useMetallic", "base_metalness_override"},
+        {"useAo", "ambient_occlusion_override"}, {"useF0", "overrideF0"},
+        {"useSheen", "overrideSheen"}, {"useGlints", "glints_mask_override"},
+        {"useFilm", "thin_film_thickness_norm_override"}, {"useIridescence", "thin_film_mask_override"},
+        {"useThickness", "transmission_thickness_override"}, {"useCoverage", coverageOverride()},
+        {"useMask", maskOverride()}, {"useNormal", normalOverride()},
+        {"useR", isStateMasks ? "state_mask_r_override" : "tint_mask_r_override"},
+        {"useG", isStateMasks ? "state_mask_g_override" : "tint_mask_g_override"},
+        {"useB", isStateMasks ? "state_mask_b_override" : "tint_mask_b_override"},
+        {"useA", isStateMasks ? "state_mask_a_override" : "tint_mask_a_override"},
+        {"useHeight", isIrisMasks ? "iris_height_override" : "geometry_height_override"},
+        {"useLimbal", "iris_limbal_override"},
+        {"usePupil", "iris_pupil_override"}, {"useCornea", "iris_cornea_coverage_override"}
     };
     for (const auto& mapping : mappings) {
         const QString oldKey = QString::fromLatin1(mapping.first);
@@ -85,20 +124,21 @@ QJsonObject migrateOverrideValues(QJsonObject values)
             values.insert(newKey, !values.value(oldKey).toBool());
         values.remove(oldKey);
     }
-    if (values.contains(QStringLiteral("fallback")) && !values.contains(QStringLiteral("height"))) {
-        values.insert(QStringLiteral("height"), values.value(QStringLiteral("fallback")));
+    const QString heightKey = isIrisMasks ? QStringLiteral("iris_height") : QStringLiteral("geometry_height");
+    if (values.contains(QStringLiteral("fallback")) && !values.contains(heightKey)) {
+        values.insert(heightKey, values.value(QStringLiteral("fallback")));
         values.remove(QStringLiteral("fallback"));
     }
     return values;
 }
 
-QJsonObject migrateOverridesRecursively(QJsonObject object)
+QJsonObject migrateOverridesRecursively(QJsonObject object, const QString& slotKey = {})
 {
     if (object.value(QStringLiteral("values")).isObject())
-        object.insert(QStringLiteral("values"), migrateOverrideValues(object.value(QStringLiteral("values")).toObject()));
+        object.insert(QStringLiteral("values"), migrateOverrideValues(slotKey, object.value(QStringLiteral("values")).toObject()));
     for (auto it = object.begin(); it != object.end(); ++it)
         if (it.value().isObject() && it.key() != QStringLiteral("values"))
-            it.value() = migrateOverridesRecursively(it.value().toObject());
+            it.value() = migrateOverridesRecursively(it.value().toObject(), it.key());
     return object;
 }
 
@@ -141,27 +181,27 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
         if (key.contains(QStringLiteral("Rmaos"), Qt::CaseInsensitive) || key == QLatin1String("rmaosArray")) {
             const bool hadOverrideF0 = values.contains(QStringLiteral("overrideF0"));
             const bool oldOverrideF0 = values.value(QStringLiteral("overrideF0")).toBool(true);
-            const QString oldCarries = values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("Dielectric F0"));
+            const QString oldCarries = values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Dielectric F0"));
             if (values.contains(QStringLiteral("f0"))) {
                 const double f0 = values.value(QStringLiteral("f0")).toDouble(0.04);
                 values.remove(QStringLiteral("f0"));
-                values.insert(QStringLiteral("specularWeight"), std::min(f0 / 0.04, 1.0));
+                values.insert(QStringLiteral("specular_weight"), std::min(f0 / 0.04, 1.0));
                 if (f0 > 0.04 && primarySet && key == QLatin1String("primaryRmaos"))
                     pendingIor = specularIorForF0(f0);
                 changed = true;
             }
             if (hadOverrideF0) {
                 values.remove(QStringLiteral("overrideF0"));
-                values.insert(QStringLiteral("overrideSpecularWeight"), oldOverrideF0);
+                values.insert(QStringLiteral("specular_weight_override"), oldOverrideF0);
                 changed = true;
             }
-            if (values.value(QStringLiteral("alphaCarries")).toString() == QLatin1String("Dielectric F0")) {
-                values.insert(QStringLiteral("alphaCarries"), QStringLiteral("Specular Weight"));
+            if (values.value(QStringLiteral("rmaos_alpha_carries")).toString() == QLatin1String("Dielectric F0")) {
+                values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Specular Weight"));
                 changed = true;
             }
             if (hadOverrideF0 && !oldOverrideF0 && oldCarries != QLatin1String("Porosity") && enabledWithPath) {
                 values.insert(QStringLiteral("legacyF0Alpha"), true);
-                values.insert(QStringLiteral("overrideSpecularWeight"), true);
+                values.insert(QStringLiteral("specular_weight_override"), true);
                 changed = true;
             }
         }
@@ -169,18 +209,18 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
             && values.contains(QStringLiteral("curvatureInAlpha"))) {
             const bool curvature = values.value(QStringLiteral("curvatureInAlpha")).toBool(false);
             values.remove(QStringLiteral("curvatureInAlpha"));
-            values.insert(QStringLiteral("alphaCarries"), curvature ? QStringLiteral("Curvature") : QStringLiteral("None"));
+            values.insert(QStringLiteral("geometry_normal_alpha_carries"), curvature ? QStringLiteral("Curvature") : QStringLiteral("None"));
             changed = true;
         }
         if (key.endsWith(QStringLiteral("SpecularColor")) && schemaVersion < 6 && enabledWithPath
-            && !values.contains(QStringLiteral("iorInAlpha")) && !values.contains(QStringLiteral("overrideIor"))) {
+            && !values.contains(QStringLiteral("iorInAlpha")) && !values.contains(QStringLiteral("specular_ior_override"))) {
             values.insert(QStringLiteral("legacyTintAlpha"), true);
             changed = true;
         }
         // First v6 cut declared the IOR map with iorInAlpha; the slot now uses
-        // the editor-wide override pattern (overrideIor, checked = constant).
+        // the editor-wide override pattern (specular_ior_override, checked = constant).
         if (key.endsWith(QStringLiteral("SpecularColor")) && values.contains(QStringLiteral("iorInAlpha"))) {
-            values.insert(QStringLiteral("overrideIor"), !values.value(QStringLiteral("iorInAlpha")).toBool(false));
+            values.insert(QStringLiteral("specular_ior_override"), !values.value(QStringLiteral("iorInAlpha")).toBool(false));
             values.remove(QStringLiteral("iorInAlpha"));
             changed = true;
         }
@@ -193,11 +233,11 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
         // read, not replaced by the toggle's default (checked = the constant).
         struct LateOverride { const char* suffix; std::initializer_list<const char*> keys; };
         static const LateOverride lateOverrides[] = {
-            {"SpecularColor", {"overrideColor"}},
-            {"SixWayA", {"overrideRight", "overrideTop", "overrideFront"}},
-            {"SixWayB", {"overrideLeft", "overrideBottom", "overrideBack"}},
-            {"StateMasks", {"overrideMaskR", "overrideMaskG", "overrideMaskB", "overrideMaskA"}},
-            {"InteriorMap", {"overrideWindowMask"}},
+            {"SpecularColor", {"specular_color_override"}},
+            {"SixWayA", {"six_way_right_override", "six_way_top_override", "six_way_front_override"}},
+            {"SixWayB", {"six_way_left_override", "six_way_bottom_override", "six_way_back_override"}},
+            {"StateMasks", {"state_mask_r_override", "state_mask_g_override", "state_mask_b_override", "state_mask_a_override"}},
+            {"InteriorMap", {"interior_window_mask_override"}},
         };
         for (const auto& late : lateOverrides) {
             if (!enabledWithPath || !key.endsWith(QLatin1String(late.suffix))) continue;
@@ -212,8 +252,8 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
         // intensity was a plain radiance multiplier with 1 = the preview's
         // display white, which is 100 nits. Idempotent: luminance-form slots
         // carry no intensity key.
-        if (key.endsWith(QStringLiteral("Emissive")) && values.contains(QStringLiteral("intensity")) && !values.contains(QStringLiteral("luminance"))) {
-            values.insert(QStringLiteral("luminance"), values.value(QStringLiteral("intensity")).toDouble() * 100.0);
+        if (key.endsWith(QStringLiteral("Emissive")) && values.contains(QStringLiteral("intensity")) && !values.contains(QStringLiteral("emission_luminance"))) {
+            values.insert(QStringLiteral("emission_luminance"), values.value(QStringLiteral("intensity")).toDouble() * 100.0);
             values.remove(QStringLiteral("intensity"));
             changed = true;
         }
@@ -223,8 +263,8 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
         // Retroreflection slot (applied after the loop; the slot may not exist
         // yet). Idempotent: a fuzz-form slot carries none of these keys.
         if (key.endsWith(QStringLiteral("SurfaceEffects"))) {
-            static const char* const renames[][2] = {{"overrideSheen", "overrideFuzz"}, {"sheenFallback", "fuzzFallback"},
-                {"sheenStrength", "fuzzStrength"}, {"sheenRoughness", "fuzzRoughness"}};
+            static const char* const renames[][2] = {{"overrideSheen", "fuzz_mask_override"}, {"sheenFallback", "fuzz_mask"},
+                {"sheenStrength", "fuzz_weight"}, {"sheenRoughness", "fuzz_roughness"}};
             for (const auto& rename : renames) {
                 const QString from = QString::fromLatin1(rename[0]);
                 if (!values.contains(from)) continue;
@@ -233,10 +273,11 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
                 changed = true;
             }
             QJsonObject retroValues;
-            for (const char* moved : {"retroStrength", "retroWidth"}) {
-                const QString movedKey = QString::fromLatin1(moved);
+            static const char* const retroMoves[][2] = {{"retroStrength", "retroreflection_strength"}, {"retroWidth", "retroreflection_width"}};
+            for (const auto& moved : retroMoves) {
+                const QString movedKey = QString::fromLatin1(moved[0]);
                 if (!values.contains(movedKey)) continue;
-                retroValues.insert(movedKey, values.value(movedKey));
+                retroValues.insert(QString::fromLatin1(moved[1]), values.value(movedKey));
                 values.remove(movedKey);
                 changed = true;
             }
@@ -257,15 +298,15 @@ void migrateV5Specular(QJsonObject* set, QJsonObject* settings, int schemaVersio
         if (!slot.contains(QStringLiteral("path"))) slot.insert(QStringLiteral("path"), QString());
         // The strength used to be the switch: a lit strength switches the slot on.
         slot.insert(QStringLiteral("enabled"), slot.value(QStringLiteral("enabled")).toBool(false)
-            || pending.second.value(QStringLiteral("retroStrength")).toDouble(0.0) > 0.0);
+            || pending.second.value(QStringLiteral("retroreflection_strength")).toDouble(0.0) > 0.0);
         slot.insert(QStringLiteral("values"), values);
         set->insert(pending.first, slot);
     }
     if (pendingIor > 0.0) {
         QJsonObject slot = set->value(QStringLiteral("primarySpecularColor")).toObject();
         QJsonObject values = slot.value(QStringLiteral("values")).toObject();
-        if (!values.contains(QStringLiteral("ior"))) {
-            values.insert(QStringLiteral("ior"), pendingIor);
+        if (!values.contains(QStringLiteral("specular_ior"))) {
+            values.insert(QStringLiteral("specular_ior"), pendingIor);
             if (!slot.contains(QStringLiteral("enabled"))) slot.insert(QStringLiteral("enabled"), false);
             if (!slot.contains(QStringLiteral("expanded"))) slot.insert(QStringLiteral("expanded"), true);
             if (!slot.contains(QStringLiteral("path"))) slot.insert(QStringLiteral("path"), QString());
@@ -285,44 +326,44 @@ void migrateV6FeatureParams(QJsonObject* uv0, QJsonObject* settings, ShaderMode 
     if (!uv0 || !settings) return;
     struct Move { const char* group; const char* from; const char* slot; const char* to; };
     static const Move moves[] = {
-        {"Specular", "ior", "primarySpecularColor", "ior"},
-        {"Specular", "iorMax", "primarySpecularColor", "iorMax"},
-        {"Shading/Subsurface", "mode", "primarySubsurface", "mode"},
-        {"Shading/Subsurface", "profile", "primarySubsurface", "profile"},
-        {"Shading/Subsurface", "customScatterColor", "primarySubsurface", "customScatterColor"},
-        {"Shading/Subsurface", "customRadiusR", "primarySubsurface", "customRadiusR"},
-        {"Shading/Subsurface", "customRadiusG", "primarySubsurface", "customRadiusG"},
-        {"Shading/Subsurface", "customRadiusB", "primarySubsurface", "customRadiusB"},
-        {"Shading/Subsurface", "weight", "primarySubsurface", "weight"},
+        {"Specular", "ior", "primarySpecularColor", "specular_ior"},
+        {"Specular", "iorMax", "primarySpecularColor", "specular_ior_max"},
+        {"Shading/Subsurface", "mode", "primarySubsurface", "subsurface_mode"},
+        {"Shading/Subsurface", "profile", "primarySubsurface", "subsurface_profile"},
+        {"Shading/Subsurface", "customScatterColor", "primarySubsurface", "subsurface_custom_scatter_color"},
+        {"Shading/Subsurface", "customRadiusR", "primarySubsurface", "subsurface_custom_radius_r"},
+        {"Shading/Subsurface", "customRadiusG", "primarySubsurface", "subsurface_custom_radius_g"},
+        {"Shading/Subsurface", "customRadiusB", "primarySubsurface", "subsurface_custom_radius_b"},
+        {"Shading/Subsurface", "weight", "primarySubsurface", "subsurface_weight"},
         {"Shading/Subsurface", "transmission", "primarySubsurface", "transmission"},
         {"Shading/Subsurface", "transmissionTint", "primarySubsurface", "transmissionTint"},
-        {"Shading/SurfaceEffects", "sheenStrength", "primarySurfaceEffects", "fuzzStrength"},
-        {"Shading/SurfaceEffects", "sheenRoughness", "primarySurfaceEffects", "fuzzRoughness"},
-        {"Shading/SurfaceEffects", "glintIntensity", "primarySurfaceEffects", "glintIntensity"},
-        {"Shading/SurfaceEffects", "glintScale", "primarySurfaceEffects", "glintScale"},
-        {"Shading/SurfaceEffects", "filmIor", "primarySurfaceEffects", "filmIor"},
-        {"Shading/SurfaceEffects", "iridescenceStrength", "primarySurfaceEffects", "iridescenceStrength"},
-        {"Shading/SurfaceEffects", "retroStrength", "primaryRetroreflection", "retroStrength"},
-        {"Shading/SurfaceEffects", "retroWidth", "primaryRetroreflection", "retroWidth"},
-        {"Shading/Hair", "direction", "primaryHairDirection", "direction"},
-        {"Shading/Hair", "primaryStrength", "primaryHairDirection", "primaryStrength"},
-        {"Shading/Hair", "primaryRoughness", "primaryHairDirection", "primaryRoughness"},
-        {"Shading/Hair", "primaryShift", "primaryHairDirection", "primaryShift"},
-        {"Shading/Hair", "secondaryStrength", "primaryHairDirection", "secondaryStrength"},
-        {"Shading/Hair", "secondaryRoughness", "primaryHairDirection", "secondaryRoughness"},
-        {"Shading/Hair", "secondaryShift", "primaryHairDirection", "secondaryShift"},
-        {"Shading/Hair", "scatter", "primaryHairScatter", "scatterStrength"},
-        {"Shading/Hair", "backlight", "primaryHairScatter", "backlightStrength"},
+        {"Shading/SurfaceEffects", "sheenStrength", "primarySurfaceEffects", "fuzz_weight"},
+        {"Shading/SurfaceEffects", "sheenRoughness", "primarySurfaceEffects", "fuzz_roughness"},
+        {"Shading/SurfaceEffects", "glintIntensity", "primarySurfaceEffects", "glints_intensity"},
+        {"Shading/SurfaceEffects", "glintScale", "primarySurfaceEffects", "glints_scale"},
+        {"Shading/SurfaceEffects", "filmIor", "primarySurfaceEffects", "thin_film_ior"},
+        {"Shading/SurfaceEffects", "iridescenceStrength", "primarySurfaceEffects", "thin_film_strength"},
+        {"Shading/SurfaceEffects", "retroStrength", "primaryRetroreflection", "retroreflection_strength"},
+        {"Shading/SurfaceEffects", "retroWidth", "primaryRetroreflection", "retroreflection_width"},
+        {"Shading/Hair", "direction", "primaryHairDirection", "hair_direction_source"},
+        {"Shading/Hair", "primaryStrength", "primaryHairDirection", "hair_primary_strength"},
+        {"Shading/Hair", "primaryRoughness", "primaryHairDirection", "hair_primary_roughness"},
+        {"Shading/Hair", "primaryShift", "primaryHairDirection", "hair_primary_shift"},
+        {"Shading/Hair", "secondaryStrength", "primaryHairDirection", "hair_secondary_strength"},
+        {"Shading/Hair", "secondaryRoughness", "primaryHairDirection", "hair_secondary_roughness"},
+        {"Shading/Hair", "secondaryShift", "primaryHairDirection", "hair_secondary_shift"},
+        {"Shading/Hair", "scatter", "primaryHairScatter", "hair_scatter_strength"},
+        {"Shading/Hair", "backlight", "primaryHairScatter", "hair_backlight_strength"},
         {"Shading/Hair", "tint", "primaryHairScatter", "tint"},
-        {"Shading/Glass", "ior", "primaryTransmissionAbsorption", "ior"},
-        {"Shading/Glass", "absorptionDistance", "primaryTransmissionAbsorption", "absorptionDistance"},
-        {"Shading/Glass", "refractionRoughness", "primaryTransmissionAbsorption", "refractionRoughness"},
-        {"Shading/Glass", "thinWalled", "primaryTransmissionAbsorption", "thinWalled"},
-        {"Shading/Eye", "corneaIor", "primaryCornea", "ior"},
-        {"Shading/Eye", "wetness", "primaryCornea", "wetness"},
-        {"Shading/Eye", "irisDepth", "primaryIrisMasks", "irisDepth"},
-        {"Shading/Eye", "limbalStrength", "primaryIrisMasks", "limbalStrength"},
-        {"Shading/Eye", "pupilScale", "primaryIrisMasks", "pupilScale"},
+        {"Shading/Glass", "ior", "primaryTransmissionAbsorption", "transmission_ior"},
+        {"Shading/Glass", "absorptionDistance", "primaryTransmissionAbsorption", "transmission_depth_world"},
+        {"Shading/Glass", "refractionRoughness", "primaryTransmissionAbsorption", "transmission_refraction_roughness"},
+        {"Shading/Glass", "thinWalled", "primaryTransmissionAbsorption", "transmission_thin_walled"},
+        {"Shading/Eye", "corneaIor", "primaryCornea", "cornea_ior"},
+        {"Shading/Eye", "wetness", "primaryCornea", "cornea_wetness"},
+        {"Shading/Eye", "irisDepth", "primaryIrisMasks", "iris_depth"},
+        {"Shading/Eye", "limbalStrength", "primaryIrisMasks", "iris_limbal_strength"},
+        {"Shading/Eye", "pupilScale", "primaryIrisMasks", "iris_pupil_scale"},
     };
     const auto slotObject = [&](const QString& slotKey) {
         QJsonObject slot = uv0->value(slotKey).toObject();
@@ -351,12 +392,12 @@ void migrateV6FeatureParams(QJsonObject* uv0, QJsonObject* settings, ShaderMode 
         // The v5 slot "thickness" and the page "thicknessScale" multiplied
         // each other in the preview; the slot keeps the product.
         if (group.contains(QStringLiteral("thicknessScale")))
-            values.insert(QStringLiteral("thickness"), group.value(QStringLiteral("thicknessScale")).toDouble(1.0)
-                * values.value(QStringLiteral("thickness")).toDouble(1.0));
+            values.insert(QStringLiteral("subsurface_thickness_scale"), group.value(QStringLiteral("thicknessScale")).toDouble(1.0)
+                * values.value(QStringLiteral("subsurface_thickness_scale")).toDouble(1.0));
         // The mode's "Disabled" choice is now the slot checkbox.
         const QString mode = group.value(QStringLiteral("mode")).toString();
         if (mode == QLatin1String("Disabled")) {
-            values.remove(QStringLiteral("mode"));
+            values.remove(QStringLiteral("subsurface_mode"));
             slot.insert(QStringLiteral("enabled"), false);
         } else if (shaderMode == ShaderMode::AdvancedSubsurface || shaderMode == ShaderMode::VegetationSurface) {
             slot.insert(QStringLiteral("enabled"), true);
@@ -398,7 +439,7 @@ void migrateV4SurfaceData(QJsonObject* uv0, QJsonObject* uv1, QJsonObject* uv2, 
             QJsonObject rmaosValues = rmaos.value(QStringLiteral("values")).toObject();
             if (!rmaosValues.contains(QStringLiteral("porosity"))) {
                 rmaosValues.insert(QStringLiteral("porosity"), values.value(QStringLiteral("porosity")));
-                rmaosValues.insert(QStringLiteral("overridePorosity"), values.value(QStringLiteral("overridePorosity")).toBool(true));
+                rmaosValues.insert(QStringLiteral("porosity_override"), values.value(QStringLiteral("overridePorosity")).toBool(true));
                 rmaos.insert(QStringLiteral("values"), rmaosValues);
                 set->insert(rmaosKey, rmaos);
             }
@@ -463,9 +504,9 @@ void pinOpenPbrDefaults(QJsonObject* set, bool legacy)
     if (!set) return;
     struct Pin { const char* slotSuffix; const char* key; double oldValue; double newValue; };
     static const Pin pins[] = {
-        {"Clearcoat", "ior", 1.5, 1.6},
-        {"SurfaceEffects", "filmIor", 1.5, 1.4},
-        {"SurfaceEffects", "fuzzRoughness", 0.6, 0.5},
+        {"Clearcoat", "coat_ior", 1.5, 1.6},
+        {"SurfaceEffects", "thin_film_ior", 1.5, 1.4},
+        {"SurfaceEffects", "fuzz_roughness", 0.6, 0.5},
     };
     for (auto it = set->begin(); it != set->end(); ++it) {
         if (!it.value().isObject()) continue;
@@ -506,6 +547,22 @@ const char* const kSubsurfaceLayoutV1 = "Layout v1";
 const char* const kSubsurfaceRequirementKey = "standard.subsurface";
 const char* const kThinWalledKey = "thinWalled";
 const char* const kThinWalledRequirementKey = "standard.thinWalled";
+const char* const kKeyNamesRequirementKey = "standard.openPbrNames";
+
+bool hasAnySlot(const QJsonObject& container)
+{
+    for (auto it = container.constBegin(); it != container.constEnd(); ++it) {
+        if (!it.value().isObject()) continue;
+        const QJsonObject member = it.value().toObject();
+        if (member.contains(QStringLiteral("enabled"))
+            || member.contains(QStringLiteral("values"))
+            || member.contains(QStringLiteral("path")))
+            return true;
+        if (hasAnySlot(member))
+            return true;
+    }
+    return false;
+}
 
 double srgbChannelToLinear(double c)
 {
@@ -544,14 +601,14 @@ QString hexForLinear(const double linear[3])
 // v1 profile colours, linear, exactly as the runtime multiplies them into the scatter tint.
 bool subsurfaceProfileLinear(const QJsonObject& values, double rgb[3])
 {
-    const QString profile = values.value(QStringLiteral("profile")).toString(QStringLiteral("Skin"));
+    const QString profile = values.value(QStringLiteral("subsurface_profile")).toString(QStringLiteral("Skin"));
     const auto set = [&](double r, double g, double b) { rgb[0] = r; rgb[1] = g; rgb[2] = b; return true; };
     if (profile.compare(QStringLiteral("Wax"), Qt::CaseInsensitive) == 0) return set(1.0, 0.72, 0.40);
     if (profile.compare(QStringLiteral("Flesh"), Qt::CaseInsensitive) == 0) return set(1.0, 0.30, 0.22);
     if (profile.compare(QStringLiteral("Plant"), Qt::CaseInsensitive) == 0) return set(0.42, 0.80, 0.28);
     if (profile.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0) {
         double encoded[3];
-        if (!parseHexColor(values.value(QStringLiteral("customScatterColor")).toString(QStringLiteral("#FFB39D")), encoded)
+        if (!parseHexColor(values.value(QStringLiteral("subsurface_custom_scatter_color")).toString(QStringLiteral("#FFB39D")), encoded)
             && !parseHexColor(QStringLiteral("#FFB39D"), encoded))
             return false;
         return set(srgbChannelToLinear(encoded[0]), srgbChannelToLinear(encoded[1]), srgbChannelToLinear(encoded[2]));
@@ -876,7 +933,7 @@ QJsonObject MaterialDocument::toJson() const
             stripped = true;
         }
         if (m_thinWalled) {
-            for (const char* legacyKey : {"mode", "transmission", "transmissionTint"}) {
+            for (const char* legacyKey : {"subsurface_mode", "transmission", "transmissionTint"}) {
                 const QString k = QLatin1String(legacyKey);
                 if (values.contains(k)) {
                     values.remove(k);
@@ -898,8 +955,10 @@ QJsonObject MaterialDocument::toJson() const
         requirements.insert(QLatin1String(kThinWalledRequirementKey), ThinWalledRequirement);
     else if (requirements.value(QLatin1String(kThinWalledRequirementKey)).toInt() == ThinWalledRequirement)
         requirements.remove(QLatin1String(kThinWalledRequirementKey));
-    if (requirements.isEmpty()) object.remove(QStringLiteral("requirements"));
-    else object.insert(QStringLiteral("requirements"), requirements);
+    // OpenPBR key names (v7): stored natively; a reader that predates them refuses the file
+    // through this requirement instead of reading every renamed value as its default.
+    requirements.insert(QLatin1String(kKeyNamesRequirementKey), KeyNamesRequirement);
+    object.insert(QStringLiteral("requirements"), requirements);
     object.insert(QStringLiteral("primaryUv"), uv0);
     object.insert(QStringLiteral("secondaryUv"), uv1);
     // Additive v4 members, written sparsely so pre-tertiary materials keep a
@@ -975,6 +1034,14 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
 			return false;
 		}
 	}
+    if (!requirements.contains(QLatin1String(kKeyNamesRequirementKey))) {
+        for (const char* container : {"primaryUv", "secondaryUv", "tertiaryUv", "resources"}) {
+            if (hasAnySlot(object.value(QLatin1String(container)).toObject())) {
+                if (error) *error = QStringLiteral("Saved before PBRM v7 (old key names); not supported.");
+                return false;
+            }
+        }
+    }
 
     const ShaderMode loadedShader = shaderModeFromName(shaderName);
     const bool wasVegetation = loadedShader == ShaderMode::VegetationSurface;
@@ -1042,40 +1109,40 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
         QJsonObject slot = m_uv0.value(QStringLiteral("primarySubsurface")).toObject();
         if (slot.value(QStringLiteral("enabled")).toBool(false)) {
             QJsonObject values = slot.value(QStringLiteral("values")).toObject();
-            const bool hasMode = values.contains(QStringLiteral("mode"));
-            const bool explicitThin = values.value(QStringLiteral("mode")).toString() == QLatin1String("Thin Transmission");
+            const bool hasMode = values.contains(QStringLiteral("subsurface_mode"));
+            const bool explicitThin = values.value(QStringLiteral("subsurface_mode")).toString() == QLatin1String("Thin Transmission");
             if (explicitThin || (wasVegetation && !hasMode)) {
                 m_thinWalled = true;
                 const double transmission = values.value(QStringLiteral("transmission")).toDouble(0.0);
-                const double scale = values.value(QStringLiteral("thickness")).toDouble(1.0);
+                const double scale = values.value(QStringLiteral("subsurface_thickness_scale")).toDouble(1.0);
                 const bool isV2 = values.value(QLatin1String(kSubsurfaceLayoutKey)).toString() == QLatin1String(kSubsurfaceLayoutV2);
                 double thicknessValue = 1.0;
                 if (isV2) {
                     const QJsonObject paramsSlot = m_uv0.value(QStringLiteral("primarySubsurfaceParams")).toObject();
                     if (paramsSlot.value(QStringLiteral("enabled")).toBool(false))
-                        thicknessValue = paramsSlot.value(QStringLiteral("values")).toObject().value(QStringLiteral("thicknessValue")).toDouble(1.0);
+                        thicknessValue = paramsSlot.value(QStringLiteral("values")).toObject().value(QStringLiteral("subsurface_thickness")).toDouble(1.0);
                 } else {
-                    thicknessValue = values.value(QStringLiteral("thicknessValue")).toDouble(1.0);
+                    thicknessValue = values.value(QStringLiteral("subsurface_thickness")).toDouble(1.0);
                 }
-                values.insert(QStringLiteral("weight"), std::clamp(transmission * scale * thicknessValue, 0.0, 1.0));
-                const bool useBaseColor = values.value(QStringLiteral("useBaseColor")).toBool(false);
+                values.insert(QStringLiteral("subsurface_weight"), std::clamp(transmission * scale * thicknessValue, 0.0, 1.0));
+                const bool useBaseColor = values.value(QStringLiteral("subsurface_use_base_color")).toBool(false);
                 const bool hasScatterMap = !slot.value(QStringLiteral("path")).toString().trimmed().isEmpty();
-                const bool samplesScatterMap = hasScatterMap && !values.value(QStringLiteral("overrideScatterTint")).toBool(true);
+                const bool samplesScatterMap = hasScatterMap && !values.value(QStringLiteral("subsurface_color_override")).toBool(true);
                 if (!useBaseColor && !samplesScatterMap && values.contains(QStringLiteral("transmissionTint"))) {
                     double tintSrgb[3] = {1.0, 1.0, 1.0};
                     if (parseHexColor(values.value(QStringLiteral("transmissionTint")).toString(), tintSrgb)
                         && (tintSrgb[0] < 1.0 || tintSrgb[1] < 1.0 || tintSrgb[2] < 1.0)) {
                         double scatterSrgb[3] = {1.0, 1.0, 1.0};
-                        if (!parseHexColor(values.value(QStringLiteral("scatterTint")).toString(QStringLiteral("#FFFFFF")), scatterSrgb))
+                        if (!parseHexColor(values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")), scatterSrgb))
                             scatterSrgb[0] = scatterSrgb[1] = scatterSrgb[2] = 1.0;
                         double folded[3];
                         for (int i = 0; i < 3; ++i)
                             folded[i] = std::clamp(srgbChannelToLinear(scatterSrgb[i]) * srgbChannelToLinear(tintSrgb[i]), 0.0, 1.0);
-                        values.insert(QStringLiteral("scatterTint"), hexForLinear(folded));
-                        values.insert(QStringLiteral("overrideScatterTint"), true);
+                        values.insert(QStringLiteral("subsurface_color"), hexForLinear(folded));
+                        values.insert(QStringLiteral("subsurface_color_override"), true);
                     }
                 }
-                values.remove(QStringLiteral("mode"));
+                values.remove(QStringLiteral("subsurface_mode"));
                 values.remove(QStringLiteral("transmission"));
                 values.remove(QStringLiteral("transmissionTint"));
                 slot.insert(QStringLiteral("values"), values);
@@ -1110,8 +1177,8 @@ bool MaterialDocument::upgradeSubsurfaceLayoutV2(QString* reason)
     if (subsurfaceLayout() == 2) return true;
     TextureSlotState slot = textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
     const bool mapped = slot.enabled && !slot.path.trimmed().isEmpty();
-    const bool samplesRgb = mapped && !slot.values.value(QStringLiteral("overrideScatterTint")).toBool(true);
-    const bool samplesA = mapped && !slot.values.value(QStringLiteral("overrideThicknessValue")).toBool(true);
+    const bool samplesRgb = mapped && !slot.values.value(QStringLiteral("subsurface_color_override")).toBool(true);
+    const bool samplesA = mapped && !slot.values.value(QStringLiteral("subsurface_thickness_override")).toBool(true);
     if (samplesRgb || samplesA) {
         if (reason)
             *reason = QStringLiteral("primarySubsurface samples its map (%1); the layout v2 texture repack "
@@ -1121,23 +1188,23 @@ bool MaterialDocument::upgradeSubsurfaceLayoutV2(QString* reason)
     }
     // The v1 runtime multiplies the linear scatter tint by the profile colour; v2 does not, so bake it.
     double encoded[3] = {1.0, 1.0, 1.0};
-    if (!parseHexColor(slot.values.value(QStringLiteral("scatterTint")).toString(QStringLiteral("#FFFFFF")), encoded))
+    if (!parseHexColor(slot.values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")), encoded))
         encoded[0] = encoded[1] = encoded[2] = 1.0; // the runtime's fallback for a malformed colour
     double profile[3];
     subsurfaceProfileLinear(slot.values, profile);
     double baked[3];
     for (int i = 0; i < 3; ++i) baked[i] = srgbChannelToLinear(encoded[i]) * profile[i];
-    slot.values.insert(QStringLiteral("scatterTint"), hexForLinear(baked));
+    slot.values.insert(QStringLiteral("subsurface_color"), hexForLinear(baked));
     // v2 reads the constant thickness from primarySubsurfaceParams (a missing params input means 1).
-    const double thickness = std::clamp(slot.values.value(QStringLiteral("thicknessValue")).toDouble(1.0), 0.0, 1.0);
-    slot.values.remove(QStringLiteral("thicknessValue"));
-    slot.values.remove(QStringLiteral("overrideThicknessValue"));
-    // overrideWeight stays at its default (checked): the constant weight, exactly as v1.
+    const double thickness = std::clamp(slot.values.value(QStringLiteral("subsurface_thickness")).toDouble(1.0), 0.0, 1.0);
+    slot.values.remove(QStringLiteral("subsurface_thickness"));
+    slot.values.remove(QStringLiteral("subsurface_thickness_override"));
+    // subsurface_weight_override stays at its default (checked): the constant weight, exactly as v1.
     slot.values.insert(QLatin1String(kSubsurfaceLayoutKey), QLatin1String(kSubsurfaceLayoutV2));
     setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), slot);
     TextureSlotState params = textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
     params.enabled = true;
-    params.values.insert(QStringLiteral("thicknessValue"), thickness);
+    params.values.insert(QStringLiteral("subsurface_thickness"), thickness);
     setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"), params);
     m_modified = true;
     return true;

@@ -652,7 +652,7 @@ int runSetSubsurface(const QStringList& args)
             }
             state.values.remove(QStringLiteral("thinWalled"));
             if (thinWalled) {
-                for (const char* legacyKey : {"mode", "transmission", "transmissionTint"}) {
+                for (const char* legacyKey : {"subsurface_mode", "transmission", "transmissionTint"}) {
                     const QString k = QLatin1String(legacyKey);
                     if (state.values.contains(k)) {
                         state.values.remove(k);
@@ -661,22 +661,22 @@ int runSetSubsurface(const QStringList& args)
                 }
             }
         }
-        if (hasWeight) setNumber(QStringLiteral("weight"), weight);
+        if (hasWeight) setNumber(QStringLiteral("subsurface_weight"), weight);
         if (hasMode) {
-            const QJsonValue prev = state.values.value(QStringLiteral("mode"));
+            const QJsonValue prev = state.values.value(QStringLiteral("subsurface_mode"));
             if (!prev.isString() || prev.toString() != mode) {
                 const QString before = prev.isString() ? prev.toString() : QStringLiteral("<unset>");
-                state.values.insert(QStringLiteral("mode"), mode);
-                changes.append(QStringLiteral("mode ") + before + QStringLiteral("->") + mode);
+                state.values.insert(QStringLiteral("subsurface_mode"), mode);
+                changes.append(QStringLiteral("subsurface_mode ") + before + QStringLiteral("->") + mode);
             }
         }
         if (hasTransmission) setNumber(QStringLiteral("transmission"), transmission);
         if (hasUseBaseColor) {
-            setBool(QStringLiteral("useBaseColor"), useBaseColor);
-            if (useBaseColor) setBool(QStringLiteral("overrideScatterTint"), true);
+            setBool(QStringLiteral("subsurface_use_base_color"), useBaseColor);
+            if (useBaseColor) setBool(QStringLiteral("subsurface_color_override"), true);
         }
-        if (hasSaturation) setNumber(QStringLiteral("baseColorSaturation"), saturation);
-        if (hasBrightness) setNumber(QStringLiteral("baseColorBrightness"), brightness);
+        if (hasSaturation) setNumber(QStringLiteral("subsurface_base_color_saturation"), saturation);
+        if (hasBrightness) setNumber(QStringLiteral("subsurface_base_color_brightness"), brightness);
         if (changes.isEmpty()) continue;
         document.setTextureSlot(setName, slot, state);
         if (!dryRun && !document.save(file, &error)) {

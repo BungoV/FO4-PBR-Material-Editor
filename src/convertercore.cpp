@@ -596,10 +596,10 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
                 // OpenPBR thin-walled: thin sheet splits front/back by weight (clamped to [0,1]);
                 // fold any non-white translucency colour into scatterTint (linear multiply, sRGB back).
                 document->setThinWalled(true);
-                setSubsurface(QStringLiteral("weight"),
+                setSubsurface(QStringLiteral("subsurface_weight"),
                     double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 1.0f)));
                 if (!qFuzzyCompare(scatter, QVector3D(1, 1, 1))) {
-                    const QColor existing(subsurfaceSlot.values.value(QStringLiteral("scatterTint")).toString(QStringLiteral("#FFFFFF")));
+                    const QColor existing(subsurfaceSlot.values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")));
                     const QVector3D existingSrgb = existing.isValid()
                         ? QVector3D(float(existing.redF()), float(existing.greenF()), float(existing.blueF()))
                         : QVector3D(1.0f, 1.0f, 1.0f);
@@ -612,21 +612,21 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
                         std::clamp(existingLin.x() * tintLin.x(), 0.0f, 1.0f),
                         std::clamp(existingLin.y() * tintLin.y(), 0.0f, 1.0f),
                         std::clamp(existingLin.z() * tintLin.z(), 0.0f, 1.0f)));
-                    setSubsurface(QStringLiteral("scatterTint"),
+                    setSubsurface(QStringLiteral("subsurface_color"),
                         QColor::fromRgbF(foldedSrgb.x(), foldedSrgb.y(), foldedSrgb.z()).name().toUpper());
-                    setSubsurface(QStringLiteral("overrideScatterTint"), true);
+                    setSubsurface(QStringLiteral("subsurface_color_override"), true);
                 }
             } else {
                 // Thick objects scatter through a volume; keep Combined mode and transmissive scale.
-                setSubsurface(QStringLiteral("mode"), QStringLiteral("Combined"));
+                setSubsurface(QStringLiteral("subsurface_mode"), QStringLiteral("Combined"));
                 setSubsurface(QStringLiteral("transmission"),
                     double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 4.0f)));
                 // The authored subsurface colour is a wavelength tint, which is
                 // exactly what a Custom diffusion profile expresses. A default
                 // white one carries no information, so the stock profile stays.
                 if (!qFuzzyCompare(scatter, QVector3D(1, 1, 1))) {
-                    setSubsurface(QStringLiteral("profile"), QStringLiteral("Custom"));
-                    setSubsurface(QStringLiteral("customScatterColor"),
+                    setSubsurface(QStringLiteral("subsurface_profile"), QStringLiteral("Custom"));
+                    setSubsurface(QStringLiteral("subsurface_custom_scatter_color"),
                         QColor::fromRgbF(std::clamp(scatter.x(), 0.0f, 1.0f),
                             std::clamp(scatter.y(), 0.0f, 1.0f),
                             std::clamp(scatter.z(), 0.0f, 1.0f)).name());
@@ -641,8 +641,8 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
             // FO4's rolloff is normalised against its own default, so a
             // material that left it alone lands on the editor's neutral weight
             // and one that raised it scatters further.
-            setSubsurface(QStringLiteral("mode"), QStringLiteral("Diffusion Profile"));
-            setSubsurface(QStringLiteral("weight"),
+            setSubsurface(QStringLiteral("subsurface_mode"), QStringLiteral("Diffusion Profile"));
+            setSubsurface(QStringLiteral("subsurface_weight"),
                 double(std::clamp(material.subsurfaceLightingRolloff / 0.3f, 0.0f, 4.0f)));
         }
         document->setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), subsurfaceSlot);
@@ -681,8 +681,8 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
     if (material.refraction) {
         Pbr::TextureSlotState distortion;
         distortion.enabled = true;
-        distortion.values.insert(QStringLiteral("strength"), double(std::clamp(material.refractionPower, 0.0f, 1.0f)));
-        distortion.values.insert(QStringLiteral("overrideStrength"), true);
+        distortion.values.insert(QStringLiteral("distortion_strength"), double(std::clamp(material.refractionPower, 0.0f, 1.0f)));
+        distortion.values.insert(QStringLiteral("distortion_strength_override"), true);
         document->setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryScreenDistortion"), distortion);
     }
 
@@ -696,7 +696,7 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
     // FO76 porosity: vanilla data mapping straight onto the v5 constant.
     if (material.customPorosity) {
         Pbr::TextureSlotState rmaos = document->textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"));
-        rmaos.values.insert(QStringLiteral("overridePorosity"), true);
+        rmaos.values.insert(QStringLiteral("porosity_override"), true);
         rmaos.values.insert(QStringLiteral("porosity"), double(std::clamp(material.porosityValue, 0.0f, 1.0f)));
         document->setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), rmaos);
     }

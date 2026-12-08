@@ -9,6 +9,7 @@
   },
   "requirements": {
     "standard.clearcoat": 1,
+    "standard.openPbrNames": 1,
     "standard.subsurface": 1
   },
   "primaryUv": {
@@ -17,9 +18,9 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_base.dds",
       "values": {
-        "tint": "#F2E8DC",
-        "scale": 1.0,
-        "blend": "Base"
+        "base_color_tint": "#F2E8DC",
+        "base_color_scale": 1.0,
+        "base_layer_blend": "Base"
       }
     },
     "primaryNormal": {
@@ -27,8 +28,8 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_n.dds",
       "values": {
-        "strength": 1.2,
-        "heightInBlue": true
+        "geometry_normal_strength": 1.2,
+        "geometry_height_in_blue": true
       }
     },
     "primaryRmaos": {
@@ -36,11 +37,11 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_rmaos.dds",
       "values": {
-        "overrideRoughness": false,
-        "overrideMetallic": false,
-        "overrideAo": false,
-        "overrideSpecularWeight": true,
-        "specularWeight": 1.0
+        "specular_roughness_override": false,
+        "base_metalness_override": false,
+        "ambient_occlusion_override": false,
+        "specular_weight_override": true,
+        "specular_weight": 1.0
       }
     },
     "primaryEmissive": {
@@ -48,8 +49,8 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_glow.dds",
       "values": {
-        "color": "#FF9C4A",
-        "luminance": 250.0
+        "emission_color": "#FF9C4A",
+        "emission_luminance": 250.0
       }
     },
     "primarySubsurface": {
@@ -57,12 +58,12 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_sss.dds",
       "values": {
-        "overrideScatterTint": false,
-        "scatterTint": "#C46A5A",
-        "weight": 0.6,
-        "thickness": 2.0,
-        "mode": "Combined",
-        "profile": "Skin",
+        "subsurface_color_override": false,
+        "subsurface_color": "#C46A5A",
+        "subsurface_weight": 0.6,
+        "subsurface_thickness_scale": 2.0,
+        "subsurface_mode": "Combined",
+        "subsurface_profile": "Skin",
         "transmission": 1.5
       }
     },
@@ -71,13 +72,13 @@
       "expanded": false,
       "path": "",
       "values": {
-        "overrideFuzz": true,
-        "fuzzFallback": 0.2,
-        "overrideGlints": true,
-        "glintsFallback": 0.0,
-        "fuzzStrength": 0.75,
-        "fuzzRoughness": 0.6,
-        "filmIor": 1.5
+        "fuzz_mask_override": true,
+        "fuzz_mask": 0.2,
+        "glints_mask_override": true,
+        "glints_mask": 0.0,
+        "fuzz_weight": 0.75,
+        "fuzz_roughness": 0.6,
+        "thin_film_ior": 1.5
       }
     }
   },
@@ -87,13 +88,13 @@
       "expanded": true,
       "path": "textures\\pbr\\golden_adv_coat.dds",
       "values": {
-        "overrideNormal": false,
-        "normal": "#8080FF",
-        "roughness": 0.08,
-        "coverage": 1.0,
-        "normalStrength": 1.0,
-        "strength": 1.0,
-        "ior": 1.5
+        "geometry_coat_normal_override": false,
+        "geometry_coat_normal": "#8080FF",
+        "coat_roughness": 0.08,
+        "coat_weight": 1.0,
+        "geometry_coat_normal_strength": 1.0,
+        "coat_strength": 1.0,
+        "coat_ior": 1.5
       }
     }
   },

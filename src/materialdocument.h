@@ -96,6 +96,7 @@ public:
     // `layout` back from that requirement. The Fusion Shaders runtime reads v2 from 2026-12-04 on.
     static constexpr int SubsurfaceLayoutRequirement = 2;
     static constexpr int ThinWalledRequirement = 1;
+    static constexpr int KeyNamesRequirement = 1;
     int subsurfaceLayout() const;
     // Constants-only migration v1 -> v2: bakes the v1 profile colour into scatterTint, moves the
     // constant thickness to primarySubsurfaceParams and switches the layout. A slot that samples

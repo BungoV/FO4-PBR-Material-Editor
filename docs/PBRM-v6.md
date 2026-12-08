@@ -303,6 +303,575 @@ are authored:
 - **Multiple-scattering compensation** (spec line 425) is required, and both
   the runtime and the preview implement it.
 
+## OpenPBR key names (v7)
+
+PBRM v7 renames texture-slot `values` keys to OpenPBR-style `snake_case` names.
+It is a **pure rename** with no value conversion, no unit change, and no
+envelope or `schemaVersion` bump (materials remain `schemaVersion: 6`).
+
+### Rule and requirement
+
+- **Scope:** Only keys inside texture-slot `values` objects (under `primaryUv`,
+  `secondaryUv`, `tertiaryUv`, and `resources`) are renamed. Root `thinWalled`,
+  `openPbr`, `requirements`, slot names (`primaryBaseColor`, `primarySubsurface`,
+  etc.), slot wrapper fields (`enabled`, `expanded`, `path`, `values`,
+  `swapR`/`swapG`/`swapB`/`swapA`), and `settings` groups are **not** renamed.
+- **Requirement:** The editor writes the OpenPBR-style names natively and adds
+  `"standard.openPbrNames": 1` to root `requirements`. Older runtimes that do
+  not support `standard.openPbrNames` v1 fail closed instead of silently reading
+  every renamed key as its default. Conversely, any file that carries a texture
+  slot under `primaryUv`, `secondaryUv`, `tertiaryUv`, or `resources` without
+  `"standard.openPbrNames"` in `requirements` is rejected on load
+  (`"Saved before PBRM v7 (old key names); not supported."`).
+- **No legacy names:** Old (pre-v7) slot `values` key names are not read. Both
+  the editor and the runtime operate on the v7 OpenPBR-style names natively; any
+  pre-v7 key present inside a v7 file's `values` object is ignored.
+
+### Deliberately non-spec names
+
+Seven parameters intentionally use non-OpenPBR names because their stored
+range, unit, or role differs from the OpenPBR Surface specification:
+
+| Slot | Legacy key | v7 key | Why not the OpenPBR spec name |
+| --- | --- | --- | --- |
+| `*BaseColor` | `scale` | `base_color_scale` | Stored range differs from OpenPBR `base_weight` (`[0, 1]`). |
+| `*Clearcoat` | `strength` | `coat_strength` | Separate multiplier that can exceed `1` and scales `coat_weight` (`coverage`), rather than being OpenPBR `coat_weight` (`[0, 1]`). |
+| `*SurfaceEffects` | `filmFallback` (`overrideFilm`) | `thin_film_thickness_norm` (`thin_film_thickness_norm_override`) | Stored in normalized range rather than OpenPBR `thin_film_thickness` (`[0, ∞)` µm). |
+| `*SurfaceEffects` | `iridescenceStrength` | `thin_film_strength` | Strength multiplier scaled by `thin_film_mask`, whose stored range differs from OpenPBR `thin_film_weight` (`[0, 1]`). |
+| `*SubsurfaceParams` | `anisotropy` (`overrideAnisotropy`) | `subsurface_scatter_anisotropy_norm` (`subsurface_scatter_anisotropy_norm_override`) | Stored encoded in `[0, 1]` (`g = 2a − 1`) rather than OpenPBR `subsurface_scatter_anisotropy` (`[−1, 1]`). |
+| `*SubsurfaceParams` | `radius` (`overrideRadius`) | `subsurface_radius_norm` (`subsurface_radius_norm_override`) | Stored normalized in `[0, 1]` (scaled by `subsurface_max_radius`) rather than OpenPBR `subsurface_radius` (length `[0, ∞)`). |
+| `*TransmissionAbsorption` | `absorptionDistance` | `transmission_depth_world` | Stored in world/game units rather than OpenPBR `transmission_depth` scene length units. |
+
+### Pass-through keys (not renamed)
+
+The following slot `values` keys are intentionally left unrenamed and pass
+through as-is:
+
+- **`*Subsurface`:** `layout` (editor-only; stripped on save), `thinWalled`
+  (editor-only mirror; stripped on save, serialized at root), `transmission`
+  (legacy, read-only), `transmissionTint` (legacy, read-only).
+- **`*Normal`:** `overrideLayerMask` (retired).
+- **`*Rmaos`:** `overrideF0`, `f0` (v5 legacy).
+
+### Full key mapping table
+
+Slot patterns with a leading `*` expand to `primary`, `secondary`, and
+`tertiary` prefixes; `secondary/tertiary*` expands to `secondary` and
+`tertiary`. Generated from `map.tsv`, grouped by slot.
+
+#### `*BaseColor`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `base_color_override` |
+| `color` | `base_color` |
+| `overrideOpacity` | `geometry_opacity_override` |
+| `opacity` | `geometry_opacity` |
+| `tint` | `base_color_tint` |
+| `scale` | `base_color_scale` |
+| `blend` | `base_layer_blend` |
+| `diffuseRoughness` | `base_diffuse_roughness` |
+
+#### `*ParticleGradient`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `particle_gradient_color_override` |
+| `color` | `particle_gradient_color` |
+| `overrideOpacity` | `particle_gradient_opacity_override` |
+| `opacity` | `particle_gradient_opacity` |
+| `driver` | `particle_gradient_driver` |
+| `constantDriver` | `particle_gradient_constant_driver` |
+| `intensity` | `particle_gradient_intensity` |
+
+#### `*Normal`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `geometry_normal_override` |
+| `normal` | `geometry_normal` |
+| `overrideHeight` | `geometry_height_override` |
+| `height` | `geometry_height` |
+| `overrideMask` | `geometry_normal_mask_override` |
+| `mask` | `geometry_normal_mask` |
+| `heightInBlue` | `geometry_height_in_blue` |
+| `strength` | `geometry_normal_strength` |
+| `alphaCarries` | `geometry_normal_alpha_carries` |
+| `cavitySpecOcclusion` | `geometry_cavity_specular_occlusion` |
+| `displacementScale` | `geometry_displacement_scale` |
+| `displacementOffset` | `geometry_displacement_offset` |
+
+#### `*Emissive`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `emission_color_override` |
+| `color` | `emission_color` |
+| `overrideMask` | `emission_mask_override` |
+| `mask` | `emission_mask` |
+| `alphaTintMask` | `emission_alpha_tint_mask` |
+| `luminance` | `emission_luminance` |
+
+#### `*SixWayA`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideRight` | `six_way_right_override` |
+| `rightFallback` | `six_way_right` |
+| `overrideTop` | `six_way_top_override` |
+| `topFallback` | `six_way_top` |
+| `overrideFront` | `six_way_front_override` |
+| `frontFallback` | `six_way_front` |
+| `overrideOpacity` | `six_way_opacity_override` |
+| `opacity` | `six_way_opacity` |
+| `ambient` | `six_way_ambient` |
+| `intensity` | `six_way_intensity` |
+
+#### `*SixWayB`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideLeft` | `six_way_left_override` |
+| `leftFallback` | `six_way_left` |
+| `overrideBottom` | `six_way_bottom_override` |
+| `bottomFallback` | `six_way_bottom` |
+| `overrideBack` | `six_way_back_override` |
+| `backFallback` | `six_way_back` |
+| `overrideEmissive` | `six_way_fire_mask_override` |
+| `emissive` | `six_way_fire_mask` |
+| `fireIntensity` | `six_way_fire_intensity` |
+
+#### `*MotionVectors`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `strength` | `motion_vectors_strength` |
+
+#### `*Rmaos`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideRoughness` | `specular_roughness_override` |
+| `roughness` | `specular_roughness` |
+| `overrideMetallic` | `base_metalness_override` |
+| `metallic` | `base_metalness` |
+| `overrideAo` | `ambient_occlusion_override` |
+| `ao` | `ambient_occlusion` |
+| `alphaCarries` | `rmaos_alpha_carries` |
+| `overrideSpecularWeight` | `specular_weight_override` |
+| `specularWeight` | `specular_weight` |
+| `overridePorosity` | `porosity_override` |
+| `porosity` | `porosity` |
+
+#### `*ScreenDistortion`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideDirection` | `distortion_direction_override` |
+| `direction` | `distortion_direction` |
+| `overrideStrength` | `distortion_strength_override` |
+| `strength` | `distortion_strength` |
+| `overrideMask` | `distortion_mask_override` |
+| `mask` | `distortion_mask` |
+| `vectorScale` | `distortion_vector_scale` |
+
+#### `*SpecularColor`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `specular_color_override` |
+| `color` | `specular_color` |
+| `overrideIor` | `specular_ior_override` |
+| `ior` | `specular_ior` |
+| `iorMax` | `specular_ior_max` |
+
+#### `*TintMask`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideMaskR` | `tint_mask_r_override` |
+| `maskR` | `tint_mask_r` |
+| `overrideMaskG` | `tint_mask_g_override` |
+| `maskG` | `tint_mask_g` |
+| `overrideMaskB` | `tint_mask_b_override` |
+| `maskB` | `tint_mask_b` |
+| `overrideMaskA` | `tint_mask_a_override` |
+| `maskA` | `tint_mask_a` |
+| `overlap` | `tint_overlap` |
+| `colorR` | `tint_color_r` |
+| `colorG` | `tint_color_g` |
+| `colorB` | `tint_color_b` |
+| `colorA` | `tint_color_a` |
+| `animation` | `tint_animation` |
+| `animationPeriod` | `tint_animation_period` |
+| `animateR` | `tint_animate_r` |
+| `animateG` | `tint_animate_g` |
+| `animateB` | `tint_animate_b` |
+| `animateA` | `tint_animate_a` |
+| `colorR2` | `tint_color_r2` |
+| `colorG2` | `tint_color_g2` |
+| `colorB2` | `tint_color_b2` |
+| `colorA2` | `tint_color_a2` |
+
+#### `primaryStateMasks`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideMaskR` | `state_mask_r_override` |
+| `maskRFallback` | `state_mask_r` |
+| `overrideMaskG` | `state_mask_g_override` |
+| `maskGFallback` | `state_mask_g` |
+| `overrideMaskB` | `state_mask_b_override` |
+| `maskBFallback` | `state_mask_b` |
+| `overrideMaskA` | `state_mask_a_override` |
+| `maskAFallback` | `state_mask_a` |
+
+#### `*BentNormal`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `bent_normal_override` |
+| `normal` | `bent_normal` |
+| `overrideConeOcclusion` | `bent_normal_cone_occlusion_override` |
+| `coneOcclusion` | `bent_normal_cone_occlusion` |
+| `overrideMask` | `bent_normal_mask_override` |
+| `mask` | `bent_normal_mask` |
+| `strength` | `bent_normal_strength` |
+
+#### `*DetailNormal`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `detail_normal_override` |
+| `normal` | `detail_normal` |
+| `overrideRoughVariation` | `detail_normal_roughness_variation_override` |
+| `overrideMask` | `detail_normal_mask_override` |
+| `mask` | `detail_normal_mask` |
+| `strength` | `detail_normal_strength` |
+| `roughVariation` | `detail_normal_roughness_variation` |
+| `uvScale` | `detail_normal_uv_scale` |
+
+#### `*Anisotropy`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideDirection` | `geometry_tangent_override` |
+| `direction` | `geometry_tangent` |
+| `overrideStrength` | `specular_roughness_anisotropy_override` |
+| `strength` | `specular_roughness_anisotropy` |
+| `overrideMask` | `specular_anisotropy_mask_override` |
+| `mask` | `specular_anisotropy_mask` |
+| `rotation` | `specular_anisotropy_rotation` |
+| `intensity` | `specular_anisotropy_intensity` |
+
+#### `*SurfaceEffects`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideFuzz` | `fuzz_mask_override` |
+| `fuzzFallback` | `fuzz_mask` |
+| `overrideGlints` | `glints_mask_override` |
+| `glintsFallback` | `glints_mask` |
+| `overrideFilm` | `thin_film_thickness_norm_override` |
+| `filmFallback` | `thin_film_thickness_norm` |
+| `overrideIridescence` | `thin_film_mask_override` |
+| `iridescenceFallback` | `thin_film_mask` |
+| `fuzzStrength` | `fuzz_weight` |
+| `fuzzRoughness` | `fuzz_roughness` |
+| `fuzzColor` | `fuzz_color` |
+| `glintIntensity` | `glints_intensity` |
+| `glintScale` | `glints_scale` |
+| `filmIor` | `thin_film_ior` |
+| `iridescenceStrength` | `thin_film_strength` |
+
+#### `*Retroreflection`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideRetro` | `retroreflection_mask_override` |
+| `retroFallback` | `retroreflection_mask` |
+| `retroStrength` | `retroreflection_strength` |
+| `retroWidth` | `retroreflection_width` |
+
+#### `*SeparateHeight`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideHeight` | `geometry_height_override` |
+| `height` | `geometry_height` |
+| `invert` | `geometry_height_invert` |
+
+#### `*DynamicNormal`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `dynamic_normal_override` |
+| `normal` | `dynamic_normal` |
+| `strength` | `dynamic_normal_strength` |
+| `blend` | `dynamic_normal_blend` |
+
+#### `*Subsurface`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `useBaseColor` | `subsurface_use_base_color` |
+| `baseColorSaturation` | `subsurface_base_color_saturation` |
+| `baseColorBrightness` | `subsurface_base_color_brightness` |
+| `overrideScatterTint` | `subsurface_color_override` |
+| `scatterTint` | `subsurface_color` |
+| `overrideThicknessValue` | `subsurface_thickness_override` |
+| `thicknessValue` | `subsurface_thickness` |
+| `overrideWeight` | `subsurface_weight_override` |
+| `mode` | `subsurface_mode` |
+| `profile` | `subsurface_profile` |
+| `customScatterColor` | `subsurface_custom_scatter_color` |
+| `customRadiusR` | `subsurface_custom_radius_r` |
+| `customRadiusG` | `subsurface_custom_radius_g` |
+| `customRadiusB` | `subsurface_custom_radius_b` |
+| `weight` | `subsurface_weight` |
+| `thickness` | `subsurface_thickness_scale` |
+
+#### `*SubsurfaceParams`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideRadius` | `subsurface_radius_norm_override` |
+| `radius` | `subsurface_radius_norm` |
+| `overrideThicknessValue` | `subsurface_thickness_override` |
+| `thicknessValue` | `subsurface_thickness` |
+| `overrideAnisotropy` | `subsurface_scatter_anisotropy_norm_override` |
+| `anisotropy` | `subsurface_scatter_anisotropy_norm` |
+| `maxRadius` | `subsurface_max_radius` |
+| `radiusScaleR` | `subsurface_radius_scale_r` |
+| `radiusScaleG` | `subsurface_radius_scale_g` |
+| `radiusScaleB` | `subsurface_radius_scale_b` |
+
+#### `*HairDirection`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideFlow` | `hair_flow_override` |
+| `flow` | `hair_flow` |
+| `overrideLobeShift` | `hair_lobe_shift_override` |
+| `lobeShift` | `hair_lobe_shift` |
+| `overrideScatter` | `hair_scatter_mask_override` |
+| `scatter` | `hair_scatter_mask` |
+| `strength` | `hair_direction_strength` |
+| `direction` | `hair_direction_source` |
+| `primaryStrength` | `hair_primary_strength` |
+| `primaryRoughness` | `hair_primary_roughness` |
+| `primaryShift` | `hair_primary_shift` |
+| `secondaryStrength` | `hair_secondary_strength` |
+| `secondaryRoughness` | `hair_secondary_roughness` |
+| `secondaryShift` | `hair_secondary_shift` |
+
+#### `*HairScatter`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideScatterTint` | `hair_scatter_color_override` |
+| `scatterTint` | `hair_scatter_color` |
+| `overrideBacklight` | `hair_backlight_mask_override` |
+| `backlight` | `hair_backlight_mask` |
+| `scatterStrength` | `hair_scatter_strength` |
+| `backlightStrength` | `hair_backlight_strength` |
+
+#### `*TransmissionAbsorption`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideAbsorption` | `transmission_color_override` |
+| `absorption` | `transmission_color` |
+| `overrideThickness` | `transmission_thickness_override` |
+| `thickness` | `transmission_thickness` |
+| `ior` | `transmission_ior` |
+| `absorptionDistance` | `transmission_depth_world` |
+| `refractionRoughness` | `transmission_refraction_roughness` |
+| `thinWalled` | `transmission_thin_walled` |
+
+#### `*InteriorMap`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideWindowMask` | `interior_window_mask_override` |
+| `windowMaskFallback` | `interior_window_mask` |
+| `roomsU` | `interior_rooms_u` |
+| `roomsV` | `interior_rooms_v` |
+| `depth` | `interior_depth` |
+| `brightness` | `interior_brightness` |
+| `windowEmissive` | `interior_window_emissive` |
+
+#### `*Imperfections`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideSmudges` | `imperfections_smudges_override` |
+| `smudges` | `imperfections_smudges` |
+| `overrideScratches` | `imperfections_scratches_override` |
+| `scratches` | `imperfections_scratches` |
+| `overrideDust` | `imperfections_dust_override` |
+| `dust` | `imperfections_dust` |
+| `overrideMask` | `imperfections_mask_override` |
+| `mask` | `imperfections_mask` |
+
+#### `*WaterFlow`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideFlow` | `water_flow_override` |
+| `flow` | `water_flow` |
+| `overrideTurbulence` | `water_turbulence_override` |
+| `turbulence` | `water_turbulence` |
+| `overrideShoreline` | `water_shoreline_override` |
+| `shoreline` | `water_shoreline` |
+| `speed` | `water_flow_speed` |
+| `strength` | `water_flow_strength` |
+
+#### `*Foam`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `foam_color_override` |
+| `color` | `foam_color` |
+| `overrideCoverage` | `foam_coverage_override` |
+| `coverage` | `foam_coverage` |
+
+#### `*SubsurfaceDetail`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideEpidermal` | `subsurface_detail_epidermal_override` |
+| `epidermal` | `subsurface_detail_epidermal` |
+| `overrideBlood` | `subsurface_detail_blood_override` |
+| `blood` | `subsurface_detail_blood` |
+| `overrideOil` | `subsurface_detail_oil_override` |
+| `oil` | `subsurface_detail_oil` |
+| `overrideMask` | `subsurface_detail_mask_override` |
+| `mask` | `subsurface_detail_mask` |
+
+#### `*IrisMasks`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideHeight` | `iris_height_override` |
+| `height` | `iris_height` |
+| `overrideLimbal` | `iris_limbal_override` |
+| `limbal` | `iris_limbal` |
+| `overridePupil` | `iris_pupil_override` |
+| `pupil` | `iris_pupil` |
+| `overrideCornea` | `iris_cornea_coverage_override` |
+| `cornea` | `iris_cornea_coverage` |
+| `irisDepth` | `iris_depth` |
+| `limbalStrength` | `iris_limbal_strength` |
+| `pupilScale` | `iris_pupil_scale` |
+
+#### `*Cornea`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `cornea_normal_override` |
+| `normal` | `cornea_normal` |
+| `overrideRoughness` | `cornea_roughness_override` |
+| `roughness` | `cornea_roughness` |
+| `overrideCoverage` | `cornea_coverage_override` |
+| `coverage` | `cornea_coverage` |
+| `ior` | `cornea_ior` |
+| `wetness` | `cornea_wetness` |
+
+#### `*Clearcoat`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `geometry_coat_normal_override` |
+| `normal` | `geometry_coat_normal` |
+| `overrideRoughness` | `coat_roughness_override` |
+| `roughness` | `coat_roughness` |
+| `overrideCoverage` | `coat_weight_override` |
+| `coverage` | `coat_weight` |
+| `normalStrength` | `geometry_coat_normal_strength` |
+| `strength` | `coat_strength` |
+| `ior` | `coat_ior` |
+| `tint` | `coat_color` |
+| `absorption` | `coat_absorption` |
+| `darkening` | `coat_darkening` |
+| `anisotropy` | `coat_roughness_anisotropy` |
+
+#### `secondary/tertiaryGradient`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `gradient_color_override` |
+| `color` | `gradient_color` |
+| `overrideCoverage` | `gradient_coverage_override` |
+| `coverage` | `gradient_coverage` |
+| `driver` | `gradient_driver` |
+| `constantDriver` | `gradient_constant_driver` |
+| `intensity` | `gradient_intensity` |
+
+#### `secondary/tertiaryLayerCoverage`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideCoverage` | `layer_coverage_override` |
+| `coverage` | `layer_coverage` |
+| `invert` | `layer_coverage_invert` |
+| `bias` | `layer_coverage_bias` |
+| `contrast` | `layer_coverage_contrast` |
+
+#### `baseColorArray`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `base_color_override` |
+| `color` | `base_color` |
+| `overrideCoverage` | `base_coverage_override` |
+| `coverage` | `base_coverage` |
+
+#### `normalHeightArray`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideNormal` | `geometry_normal_override` |
+| `normal` | `geometry_normal` |
+| `overrideHeight` | `geometry_height_override` |
+| `height` | `geometry_height` |
+| `overridePorosity` | `porosity_override` |
+| `porosity` | `porosity` |
+| `heightInBlue` | `geometry_height_in_blue` |
+| `normalStrength` | `geometry_normal_strength` |
+
+#### `rmaosArray`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideRoughness` | `specular_roughness_override` |
+| `roughness` | `specular_roughness` |
+| `overrideMetallic` | `base_metalness_override` |
+| `metallic` | `base_metalness` |
+| `overrideAo` | `ambient_occlusion_override` |
+| `ao` | `ambient_occlusion` |
+| `overrideSpecularWeight` | `specular_weight_override` |
+| `specularWeight` | `specular_weight` |
+
+#### `heightArray`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideHeight` | `geometry_height_override` |
+| `height` | `geometry_height` |
+
+#### `macroVariation`
+
+| Legacy key | v7 key |
+| --- | --- |
+| `overrideColor` | `macro_color_override` |
+| `color` | `macro_color` |
+| `overrideRoughness` | `macro_roughness_override` |
+| `roughness` | `macro_roughness` |
+| `scale` | `macro_world_scale` |
+| `colorStrength` | `macro_color_strength` |
+| `roughnessStrength` | `macro_roughness_strength` |
+
 ## Runtime requirements
 
 `requirements` is an optional object mapping semantic capability names to

@@ -44,19 +44,17 @@ namespace {
 bool isChannelSource(const FieldSpec& field)
 {
     return field.type == FieldType::Toggle
-        && field.key.startsWith(QStringLiteral("override"))
+        && field.key.endsWith(QStringLiteral("_override"))
         && field.label.contains(QChar(0x2022));
 }
 
 QString fallbackKey(const QString& sourceKey, const QVector<FieldSpec>& fields)
 {
-    if (!sourceKey.startsWith(QStringLiteral("override")) || sourceKey.size() <= 8) return {};
-    QString base = sourceKey.mid(8);
-    base[0] = base[0].toLower();
-    const QStringList candidates{base, base + QStringLiteral("Fallback")};
-    for (const QString& candidate : candidates)
-        for (const FieldSpec& field : fields)
-            if (field.key == candidate && field.type != FieldType::Toggle) return candidate;
+    const QString suffix = QStringLiteral("_override");
+    if (!sourceKey.endsWith(suffix) || sourceKey.size() <= suffix.size()) return {};
+    const QString base = sourceKey.left(sourceKey.size() - suffix.size());
+    for (const FieldSpec& field : fields)
+        if (field.key == base && field.type != FieldType::Toggle) return base;
     return {};
 }
 
@@ -348,14 +346,14 @@ bool TextureSlotWidget::channelOverrideApplicable(const FieldSpec& field, const 
             if (candidate.key == key) return candidate.defaultValue.toBool(fallback);
         return fallback;
     };
-    if (field.key == QStringLiteral("overrideHeight") && m_fieldEditors.contains(QStringLiteral("heightInBlue")))
-        return values.value(QStringLiteral("heightInBlue")).toBool(fieldDefault(QStringLiteral("heightInBlue"), false));
+    if (field.key == QStringLiteral("geometry_height_override") && m_fieldEditors.contains(QStringLiteral("geometry_height_in_blue")))
+        return values.value(QStringLiteral("geometry_height_in_blue")).toBool(fieldDefault(QStringLiteral("geometry_height_in_blue"), false));
     // RMAOS alpha is dual-duty: the F0 channel toggle only applies while the
     // alpha actually carries F0. (Porosity's constant toggle is deliberately
     // not a channel source at all — unchecked with no texture porosity means
     // the derived roughness/metallic heuristic, never a forced constant.)
-    if (field.key == QStringLiteral("overrideSpecularWeight") && m_fieldEditors.contains(QStringLiteral("alphaCarries")))
-        return values.value(QStringLiteral("alphaCarries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Specular Weight");
+    if (field.key == QStringLiteral("specular_weight_override") && m_fieldEditors.contains(QStringLiteral("rmaos_alpha_carries")))
+        return values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Specular Weight");
     return true;
 }
 
@@ -408,14 +406,28 @@ void TextureSlotWidget::setAdvancedVisible(bool visible)
 void TextureSlotWidget::updateAdvancedVisibility()
 {
     static const QSet<QString> basicKeys{
-        QStringLiteral("tint"), QStringLiteral("scale"), QStringLiteral("blend"),
-        QStringLiteral("strength"), QStringLiteral("color"), QStringLiteral("opacity"), QStringLiteral("intensity"),
-        QStringLiteral("roughness"), QStringLiteral("metallic"), QStringLiteral("ao"), QStringLiteral("specularWeight"),
-        QStringLiteral("heightInBlue")
+        QStringLiteral("base_color_tint"), QStringLiteral("coat_color"),
+        QStringLiteral("base_color_scale"), QStringLiteral("macro_world_scale"),
+        QStringLiteral("base_layer_blend"), QStringLiteral("dynamic_normal_blend"),
+        QStringLiteral("geometry_normal_strength"), QStringLiteral("motion_vectors_strength"),
+        QStringLiteral("distortion_strength"), QStringLiteral("bent_normal_strength"),
+        QStringLiteral("detail_normal_strength"), QStringLiteral("specular_roughness_anisotropy"),
+        QStringLiteral("dynamic_normal_strength"), QStringLiteral("hair_direction_strength"),
+        QStringLiteral("water_flow_strength"), QStringLiteral("coat_strength"),
+        QStringLiteral("base_color"), QStringLiteral("particle_gradient_color"),
+        QStringLiteral("emission_color"), QStringLiteral("specular_color"),
+        QStringLiteral("foam_color"), QStringLiteral("gradient_color"), QStringLiteral("macro_color"),
+        QStringLiteral("geometry_opacity"), QStringLiteral("particle_gradient_opacity"), QStringLiteral("six_way_opacity"),
+        QStringLiteral("particle_gradient_intensity"), QStringLiteral("six_way_intensity"),
+        QStringLiteral("specular_anisotropy_intensity"), QStringLiteral("gradient_intensity"),
+        QStringLiteral("specular_roughness"), QStringLiteral("cornea_roughness"),
+        QStringLiteral("coat_roughness"), QStringLiteral("macro_roughness"),
+        QStringLiteral("base_metalness"), QStringLiteral("ambient_occlusion"), QStringLiteral("specular_weight"),
+        QStringLiteral("geometry_height_in_blue")
     };
     for (auto it = m_fieldEditors.cbegin(); it != m_fieldEditors.cend(); ++it) {
         const QString key = it.key();
-        if (key.startsWith(QStringLiteral("override"))) continue;
+        if (key.endsWith(QStringLiteral("_override"))) continue;
         const bool show = m_advancedVisible || basicKeys.contains(key);
         it.value()->setVisible(show);
         if (QLabel* label = m_fieldLabels.value(key)) label->setVisible(show);
@@ -512,13 +524,13 @@ void TextureSlotWidget::updateThumbnail()
             if (expectsSrgb && info.colorSpace != QStringLiteral("sRGB")) warnings.append(tr("expected sRGB"));
             if (expectsLinear && info.colorSpace == QStringLiteral("sRGB")) warnings.append(tr("expected linear color space"));
             if (m_spec.key.contains(QStringLiteral("Normal"), Qt::CaseInsensitive)) {
-                const bool height = m_state.values.value(QStringLiteral("heightInBlue")).toBool(false);
+                const bool height = m_state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false);
                 if (height && info.format != QStringLiteral("BC7")) warnings.append(tr("normal+height should use BC7"));
                 else if (!height && info.format != QStringLiteral("BC5") && info.format != QStringLiteral("BC7"))
                     warnings.append(tr("normal maps should use BC5 or BC7"));
             }
             if (m_spec.key.contains(QStringLiteral("Rmaos"), Qt::CaseInsensitive)
-                && !m_state.values.value(QStringLiteral("overrideSpecularWeight")).toBool(true)
+                && !m_state.values.value(QStringLiteral("specular_weight_override")).toBool(true)
                 && info.format != QStringLiteral("BC3") && info.format != QStringLiteral("BC7")
                 && info.format != QStringLiteral("RGBA32"))
                 warnings.append(tr("authored specular weight requires an alpha-capable format such as BC7"));
@@ -596,7 +608,7 @@ void TextureSlotWidget::updateChannelControls()
         }
         if (QLabel* label = m_fieldLabels.value(field.key)) label->setEnabled(on);
     }
-    if (auto* height = qobject_cast<QCheckBox*>(m_fieldEditors.value(QStringLiteral("heightInBlue")))) {
+    if (auto* height = qobject_cast<QCheckBox*>(m_fieldEditors.value(QStringLiteral("geometry_height_in_blue")))) {
         const TextureImage::Diagnostics info = TextureImage::inspect(m_state.path, m_textureRoot);
         const bool hasTexture = !m_state.path.trimmed().isEmpty();
         const bool hasBlue = info.valid && info.channels.contains(QChar('B'));
@@ -626,10 +638,10 @@ void TextureSlotWidget::assignTexturePath(const QString& authoredPath)
         const bool manualOverride = currentOverride && oldAvailable;
         m_state.values.insert(field.key, !newAvailable || manualOverride);
     }
-    if (auto* height = qobject_cast<QCheckBox*>(m_fieldEditors.value(QStringLiteral("heightInBlue")))) {
+    if (auto* height = qobject_cast<QCheckBox*>(m_fieldEditors.value(QStringLiteral("geometry_height_in_blue")))) {
         const TextureImage::Diagnostics info = TextureImage::inspect(authoredPath, m_textureRoot);
         if (!authoredPath.isEmpty() && (!info.valid || !info.channels.contains(QChar('B')))) {
-            m_state.values.insert(QStringLiteral("heightInBlue"), false);
+            m_state.values.insert(QStringLiteral("geometry_height_in_blue"), false);
             const QSignalBlocker blocker(height);
             height->setChecked(false);
         }

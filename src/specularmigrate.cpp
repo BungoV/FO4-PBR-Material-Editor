@@ -157,8 +157,8 @@ bool repackRmaosSlot(Pbr::MaterialDocument* document, const QString& setName, co
     // v6: the IOR scalar and ceiling live on this set's specular colour slot.
     const Pbr::TextureSlotState iorSlot = document->textureSlot(setName,
         slotKey.left(slotKey.size() - QStringLiteral("Rmaos").size()) + QStringLiteral("SpecularColor"));
-    const double materialIor = iorSlot.values.value(QStringLiteral("ior")).toDouble(1.5);
-    const double iorMax = iorSlot.values.value(QStringLiteral("iorMax")).toDouble(4.25);
+    const double materialIor = iorSlot.values.value(QStringLiteral("specular_ior")).toDouble(1.5);
+    const double iorMax = iorSlot.values.value(QStringLiteral("specular_ior_max")).toDouble(4.25);
 
     if (rmaos.hasAlphaChannel()) {
         const F0Repack repack = repackF0Alpha(rmaos, materialIor, iorMax);
@@ -189,12 +189,12 @@ bool repackRmaosSlot(Pbr::MaterialDocument* document, const QString& setName, co
             }
             spec = withAlpha(spec, repack.iorAlpha);
             if (!TextureWriter::saveDds(spec, specFile, TextureWriter::DdsFormat::Bc7Srgb, true, error)) return false;
-            specSlot.values.insert(QStringLiteral("overrideIor"), false);
+            specSlot.values.insert(QStringLiteral("specular_ior_override"), false);
             specSlot.values.remove(QStringLiteral("legacyTintAlpha"));
             document->setTextureSlot(setName, specKey, specSlot);
         }
-        rmaosSlot.values.insert(QStringLiteral("overrideSpecularWeight"), false);
-        rmaosSlot.values.insert(QStringLiteral("alphaCarries"), QStringLiteral("Specular Weight"));
+        rmaosSlot.values.insert(QStringLiteral("specular_weight_override"), false);
+        rmaosSlot.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Specular Weight"));
     }
     // An opaque texture never carried an F0: nothing to rewrite, the constant
     // override the loader forced stays in charge.
@@ -215,13 +215,13 @@ bool bakeTintSlot(Pbr::MaterialDocument* document, const QString& setName, const
     const QImage spec = TextureImage::load(specSlot.path, textureRoot, &loadError);
     if (spec.isNull())
         return fail(error, QStringLiteral("%1/%2 cannot be loaded: %3").arg(setName, slotKey, loadError));
-    const double materialIor = specSlot.values.value(QStringLiteral("ior")).toDouble(1.5);
-    const double iorMax = specSlot.values.value(QStringLiteral("iorMax")).toDouble(4.25);
+    const double materialIor = specSlot.values.value(QStringLiteral("specular_ior")).toDouble(1.5);
+    const double iorMax = specSlot.values.value(QStringLiteral("specular_ior_max")).toDouble(4.25);
     if (spec.hasAlphaChannel()) {
         if (!backup(specFile, error)) return false;
         if (!TextureWriter::saveDds(bakeTintAlpha(spec, materialIor, iorMax), specFile, TextureWriter::DdsFormat::Bc7Srgb, true, error))
             return false;
-        specSlot.values.insert(QStringLiteral("overrideIor"), false);
+        specSlot.values.insert(QStringLiteral("specular_ior_override"), false);
     }
     specSlot.values.remove(QStringLiteral("legacyTintAlpha"));
     document->setTextureSlot(setName, slotKey, specSlot);
