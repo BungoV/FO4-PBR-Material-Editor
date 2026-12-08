@@ -1,5 +1,4 @@
 #include "mainwindow.h"
-#include "specularmigrate.h"
 
 #include "colorpicker.h"
 #include "disclosureicon.h"
@@ -1113,17 +1112,6 @@ QWidget* MainWindow::createValidationPage()
                     addFix(true, tr("%1/%2 samples specular weight but the texture has no alpha channel.").arg(setName, spec.name),
                         tr("Use weight constant"), tr("Use the weight constant on %1").arg(spec.name),
                         [setSlotValue] { setSlotValue(QStringLiteral("specular_weight_override"), true); });
-                // PBRM v5 authored alpha as dielectric F0; v6 reads it as specular
-                // weight. The repack rewrites the texture (docs/PBRM-v6-Specular.md
-                // section 4) and clears the marker the loader left.
-                if (state.values.value(QStringLiteral("legacyF0Alpha")).toBool(false))
-                    addFix(true, tr("%1/%2 alpha texels were authored as dielectric F0 (PBRM v5); v6 reads alpha as specular weight. Repack the alpha as weight; texels above 0.04 move into a specular IOR map.").arg(setName, spec.name),
-                        tr("Repack as weight"), tr("Repack %1 alpha as specular weight").arg(spec.name),
-                        [this, setName, key = spec.key] {
-                            QString repackError;
-                            if (!SpecularMigrate::repackRmaosSlot(&m_document, setName, key, m_textureRoot, &repackError))
-                                QMessageBox::warning(this, tr("Repack failed"), repackError);
-                        });
                 if (alphaPorosity && !state.values.value(QStringLiteral("porosity_override")).toBool(false)
                     && !info.channels.contains(QStringLiteral("A")))
                     addFix(true, tr("%1/%2 declares alpha as porosity but the texture has no alpha channel.").arg(setName, spec.name),
@@ -1168,15 +1156,6 @@ QWidget* MainWindow::createValidationPage()
                     warnings << tr("%1/%2 only samples RG (height and curvature are off) but the texture carries %3; BC5 would halve the memory.")
                         .arg(setName, spec.name).arg(info.channels.join(QString()));
             }
-            if (spec.key.endsWith(QStringLiteral("SpecularColor"))
-                && state.values.value(QStringLiteral("legacyTintAlpha")).toBool(false))
-                addFix(true, tr("%1/%2 alpha was a tint weight (PBRM v5); v6 reads alpha as the specular IOR map. Bake the weight into RGB and write the material's IOR into alpha.").arg(setName, spec.name),
-                    tr("Bake tint weight"), tr("Bake %1 tint weight into RGB").arg(spec.name),
-                    [this, setName, key = spec.key] {
-                        QString bakeError;
-                        if (!SpecularMigrate::bakeTintSlot(&m_document, setName, key, m_textureRoot, &bakeError))
-                            QMessageBox::warning(this, tr("Bake failed"), bakeError);
-                    });
             QStringList overrideToggles;
             QStringList providedOverrides;
             bool allOverridden = true;
@@ -1508,7 +1487,7 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
         m_document.setShaderMode(Pbr::ShaderMode::PhysicallyLitEffect);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryParticleGradient"), true);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive"), true,
-            {{"emission_color", QStringLiteral("#FFFFFF")}, {"intensity", 1.0}});
+            {{"emission_color", QStringLiteral("#FFFFFF")}, {"emission_luminance", 100.0}});
     } else if (templateName == QStringLiteral("Landscape")) {
         m_document.setShaderMode(Pbr::ShaderMode::LandscapeSurface);
         setSlot(QStringLiteral("Landscape"), QStringLiteral("baseColorArray"), true);

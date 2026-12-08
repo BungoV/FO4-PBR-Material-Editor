@@ -1068,14 +1068,14 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
     addPage(QStringLiteral("Shading"), createShadingPage());
 
     const bool all = mode == Pbr::ShaderMode::AllFeatures;
-    if (mode == Pbr::ShaderMode::VegetationSurface || all) addPage(QStringLiteral("Vegetation"), createVegetationPage());
+    if (all) addPage(QStringLiteral("Vegetation"), createVegetationPage());
     if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::LandscapeSurface || all)
         addPage(QStringLiteral("Height & Geometry"), createGeometryPage());
     if (mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect || mode == Pbr::ShaderMode::PhysicallyLitEffect || all)
         addPage(QStringLiteral("Particles"), createParticlesPage());
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || mode == Pbr::ShaderMode::VegetationSurface || all)
+    if (mode == Pbr::ShaderMode::StandardSurface || all)
         addPage(QStringLiteral("Surface Response"), createSurfaceResponsePage());
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) addPage(QStringLiteral("Dynamic Normals"), createDynamicNormalsPage());
+    if (mode == Pbr::ShaderMode::StandardSurface || all) addPage(QStringLiteral("Dynamic Normals"), createDynamicNormalsPage());
     if (mode == Pbr::ShaderMode::StandardSurface || all) addPage(QStringLiteral("Decals"), createDecalsPage());
     if (landscape || all) addPage(QStringLiteral("Landscape"), createLandscapePage());
     addPage(QStringLiteral("Transparency"), createTransparencyPage());

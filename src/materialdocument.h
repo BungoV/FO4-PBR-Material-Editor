@@ -7,18 +7,16 @@
 namespace Pbr {
 
 enum class ShaderMode {
-    StandardSurface,
-    VegetationSurface,
-    HairSurface,
-    GlassSurface,
-    WaterSurface,
-    AdvancedSubsurface,
-    EyeSurface,
-    LandscapeSurface,
-    AllFeatures,
-    UnlitEffect,
-    SimpleLitEffect,
-    PhysicallyLitEffect
+    StandardSurface = 0,
+    HairSurface = 2,
+    GlassSurface = 3,
+    WaterSurface = 4,
+    EyeSurface = 6,
+    LandscapeSurface = 7,
+    AllFeatures = 8,
+    UnlitEffect = 9,
+    SimpleLitEffect = 10,
+    PhysicallyLitEffect = 11
 };
 
 QString shaderModeName(ShaderMode mode);
@@ -42,14 +40,12 @@ public:
     // v5: surface state behavior moved out of the material into runtime-owned
     // definitions; the material keeps physical maps (porosity in RMAOS.A,
     // signed curvature in Normal.A) plus the small SurfaceResponse bindings.
-    // v4 files load with an in-memory migration and save as v5.
     // v6 (docs/PBRM-v6-Specular.md): RMAOS.A is OpenPBR specular_weight, the
     // specular colour's alpha is an IOR map, the material carries specularIor
     // and specularIorMax scalars, and the normal's alpha is a selector
-    // (None/Curvature/Cone Map). v4 and v5 files load with in-memory
-    // migrations; texture repacks are left to validation and `pbrm migrate`.
+    // (None/Curvature/Cone Map).
+    // Only version 6 with v7 (OpenPBR) value names loads; older files are refused.
     static constexpr quint32 Version = 6u;
-    static constexpr quint32 LegacyVersion = 4u;
 
     MaterialDocument();
 

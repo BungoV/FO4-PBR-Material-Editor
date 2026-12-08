@@ -117,7 +117,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                     colorField("emission_color", "Emission override", "#FFFFFF", "Constant emission color used when RGB is overridden or unavailable."),
                     toggleField("emission_mask_override", "A • Intensity mask", true, "Checked replaces the sampled intensity mask with a constant."),
                     numberField("emission_mask", "Intensity mask override", 1.0, 0.0, 1.0, 0.005, "Constant emissive intensity mask."),
-                    numberField("emission_luminance", "Luminance (nits)", 0.0, 0.0, 100000.0, 1.0, "OpenPBR emission_luminance in cd/m² (nits). 100 nits is the preview's display white before exposure; a pre-2026-09-17 intensity loads as luminance = intensity × 100.")
+                    numberField("emission_luminance", "Luminance (nits)", 0.0, 0.0, 100000.0, 1.0, "OpenPBR emission_luminance in cd/m² (nits). 100 nits is the preview's display white before exposure.")
                 }));
         }
         if (mode != Pbr::ShaderMode::UnlitEffect) {
@@ -224,7 +224,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
             }));
     }
 
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         add(slot(prefix + "TintMask", tr("Tint Mask"), "TINT", "Linear • R/G/B/A independent tint regions", QColor(181, 75, 91), false, {},
             "Four tint masks for per-material or per-instance recoloring.", {
                 toggleField("tint_mask_r_override", "R • Primary tint mask", true, "Checked replaces the sampled primary tint mask with a constant."),
@@ -253,7 +253,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 colorField("tint_color_a2", "Accent second color", "#FFFFFF", "Color Cycle's other end for the accent colour.")
             }));
     }
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         add(slot(prefix + "Emissive", tr("Emissive"), "EMI", "sRGB • RGB emission / A intensity mask", QColor(235, 165, 52), false, {},
             "Adds self-illuminated radiance.", {
                 toggleField("emission_color_override", "RGB • Emission", true, "Checked replaces sampled emission RGB with a constant."),
@@ -262,11 +262,11 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 numberField("emission_mask", "Intensity mask override", 1.0, 0.0, 1.0, 0.005, "Constant emissive intensity mask."),
                 // Fusion Shaders reads this exact name (docs/PBRM-v6.md "Emissive tint mask"), primary set only.
                 toggleField("emission_alpha_tint_mask", "A • Emissive tint mask", false, "Unchecked: alpha is the intensity scalar (the default). Checked: alpha is the emissive tint mask, filled with the emissive tint colour (the emission colour above, or the colour picked at the workbench); the RGB is not used. With the intensity mask override checked, the constant mask applies everywhere."),
-                numberField("emission_luminance", "Luminance (nits)", 0.0, 0.0, 100000.0, 1.0, "OpenPBR emission_luminance in cd/m² (nits). 100 nits is the preview's display white before exposure; a pre-2026-09-17 intensity loads as luminance = intensity × 100.")
+                numberField("emission_luminance", "Luminance (nits)", 0.0, 0.0, 100000.0, 1.0, "OpenPBR emission_luminance in cd/m² (nits). 100 nits is the preview's display white before exposure.")
             }));
     }
 
-    if ((mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || mode == Pbr::ShaderMode::VegetationSurface || all)
+    if ((mode == Pbr::ShaderMode::StandardSurface || all)
         && prefix == QLatin1String("primary")) {
         // Surface state behavior is runtime-owned as of PBRM v5; the material
         // contributes physical maps (porosity in RMAOS.A, curvature in
@@ -283,7 +283,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 numberField("state_mask_a", "State mask 4 override", 0.0, 0.0, 1.0, 0.005, "Constant state mask when the texture channel is overridden or absent.")
             }));
     }
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         add(slot(prefix + "BentNormal", tr("Bent Normal"), "BENT", "Linear • RG bent normal / B occlusion cone / A mask", QColor(104, 128, 158), false, {},
             "Average unoccluded direction, baked alongside AO. Improves the ambient diffuse direction and derives specular occlusion in cavities instead of applying flat AO to reflections. Blue carries the baked occlusion-cone openness (1 = fully open) for measured specular occlusion.", {
                 toggleField("bent_normal_override", "RG • Bent normal", true, "Checked replaces the sampled bent normal with a constant."),
@@ -356,7 +356,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 toggleField("geometry_height_invert", "Invert", false, "Reverses high and low regions.")
             }, {"R"}));
     }
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         add(slot(prefix + "DynamicNormal", tr("Dynamic Normal"), "DYN", "Linear • RG/BC5 animation-driven normal", QColor(103, 106, 188), false,
             secondary ? QString() : QStringLiteral("Actors\\Character\\BaseHumanMale\\HeadWrinkles_n.dds"),
             "Additional normal layer driven by facial expression, animation, vertex data, or a runtime parameter. Driver settings live on Dynamic Normals.", {
@@ -367,7 +367,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
             }, {"R", "G"}));
     }
 
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::VegetationSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         const bool primaryThinWalled = !secondary && m_document.thinWalled();
         const auto disableParamsWhenThin = [primaryThinWalled](FieldSpec field) {
             return primaryThinWalled ? enabledWhen(std::move(field), "subsurface_scatter_anisotropy_norm_override", {QStringLiteral("__disabled__")}) : field;
@@ -510,7 +510,7 @@ QVector<TextureSlotSpec> MainWindow::textureSlotsFor(Pbr::ShaderMode mode, const
                 numberField("foam_coverage", "Foam coverage override", 1.0, 0.0, 1.0, 0.005, "Constant foam coverage.")
             }));
     }
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::AdvancedSubsurface || all) {
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
         add(slot(prefix + "SubsurfaceDetail", tr("Subsurface Detail"), "SKIN", "Linear • R epidermal / G blood / B oil / A mask", QColor(181, 102, 89), false, {},
             "Optional profile mixing and high-frequency skin response.", {
                 toggleField("subsurface_detail_epidermal_override", "R • Epidermal", true, "Checked replaces sampled epidermal weight with a constant."),
