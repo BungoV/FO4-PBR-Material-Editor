@@ -1,15 +1,18 @@
-# Fusion PBRM Editor
+# PBRM Editor
 
-An editor for .pbrm materials, used by Fusion Shaders.
+An editor and texture auto-packer for **`.pbrmsrc` → `.pbrm` (v7 OpenPBR 1.1)** materials used by **Fallout 4 Fusion Shaders**.
 
-An independent C++20/Qt 6 material authoring application for the Fallout 4
-Community Shaders PBR material system. The UI and data model were written from
-scratch for this project and do not depend on Bethesda's Material Editor.
+> **Full User & Format Guide:** See [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) for everything about the editor, `.pbrmsrc` and `.pbrm` v7 formats, all 60+ OpenPBR + FO4 parameters, Link Mode, auto-packing, decompiling, drag-and-drop, portable data, and the `pbrm.exe` CLI.
+
+An independent C++20/Qt 6/Vulkan 1.2 material authoring application for the Fallout 4
+Fusion Shaders PBR material system. The UI, Vulkan Real-Time & RTX Path-Traced preview,
+and texture compiler were written from scratch and do not depend on Bethesda's Material Editor.
 
 ## Current scope
 
-- Creates, opens, edits, and atomically saves `.pbrm` version 5 materials
-  (version 4 files load through an in-memory migration).
+- **Two-file `.pbrmsrc` → `.pbrm` (v7) workflow:** Author loose lossless textures (`.png`, `.tga`, `.tif`, `.exr`, `.psd`, `.dds`) and compile into GPU-optimal BC4/BC5/BC7/BC7 sRGB `.dds` + binary v7 `.pbrm` files, or decompile `.pbrm` back to editable `.pbrmsrc` + loose PNGs.
+- **Link Mode:** Share compiled `.dds` textures and channels across materials with zero VRAM duplication (drag `.pbrm`/`.pbrmsrc`/`.dds` directly onto any input card).
+- **100% Portable:** Stores settings, preview environments, and caches in `data/` next to `PBRM Editor.exe` (zero Windows Registry writes).
 - Eleven focused shader families plus the `Advanced` validation/authoring superset.
 - Primary plus optional Secondary and Tertiary UV texture sets, including
   explicit overlay-to-UV0 layout mirroring and independently authored
