@@ -12,7 +12,11 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QDoubleSpinBox>
+#include <QMimeData>
+#include <QUrl>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -3366,6 +3370,7 @@ void PbrPreviewGL::leaveEvent(QEvent* event)
 MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode, const QString& initialTextureRoot) : QFrame(parent), m_converterMode(converterMode), m_textureRoot(initialTextureRoot)
 {
     setObjectName(QStringLiteral("PreviewPanel"));
+    setAcceptDrops(true);
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     m_previewSplitter=new QSplitter(Qt::Vertical,this);
     m_previewSplitter->setHandleWidth(3);
@@ -4175,6 +4180,68 @@ void MaterialPreviewWidget::reloadPreviewCubemaps()
     QSignalBlocker blocker(m_cubemap);m_cubemap->clear();m_cubemap->addItem(tr("Default — %1").arg(QFileInfo(defaultPath).fileName()),defaultPath);
     for(int i=0;i<qMin(names.size(),paths.size());++i)m_cubemap->addItem(names[i],paths[i]);
     int index=m_cubemap->findData(active);if(index<0)index=0;m_cubemap->setCurrentIndex(index);m_materialCanvas->setEnvironmentCubemap(m_cubemap->currentData().toString(),m_textureRoot);refreshDerivedEnvironmentLight(true);
+}
+
+void MaterialPreviewWidget::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (!event->mimeData()->hasUrls()) return;
+    for (const QUrl& u : event->mimeData()->urls()) {
+        if (!u.isLocalFile()) continue;
+        const QString f = u.toLocalFile();
+        if (f.endsWith(QStringLiteral(".fbx"), Qt::CaseInsensitive)
+            || f.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)
+            || f.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
+            || f.endsWith(QStringLiteral(".hdr"), Qt::CaseInsensitive)) {
+            event->acceptProposedAction();
+            return;
+        }
+    }
+}
+
+void MaterialPreviewWidget::dropEvent(QDropEvent* event)
+{
+    for (const QUrl& u : event->mimeData()->urls()) {
+        if (!u.isLocalFile()) continue;
+        const QString path = u.toLocalFile();
+        if (path.endsWith(QStringLiteral(".fbx"), Qt::CaseInsensitive)
+            || path.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+            QString error;
+            if (!m_materialCanvas->loadCustomMesh(path, &error)) {
+                QMessageBox::warning(this, tr("Mesh import failed"), error);
+                return;
+            }
+            QSettings settings;
+            settings.setValue(QStringLiteral("Preview/lastMeshDirectory"), QFileInfo(path).absolutePath());
+            settings.setValue(QStringLiteral("Preview/customMesh"), path);
+            {
+                QSignalBlocker b(m_shape);
+                m_shape->setCurrentIndex(3);
+            }
+            refreshMeshControls();
+            savePreviewSettings();
+            event->acceptProposedAction();
+            return;
+        }
+        if (path.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
+            || path.endsWith(QStringLiteral(".hdr"), Qt::CaseInsensitive)) {
+            const QString native = QDir::toNativeSeparators(path);
+            QSettings s(PreviewEnvironmentSettings::filePath(), QSettings::IniFormat);
+            PreviewEnvironmentSettings::migrateLegacy(s);
+            QStringList names = s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
+            QStringList paths = s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
+            if (!paths.contains(native, Qt::CaseInsensitive)) {
+                names.append(QFileInfo(path).completeBaseName());
+                paths.append(native);
+                s.setValue(QStringLiteral("PreviewCubemaps/names"), names);
+                s.setValue(QStringLiteral("PreviewCubemaps/paths"), paths);
+            }
+            s.setValue(QStringLiteral("PreviewCubemaps/activePath"), native);
+            s.sync();
+            reloadPreviewCubemaps();
+            event->acceptProposedAction();
+            return;
+        }
+    }
 }
 
 void MaterialPreviewWidget::setRenderMode(PbrPreviewGL::DebugView view)

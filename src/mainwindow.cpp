@@ -395,7 +395,42 @@ void MainWindow::buildWindow()
     class MaterialBrowserTree final : public QTreeWidget {
     public:
         using QTreeWidget::QTreeWidget;
+        std::function<void(const QString&)> onFolderDropped;
     protected:
+        void dragEnterEvent(QDragEnterEvent* e) override {
+            if (e->source() != this && e->mimeData()->hasUrls()) {
+                for (const QUrl& u : e->mimeData()->urls()) {
+                    if (u.isLocalFile() && QFileInfo(u.toLocalFile()).isDir()) {
+                        e->acceptProposedAction();
+                        return;
+                    }
+                }
+            }
+            QTreeWidget::dragEnterEvent(e);
+        }
+        void dragMoveEvent(QDragMoveEvent* e) override {
+            if (e->source() != this && e->mimeData()->hasUrls()) {
+                for (const QUrl& u : e->mimeData()->urls()) {
+                    if (u.isLocalFile() && QFileInfo(u.toLocalFile()).isDir()) {
+                        e->acceptProposedAction();
+                        return;
+                    }
+                }
+            }
+            QTreeWidget::dragMoveEvent(e);
+        }
+        void dropEvent(QDropEvent* e) override {
+            if (e->source() != this && e->mimeData()->hasUrls()) {
+                for (const QUrl& u : e->mimeData()->urls()) {
+                    if (u.isLocalFile() && QFileInfo(u.toLocalFile()).isDir()) {
+                        if (onFolderDropped) onFolderDropped(QDir::fromNativeSeparators(u.toLocalFile()));
+                        e->acceptProposedAction();
+                        return;
+                    }
+                }
+            }
+            QTreeWidget::dropEvent(e);
+        }
         QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override {
             QList<QUrl> urls;
             for (const QTreeWidgetItem* it : items) {
@@ -453,13 +488,20 @@ void MainWindow::buildWindow()
         QTreeWidget* m_tree = nullptr;
     };
 
-    m_materialBrowser = new MaterialBrowserTree(browserPanel);
+    auto* browserTree = new MaterialBrowserTree(browserPanel);
+    browserTree->setAcceptDrops(true);
+    browserTree->onFolderDropped = [this](const QString& dir) {
+        m_browserRoot = dir;
+        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        rebuildMaterialBrowser();
+    };
+    m_materialBrowser = browserTree;
     m_materialBrowser->setHeaderHidden(true);
     m_materialBrowser->setUniformRowHeights(true);
     m_materialBrowser->setIndentation(14);
     m_materialBrowser->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_materialBrowser->setDragEnabled(true);
-    m_materialBrowser->setDragDropMode(QAbstractItemView::DragOnly);
+    m_materialBrowser->setDragDropMode(QAbstractItemView::DragDrop);
     m_materialBrowser->setEditTriggers(QAbstractItemView::NoEditTriggers);
     auto* browserDelegate = new BlenderSelectionDelegate(m_materialBrowser);
     m_materialBrowser->setItemDelegate(browserDelegate);
@@ -624,7 +666,47 @@ void MainWindow::buildWindow()
     });
     connect(m_materialBrowser, &QWidget::customContextMenuRequested, this, [this, renameBrowserItem, deleteBrowserItems](const QPoint& pos) {
         QTreeWidgetItem* clicked = m_materialBrowser->itemAt(pos);
-        if (!clicked) return;
+        if (!clicked) {
+            if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) return;
+            QMenu menu(m_materialBrowser);
+            menu.addAction(tr("New .pbrmsrc Here…"), this, [this] {
+                bool ok = false;
+                QString name = QInputDialog::getText(this, tr("New Material"), tr("Material name:"),
+                    QLineEdit::Normal, QStringLiteral("NewMaterial"), &ok).trimmed();
+                if (!ok || name.isEmpty()) return;
+                if (!name.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+                    name += QStringLiteral(".pbrmsrc");
+                const QString fullPath = QDir(m_browserRoot).filePath(name);
+                Pbr::MaterialDocument fresh;
+                TexturePacker::SourceCompileTarget tgt;
+                tgt.baseName = QFileInfo(fullPath).completeBaseName();
+                QString err;
+                if (!TexturePacker::saveSourceFile(fullPath, fresh, tgt, &err)) {
+                    QMessageBox::critical(this, tr("Unable to create material"), err);
+                    return;
+                }
+                rebuildMaterialBrowser();
+                openFile(fullPath);
+            });
+            menu.addAction(tr("New Folder…"), this, [this] {
+                bool ok = false;
+                const QString name = QInputDialog::getText(this, tr("New Folder"), tr("Folder name:"),
+                    QLineEdit::Normal, QStringLiteral("NewFolder"), &ok).trimmed();
+                if (!ok || name.isEmpty()) return;
+                if (!QDir(m_browserRoot).mkdir(name)) {
+                    QMessageBox::warning(this, tr("Create Folder Failed"), tr("Could not create folder \"%1\".").arg(name));
+                    return;
+                }
+                rebuildMaterialBrowser();
+            });
+            menu.addSeparator();
+            menu.addAction(tr("Refresh"), this, &MainWindow::rebuildMaterialBrowser);
+            menu.addAction(tr("Show Root Folder in Explorer"), this, [this] {
+                QProcess::startDetached(QStringLiteral("explorer.exe"), {QDir::toNativeSeparators(m_browserRoot)});
+            });
+            menu.exec(m_materialBrowser->viewport()->mapToGlobal(pos));
+            return;
+        }
         QStringList selectedFiles;
         QStringList selectedAll;
         for (QTreeWidgetItem* sel : m_materialBrowser->selectedItems()) {

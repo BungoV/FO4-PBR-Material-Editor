@@ -710,4 +710,8 @@ private:
     QColor m_manualKeyColor = Qt::white;
     int m_manualTemperature = 5500;
     bool m_manualShadows = true;
+
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 };

@@ -35,6 +35,8 @@ QFrame#Card { background: #282a2e; border: 1px solid #44474e; border-radius: 3px
 OpenPbrInputCard#Card:hover { border-color: #636976; }
 OpenPbrInputCard#Card[linked="true"] { border-color: #d98c36; }
 OpenPbrInputCard#Card[linked="true"]:hover { border-color: #f0a54a; }
+OpenPbrInputCard#Card[dragHover="link"] { border-color: #f0a54a; background: #332c24; }
+OpenPbrInputCard#Card[dragHover="texture"] { border-color: #5a9be0; background: #262e38; }
 QLabel#SectionTitle { color: #f2f3f5; font-weight: 600; }
 QLabel#PreviewSubheading {
     color: #d9dce1;

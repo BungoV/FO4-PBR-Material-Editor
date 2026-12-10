@@ -865,6 +865,64 @@ void OpenPbrInputCard::openLinkMenu()
         }
     });
 
+    // Accept .pbrm or .dds drag-and-drop directly onto the Link dialog.
+    dlg.setAcceptDrops(true);
+    class LinkDropFilter final : public QObject {
+    public:
+        std::function<void(const QString&)> onDropFile;
+        bool eventFilter(QObject* obj, QEvent* ev) override {
+            if (ev->type() == QEvent::DragEnter) {
+                auto* de = static_cast<QDragEnterEvent*>(ev);
+                if (de->mimeData()->hasUrls()) {
+                    for (const QUrl& u : de->mimeData()->urls()) {
+                        const QString f = u.toLocalFile();
+                        if (u.isLocalFile() && (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                                                || f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))) {
+                            de->acceptProposedAction();
+                            return true;
+                        }
+                    }
+                }
+            } else if (ev->type() == QEvent::Drop) {
+                auto* de = static_cast<QDropEvent*>(ev);
+                for (const QUrl& u : de->mimeData()->urls()) {
+                    const QString f = u.toLocalFile();
+                    if (u.isLocalFile() && (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                                            || f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))) {
+                        if (onDropFile) onDropFile(f);
+                        de->acceptProposedAction();
+                        return true;
+                    }
+                }
+            }
+            return QObject::eventFilter(obj, ev);
+        }
+    };
+    auto* linkDrop = new LinkDropFilter();
+    linkDrop->setParent(&dlg);
+    linkDrop->onDropFile = [&](const QString& dropped) {
+        if (dropped.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
+            QJsonObject linkObj;
+            QString err;
+            if (extractLinkFromPbrm(dropped, m_spec.paramName, m_spec.isNormal, m_spec.isColor, &linkObj, &err)) {
+                pbrmEdit->setText(linkObj.value(QStringLiteral("sourcePbrm")).toString());
+                ddsEdit->setText(linkObj.value(QStringLiteral("path")).toString());
+                detectedRel = linkObj.value(QStringLiteral("relativePath")).toString();
+                detectedSrgb = linkObj.value(QStringLiteral("srgb")).toBool(m_spec.isColor && !m_spec.isNormal);
+                setSwizzleButtons(linkObj.value(QStringLiteral("swizzle")).toString().toUpper());
+                refreshPreview();
+            } else {
+                QMessageBox::information(&dlg, tr("Cannot Link Input"), err);
+            }
+        } else if (dropped.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)) {
+            ddsEdit->setText(QDir::fromNativeSeparators(dropped));
+            detectedRel = computeRel(dropped);
+            setSwizzleButtons(autoDetectSwizzleFromDds(dropped));
+            refreshPreview();
+        }
+    };
+    dlg.installEventFilter(linkDrop);
+
     lay->addLayout(btnRow);
 
     bool doUnlink = false;
@@ -1200,7 +1258,14 @@ void OpenPbrInputCard::showThumbnailMenu(const QPoint& globalPos)
     explorerAct->setEnabled(hasFile);
     menu.addAction(tr("Preview in Viewport"), this, [this] { emit previewRequested(m_spec.slotKey); });
     menu.addSeparator();
+    const bool cardEditable = m_enableButton && m_enableButton->isEnabled();
     const bool editable = m_pathEdit && m_pathEdit->isEnabled();
+    const bool isLinked = !m_linkInfo.isEmpty();
+    QAction* linkAct = menu.addAction(isLinked ? tr("Edit Link…") : tr("Link to .pbrm / .dds…"), this, &OpenPbrInputCard::openLinkMenu);
+    linkAct->setEnabled(cardEditable);
+    QAction* texSetAct = menu.addAction(tr("Texture Settings…"), this, &OpenPbrInputCard::openTextureSettingsDialog);
+    texSetAct->setEnabled(cardEditable && !isLinked);
+    menu.addSeparator();
     QAction* fillAct = menu.addAction(tr("Fill Out Matching Maps…"), this, [this, trimmed] {
         emit fillMatchingRequested(m_spec.paramName, trimmed);
     });
@@ -1213,7 +1278,7 @@ void OpenPbrInputCard::showThumbnailMenu(const QPoint& globalPos)
         if (QClipboard* cb = QApplication::clipboard()) cb->setText(trimmed);
     });
     copyAct->setEnabled(!trimmed.isEmpty());
-    QAction* clearAct = menu.addAction(tr("Clear"), this, [this] {
+    QAction* clearAct = menu.addAction(isLinked ? tr("Unlink") : tr("Clear"), this, [this] {
         const bool wasLinked = !m_linkInfo.isEmpty();
         m_linkInfo = QJsonObject{};
         m_path.clear();
@@ -1226,7 +1291,7 @@ void OpenPbrInputCard::showThumbnailMenu(const QPoint& globalPos)
         else
             emitChange();
     });
-    clearAct->setEnabled(editable && (!trimmed.isEmpty() || !m_linkInfo.isEmpty()));
+    clearAct->setEnabled(cardEditable && (!trimmed.isEmpty() || isLinked));
     menu.exec(globalPos);
 }
 
@@ -1351,8 +1416,13 @@ void OpenPbrInputCard::dragEnterEvent(QDragEnterEvent* event)
     for (const QUrl& url : event->mimeData()->urls()) {
         if (!url.isLocalFile()) continue;
         const QString f = url.toLocalFile();
-        if (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
-            || f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)
+        const bool isPbrm = f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+            || f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+        bool matchedPacked = false;
+        if (f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))
+            detectPackedDdsSwizzle(f, m_spec.paramName, m_spec.isNormal, m_spec.isColor, &matchedPacked);
+        const bool isLinkDrop = isPbrm || matchedPacked || (f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive) && (event->modifiers() & Qt::AltModifier));
+        const bool isTexDrop = f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".tga"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive)
@@ -1363,15 +1433,37 @@ void OpenPbrInputCard::dragEnterEvent(QDragEnterEvent* event)
             || f.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".jpeg"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".webp"), Qt::CaseInsensitive)
-            || f.endsWith(QStringLiteral(".bmp"), Qt::CaseInsensitive)) {
+            || f.endsWith(QStringLiteral(".bmp"), Qt::CaseInsensitive);
+        if (isLinkDrop || isTexDrop) {
+            setProperty("dragHover", isLinkDrop ? QStringLiteral("link") : QStringLiteral("texture"));
+            style()->unpolish(this);
+            style()->polish(this);
+            update();
             event->acceptProposedAction();
             return;
         }
     }
 }
 
+void OpenPbrInputCard::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    if (!property("dragHover").toString().isEmpty()) {
+        setProperty("dragHover", QVariant());
+        style()->unpolish(this);
+        style()->polish(this);
+        update();
+    }
+    QFrame::dragLeaveEvent(event);
+}
+
 void OpenPbrInputCard::dropEvent(QDropEvent* event)
 {
+    if (!property("dragHover").toString().isEmpty()) {
+        setProperty("dragHover", QVariant());
+        style()->unpolish(this);
+        style()->polish(this);
+        update();
+    }
     if (!m_enableButton || !m_enableButton->isEnabled()) return;
     auto applyLinkObj = [this](const QJsonObject& linkObj) {
         m_linkInfo = linkObj;
@@ -1391,6 +1483,25 @@ void OpenPbrInputCard::dropEvent(QDropEvent* event)
     for (const QUrl& url : event->mimeData()->urls()) {
         if (!url.isLocalFile()) continue;
         const QString f = QDir::fromNativeSeparators(url.toLocalFile());
+
+        // Dropping a .pbrmsrc resolves its compiled .pbrm via compileTarget.outputPbrmPath and links from it.
+        if (f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+            TexturePacker::SourceCompileTarget srcTarget;
+            if (TexturePacker::loadSourceFile(f, nullptr, &srcTarget)
+                && !srcTarget.outputPbrmPath.isEmpty() && QFileInfo::exists(srcTarget.outputPbrmPath)) {
+                QJsonObject linkObj;
+                QString err;
+                if (extractLinkFromPbrm(srcTarget.outputPbrmPath, m_spec.paramName, m_spec.isNormal, m_spec.isColor, &linkObj, &err))
+                    applyLinkObj(linkObj);
+                else
+                    QMessageBox::information(this, tr("Cannot Link Input"), err);
+            } else {
+                QMessageBox::information(this, tr("Material Not Compiled Yet"),
+                    tr("\"%1\" has not been compiled to a .pbrm yet. Compile it first so its packed .dds textures can be linked.").arg(QFileInfo(f).fileName()));
+            }
+            event->acceptProposedAction();
+            return;
+        }
 
         // Dropping a compiled .pbrm (from Explorer or the left-side Materials browser) links this input directly.
         if (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {

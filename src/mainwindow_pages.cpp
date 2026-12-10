@@ -2755,17 +2755,24 @@ QWidget* MainWindow::createCompiledMapsPage()
                     e.hasSrgb ? QColor(0x52, 0x80, 0xb8) : QColor(0x6c, 0x76, 0x88));
         };
         connect(thumb, &QToolButton::clicked, this, openDefault);
-        thumb->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(thumb, &QWidget::customContextMenuRequested, thumb, [thumb, e, openDefault, showExplorer, inspectIn2D](const QPoint& pos) {
-            QMenu menu(thumb);
+        auto showCompiledMenu = [card, e, openDefault, showExplorer, inspectIn2D](const QPoint& globalPos) {
+            QMenu menu(card);
             menu.addAction(tr("Open in Default App"), openDefault);
             menu.addAction(tr("Show in Explorer"), showExplorer);
-            menu.addAction(tr("Inspect in 2D Preview"), inspectIn2D);
+            menu.addAction(tr("Preview in Viewport"), inspectIn2D);
             menu.addSeparator();
             menu.addAction(tr("Copy Path"), [e] {
                 if (QClipboard* cb = QApplication::clipboard()) cb->setText(e.authoredPath);
             });
-            menu.exec(thumb->mapToGlobal(pos));
+            menu.exec(globalPos);
+        };
+        thumb->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(thumb, &QWidget::customContextMenuRequested, thumb, [thumb, showCompiledMenu](const QPoint& pos) {
+            showCompiledMenu(thumb->mapToGlobal(pos));
+        });
+        card->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(card, &QWidget::customContextMenuRequested, card, [card, showCompiledMenu](const QPoint& pos) {
+            showCompiledMenu(card->mapToGlobal(pos));
         });
         row->addWidget(thumb, 0, Qt::AlignTop);
 
