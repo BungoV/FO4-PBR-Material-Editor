@@ -1,0 +1,12 @@
+/* XPM */
+static const char *chevron_down_disabled_xpm[] = {
+"10 6 3 1",
+"  c None",
+". c #6E737B",
+"+ c #4A4E55",
+"+.      .+",
+" +.    .+ ",
+"  +.  .+  ",
+"   +..+   ",
+"    ..    ",
+"          "};

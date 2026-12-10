@@ -7,8 +7,12 @@
 #include <QDataStream>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace TextureWriter {
 
@@ -96,17 +100,211 @@ QImage halveNormalImage(const QImage& source)
     return result;
 }
 
+double besselI0(double x)
+{
+    double sum = 1.0, term = 1.0;
+    const double halfX = x * 0.5;
+    for (int k = 1; k <= 12; ++k) {
+        term *= (halfX * halfX) / double(k * k);
+        sum += term;
+        if (term < 1e-12) break;
+    }
+    return sum;
+}
+
+double sinc(double x)
+{
+    if (std::abs(x) < 1e-8) return 1.0;
+    const double px = 3.14159265358979323846 * x;
+    return std::sin(px) / px;
+}
+
+double evalMipKernel(double dist, double radius, const QString& filterName, double strength)
+{
+    const double ad = std::abs(dist);
+    if (ad >= radius) return 0.0;
+    if (filterName == QLatin1String("Lanczos")) {
+        return sinc(ad) * sinc(ad / radius);
+    }
+    if (filterName == QLatin1String("Blur")) {
+        const double sigma = 0.85 + strength * 0.9;
+        return std::exp(-0.5 * (ad * ad) / (sigma * sigma));
+    }
+    // "Nice" (Kaiser windowed-sinc, alpha = 4.0) — also used as base for Sharpen*
+    const double t = ad / radius;
+    const double alpha = 4.0;
+    const double kaiser = besselI0(alpha * std::sqrt(std::max(0.0, 1.0 - t * t))) / besselI0(alpha);
+    return sinc(ad) * kaiser;
+}
+
+int wrapOrClamp(int coord, int size, bool clamp)
+{
+    if (size <= 1) return 0;
+    if (clamp) return std::clamp(coord, 0, size - 1);
+    int r = coord % size;
+    return r < 0 ? (r + size) : r;
+}
+
+QImage downsampleFiltered(const QImage& source, const DdsWriteOptions& opts)
+{
+    const QString& f = opts.mipFilter;
+    if (f.isEmpty() || f == QLatin1String("Box")) {
+        return opts.normalMapMips ? halveNormalImage(source) : halveImage(source);
+    }
+
+    const int srcW = source.width();
+    const int srcH = source.height();
+    const int dstW = qMax(1, srcW / 2);
+    const int dstH = qMax(1, srcH / 2);
+    const double radius = (f == QLatin1String("Blur")) ? 2.5 : 3.0;
+    const double strength = std::clamp(double(opts.mipFilterStrength), 0.0, 1.0);
+
+    // Separable horizontal pass: srcW x srcH -> dstW x srcH (float RGBA)
+    std::vector<float> tmp(size_t(dstW) * size_t(srcH) * 4, 0.0f);
+    const double scaleX = double(srcW) / double(dstW);
+    for (int dx = 0; dx < dstW; ++dx) {
+        const double center = (dx + 0.5) * scaleX - 0.5;
+        const int left = int(std::floor(center - radius * scaleX));
+        const int right = int(std::ceil(center + radius * scaleX));
+        std::vector<std::pair<int, double>> taps;
+        double wSum = 0.0;
+        for (int sx = left; sx <= right; ++sx) {
+            const double w = evalMipKernel((sx - center) / scaleX, radius, f, strength);
+            if (std::abs(w) > 1e-6) {
+                taps.emplace_back(wrapOrClamp(sx, srcW, opts.clampU), w);
+                wSum += w;
+            }
+        }
+        const double invW = (std::abs(wSum) > 1e-8) ? (1.0 / wSum) : 1.0;
+        for (int y = 0; y < srcH; ++y) {
+            const uchar* row = source.constScanLine(y);
+            float* dst = tmp.data() + (size_t(y) * size_t(dstW) + size_t(dx)) * 4;
+            double acc[4] = {0.0, 0.0, 0.0, 0.0};
+            for (const auto& [sx, w] : taps) {
+                const uchar* px = row + sx * 4;
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+            }
+            for (int c = 0; c < 4; ++c) dst[c] = float(acc[c] * invW);
+        }
+    }
+
+    // Separable vertical pass: dstW x srcH -> dstW x dstH
+    QImage result(dstW, dstH, QImage::Format_RGBA8888);
+    const double scaleY = double(srcH) / double(dstH);
+    for (int dy = 0; dy < dstH; ++dy) {
+        const double center = (dy + 0.5) * scaleY - 0.5;
+        const int top = int(std::floor(center - radius * scaleY));
+        const int bottom = int(std::ceil(center + radius * scaleY));
+        std::vector<std::pair<int, double>> taps;
+        double wSum = 0.0;
+        for (int sy = top; sy <= bottom; ++sy) {
+            const double w = evalMipKernel((sy - center) / scaleY, radius, f, strength);
+            if (std::abs(w) > 1e-6) {
+                taps.emplace_back(wrapOrClamp(sy, srcH, opts.clampV), w);
+                wSum += w;
+            }
+        }
+        const double invW = (std::abs(wSum) > 1e-8) ? (1.0 / wSum) : 1.0;
+        uchar* outRow = result.scanLine(dy);
+        for (int dx = 0; dx < dstW; ++dx) {
+            double acc[4] = {0.0, 0.0, 0.0, 0.0};
+            for (const auto& [sy, w] : taps) {
+                const float* px = tmp.data() + (size_t(sy) * size_t(dstW) + size_t(dx)) * 4;
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+            }
+            if (opts.normalMapMips) {
+                float nx = float(acc[0] * invW / 255.0 * 2.0 - 1.0);
+                float ny = float(acc[1] * invW / 255.0 * 2.0 - 1.0);
+                float nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 1e-6f) { nx /= len; ny /= len; }
+                outRow[dx * 4]     = uchar(std::lround(std::clamp(nx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+                outRow[dx * 4 + 1] = uchar(std::lround(std::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+                outRow[dx * 4 + 2] = uchar(std::clamp(int(std::lround(acc[2] * invW)), 0, 255));
+                outRow[dx * 4 + 3] = uchar(std::clamp(int(std::lround(acc[3] * invW)), 0, 255));
+            } else {
+                for (int c = 0; c < 4; ++c)
+                    outRow[dx * 4 + c] = uchar(std::clamp(int(std::lround(acc[c] * invW)), 0, 255));
+            }
+        }
+    }
+
+    // Optional post-downsample unsharp mask for Sharpen Soft / Medium / Strong
+    double sharpAmt = 0.0;
+    if (f == QLatin1String("Sharpen Soft")) sharpAmt = 0.25 * (0.5 + strength);
+    else if (f == QLatin1String("Sharpen Medium")) sharpAmt = 0.50 * (0.5 + strength);
+    else if (f == QLatin1String("Sharpen Strong")) sharpAmt = 0.85 * (0.5 + strength);
+    if (sharpAmt > 0.0 && dstW >= 3 && dstH >= 3 && !opts.normalMapMips) {
+        const QImage copy = result.copy();
+        for (int y = 0; y < dstH; ++y) {
+            const uchar* rUp = copy.constScanLine(wrapOrClamp(y - 1, dstH, opts.clampV));
+            const uchar* rMid = copy.constScanLine(y);
+            const uchar* rDn = copy.constScanLine(wrapOrClamp(y + 1, dstH, opts.clampV));
+            uchar* out = result.scanLine(y);
+            for (int x = 0; x < dstW; ++x) {
+                const int xl = wrapOrClamp(x - 1, dstW, opts.clampU) * 4;
+                const int xm = x * 4;
+                const int xr = wrapOrClamp(x + 1, dstW, opts.clampU) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const double blur = (rUp[xm + c] + rDn[xm + c] + rMid[xl + c] + rMid[xr + c]) * 0.25;
+                    const double v = rMid[xm + c] + sharpAmt * (rMid[xm + c] - blur);
+                    out[xm + c] = uchar(std::clamp(int(std::lround(v)), 0, 255));
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // Folds normal-map variance into the roughness (R) mip chain. Each normal mip
 // is the plain average of decoded unit vectors; the shortening of that average
 // measures how much normal detail the level lost, and that lost detail becomes
 // roughness: alpha'^2 = alpha^2 + (1 - |avg N|), r = sqrt(alpha). Offline and
 // physically motivated — the runtime then needs only its screen-space
 // specular AA.
-void applyToksvigToMips(QVector<QImage>& mips, const QImage& normalMap)
+// Channel-independent bilinear resize without premultiplied-alpha RGB destruction.
+QImage resizeRgbaIndependent(const QImage& src, int dstW, int dstH)
+{
+    const QImage rgba = (src.format() == QImage::Format_RGBA8888) ? src : src.convertToFormat(QImage::Format_RGBA8888);
+    if (rgba.width() == dstW && rgba.height() == dstH)
+        return rgba;
+    QImage out(dstW, dstH, QImage::Format_RGBA8888);
+    const float sx = float(rgba.width()) / float(qMax(1, dstW));
+    const float sy = float(rgba.height()) / float(qMax(1, dstH));
+    for (int y = 0; y < dstH; ++y) {
+        const float fy = (y + 0.5f) * sy - 0.5f;
+        const int y0 = qBound(0, int(std::floor(fy)), rgba.height() - 1);
+        const int y1 = qBound(0, y0 + 1, rgba.height() - 1);
+        const float wy = qBound(0.0f, fy - float(y0), 1.0f);
+        const uchar* r0 = rgba.constScanLine(y0);
+        const uchar* r1 = rgba.constScanLine(y1);
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < dstW; ++x) {
+            const float fx = (x + 0.5f) * sx - 0.5f;
+            const int x0 = qBound(0, int(std::floor(fx)), rgba.width() - 1);
+            const int x1 = qBound(0, x0 + 1, rgba.width() - 1);
+            const float wx = qBound(0.0f, fx - float(x0), 1.0f);
+            for (int c = 0; c < 4; ++c) {
+                const float top = r0[x0 * 4 + c] * (1.0f - wx) + r0[x1 * 4 + c] * wx;
+                const float bot = r1[x0 * 4 + c] * (1.0f - wx) + r1[x1 * 4 + c] * wx;
+                dst[x * 4 + c] = uchar(std::clamp(int(std::lround(top * (1.0f - wy) + bot * wy)), 0, 255));
+            }
+        }
+    }
+    return out;
+}
+
+void applyToksvigToMips(QVector<QImage>& mips, const QImage& normalMap, int roughnessChannel = 0)
 {
     if (mips.size() < 2 || normalMap.isNull()) return;
-    const QImage baseNormal = normalMap.convertToFormat(QImage::Format_RGBA8888)
-        .scaled(mips.first().width(), mips.first().height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const int ch = qBound(0, roughnessChannel, 3);
+    const QImage baseNormal = resizeRgbaIndependent(normalMap, mips.first().width(), mips.first().height());
     // Decode to float vectors once; Z is reconstructed from XY so a packed
     // blue channel (height) cannot poison the variance estimate.
     int width = baseNormal.width(), height = baseNormal.height();
@@ -146,10 +344,10 @@ void applyToksvigToMips(QVector<QImage>& mips, const QImage& normalMap)
                 const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
                 const float variance = qMax(0.0f, 1.0f - length);
                 if (variance <= 0.0f) continue;
-                const float rough = line[x * 4] / 255.0f;
+                const float rough = line[x * 4 + ch] / 255.0f;
                 const float alpha = rough * rough;
                 const float combined = std::sqrt(std::sqrt(qMin(1.0f, alpha * alpha + variance)));
-                line[x * 4] = uchar(std::lround(qBound(0.0f, combined, 1.0f) * 255.0f));
+                line[x * 4 + ch] = uchar(std::lround(qBound(0.0f, combined, 1.0f) * 255.0f));
             }
         }
     }
@@ -201,14 +399,14 @@ int bytesPerBlock(DdsFormat format)
 
 void encodersInitialized()
 {
-    static bool initialized = false;
-    if (initialized) return;
-    rgbcx::init();
-    bc7enc_compress_block_init();
-    initialized = true;
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        rgbcx::init();
+        bc7enc_compress_block_init();
+    });
 }
 
-QByteArray encodeMipLevel(const QImage& mip, DdsFormat format)
+QByteArray encodeMipLevel(const QImage& mip, DdsFormat format, const QString& encodingQuality = QStringLiteral("Normal"))
 {
     const QImage source = mip.convertToFormat(QImage::Format_RGBA8888);
     if (format == DdsFormat::R8) {
@@ -244,41 +442,73 @@ QByteArray encodeMipLevel(const QImage& mip, DdsFormat format)
 
     bc7enc_compress_block_params bc7Params;
     bc7enc_compress_block_params_init(&bc7Params);
+    if (format == DdsFormat::Bc7)
+        bc7enc_compress_block_params_init_linear_weights(&bc7Params);
+    if (encodingQuality == QLatin1String("Fast")) {
+        bc7Params.m_uber_level = 0;
+        bc7Params.m_max_partitions_mode = 16;
+    } else if (encodingQuality == QLatin1String("High")) {
+        bc7Params.m_uber_level = 4;
+    } else {
+        bc7Params.m_uber_level = 1;
+    }
 
     const int blocksX = (source.width() + 3) / 4;
     const int blocksY = (source.height() + 3) / 4;
-    QByteArray data(blocksX * blocksY * bytesPerBlock(format), Qt::Uninitialized);
-    quint8 blockPixels[16 * 4];
-    for (int by = 0; by < blocksY; ++by) {
-        for (int bx = 0; bx < blocksX; ++bx) {
-            // Gather a 4x4 block, clamping at the edges.
-            for (int py = 0; py < 4; ++py) {
-                const int y = qMin(by * 4 + py, source.height() - 1);
-                const uchar* line = source.constScanLine(y);
-                for (int px = 0; px < 4; ++px) {
-                    const int x = qMin(bx * 4 + px, source.width() - 1);
-                    std::memcpy(blockPixels + (py * 4 + px) * 4, line + x * 4, 4);
+    const int blockStride = bytesPerBlock(format);
+    QByteArray data(blocksX * blocksY * blockStride, Qt::Uninitialized);
+    char* outBase = data.data();
+    const int srcWidth = source.width();
+    const int srcHeight = source.height();
+
+    const auto encodeRows = [&](int yStart, int yEnd) {
+        quint8 blockPixels[16 * 4];
+        for (int by = yStart; by < yEnd; ++by) {
+            for (int bx = 0; bx < blocksX; ++bx) {
+                // Gather a 4x4 block, clamping at the edges.
+                for (int py = 0; py < 4; ++py) {
+                    const int y = qMin(by * 4 + py, srcHeight - 1);
+                    const uchar* line = source.constScanLine(y);
+                    for (int px = 0; px < 4; ++px) {
+                        const int x = qMin(bx * 4 + px, srcWidth - 1);
+                        std::memcpy(blockPixels + (py * 4 + px) * 4, line + x * 4, 4);
+                    }
+                }
+                char* block = outBase + (by * blocksX + bx) * blockStride;
+                switch (format) {
+                case DdsFormat::Bc1:
+                    rgbcx::encode_bc1(rgbcx::MAX_LEVEL, block, blockPixels, false, false);
+                    break;
+                case DdsFormat::Bc4:
+                    rgbcx::encode_bc4(block, blockPixels, 4);
+                    break;
+                case DdsFormat::Bc5:
+                    rgbcx::encode_bc5(block, blockPixels, 0, 1, 4);
+                    break;
+                case DdsFormat::Bc7:
+                case DdsFormat::Bc7Srgb:
+                    bc7enc_compress_block(block, blockPixels, &bc7Params);
+                    break;
+                default:
+                    break;
                 }
             }
-            char* block = data.data() + (by * blocksX + bx) * bytesPerBlock(format);
-            switch (format) {
-            case DdsFormat::Bc1:
-                rgbcx::encode_bc1(rgbcx::MAX_LEVEL, block, blockPixels, false, false);
-                break;
-            case DdsFormat::Bc4:
-                rgbcx::encode_bc4(block, blockPixels, 4);
-                break;
-            case DdsFormat::Bc5:
-                rgbcx::encode_bc5(block, blockPixels, 0, 1, 4);
-                break;
-            case DdsFormat::Bc7:
-            case DdsFormat::Bc7Srgb:
-                bc7enc_compress_block(block, blockPixels, &bc7Params);
-                break;
-            default:
-                break;
-            }
         }
+    };
+
+    const int hwThreads = int(std::max(1u, std::thread::hardware_concurrency()));
+    const int threadCount = (blocksX * blocksY >= 256) ? std::min(blocksY, hwThreads) : 1;
+    if (threadCount <= 1) {
+        encodeRows(0, blocksY);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(size_t(threadCount));
+        for (int t = 0; t < threadCount; ++t) {
+            const int yStart = (blocksY * t) / threadCount;
+            const int yEnd = (blocksY * (t + 1)) / threadCount;
+            workers.emplace_back([&, yStart, yEnd] { encodeRows(yStart, yEnd); });
+        }
+        for (std::thread& worker : workers) worker.join();
     }
     return data;
 }
@@ -299,6 +529,16 @@ bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     bool generateMips, QString* error, const QImage& toksvigNormal,
     bool normalMapMips)
 {
+    DdsWriteOptions opts;
+    opts.generateMips = generateMips;
+    opts.toksvigNormal = toksvigNormal;
+    opts.normalMapMips = normalMapMips;
+    return saveDds(image, filePath, format, opts, error);
+}
+
+bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
+    const DdsWriteOptions& options, QString* error)
+{
     if (image.isNull()) {
         if (error) *error = QStringLiteral("There is no composed image to export.");
         return false;
@@ -306,13 +546,48 @@ bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     encodersInitialized();
 
     QVector<QImage> mips;
+    const bool isSrgbFmt = (format == DdsFormat::Bc7Srgb || format == DdsFormat::Rgba8Srgb);
     mips.append(image.convertToFormat(QImage::Format_RGBA8888));
-    if (generateMips) {
-        while (mips.last().width() > 1 || mips.last().height() > 1)
-            mips.append(normalMapMips
-                ? halveNormalImage(mips.last())
-                : halveImage(mips.last()));
-        applyToksvigToMips(mips, toksvigNormal);
+    if (options.generateMips) {
+        if (isSrgbFmt) {
+            auto srgbToLin8 = [](uchar v) -> uchar {
+                const float s = float(v) / 255.0f;
+                const float l = (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+                return uchar(std::clamp(int(std::lround(l * 255.0f)), 0, 255));
+            };
+            auto linToSrgb8 = [](uchar v) -> uchar {
+                const float l = float(v) / 255.0f;
+                const float s = (l <= 0.0031308f) ? (l * 12.92f) : (1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f);
+                return uchar(std::clamp(int(std::lround(s * 255.0f)), 0, 255));
+            };
+            QImage linCur = mips.first().copy();
+            for (int y = 0; y < linCur.height(); ++y) {
+                uchar* row = linCur.scanLine(y);
+                for (int x = 0; x < linCur.width(); ++x) {
+                    row[x * 4 + 0] = srgbToLin8(row[x * 4 + 0]);
+                    row[x * 4 + 1] = srgbToLin8(row[x * 4 + 1]);
+                    row[x * 4 + 2] = srgbToLin8(row[x * 4 + 2]);
+                }
+            }
+            while (linCur.width() > 1 || linCur.height() > 1) {
+                linCur = downsampleFiltered(linCur, options);
+                QImage srgbMip = linCur.copy();
+                for (int y = 0; y < srgbMip.height(); ++y) {
+                    uchar* row = srgbMip.scanLine(y);
+                    for (int x = 0; x < srgbMip.width(); ++x) {
+                        row[x * 4 + 0] = linToSrgb8(row[x * 4 + 0]);
+                        row[x * 4 + 1] = linToSrgb8(row[x * 4 + 1]);
+                        row[x * 4 + 2] = linToSrgb8(row[x * 4 + 2]);
+                    }
+                }
+                mips.append(std::move(srgbMip));
+            }
+            applyToksvigToMips(mips, options.toksvigNormal, options.toksvigRoughnessChannel);
+        } else {
+            while (mips.last().width() > 1 || mips.last().height() > 1)
+                mips.append(downsampleFiltered(mips.last(), options));
+            applyToksvigToMips(mips, options.toksvigNormal, options.toksvigRoughnessChannel);
+        }
     }
 
     QSaveFile file(filePath);
@@ -353,7 +628,7 @@ bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
         stream << dxgiFormat(format) << quint32(3) << quint32(0) << quint32(1) << quint32(0); // DX10 block
 
     for (const QImage& mip : mips) {
-        const QByteArray data = encodeMipLevel(mip, format);
+        const QByteArray data = encodeMipLevel(mip, format, options.encodingQuality);
         if (file.write(data) != data.size()) {
             if (error) *error = file.errorString();
             return false;

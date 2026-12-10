@@ -1,15 +1,18 @@
 #include "mainwindow.h"
 
 #include "colorpicker.h"
+#include "colorrampwidget.h"
 #include "convertworkspace.h"
 #include "disclosureicon.h"
 #include "dragnumericedit.h"
 #include "mainwindow_detail.h"
 #include "materialpreviewwidget.h"
+#include "openpbrinputcard.h"
 #include "previewenvironmentsettings.h"
 #include "texturearchive.h"
 #include "texturebrowserdialog.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "upscaler.h"
 #include "wheelfocusguard.h"
 
@@ -24,6 +27,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QUrl>
 #include <QComboBox>
 #include <QCompleter>
@@ -46,16 +50,20 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTabBar>
 #include <QScrollBar>
 #include <QSet>
 #include <QSettings>
+#include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QStatusBar>
+#include <QStyledItemDelegate>
 #include <QStandardPaths>
 #include <QStringListModel>
 #include <QHeaderView>
@@ -121,7 +129,7 @@ QString autosaveFileName(const QString& fileName)
 } // namespace
 
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     : QMainWindow(parent)
 {
     QSettings settings;
@@ -155,7 +163,7 @@ MainWindow::MainWindow(QWidget* parent)
     });
     buildWindow();
     buildMenus();
-    rebuildWorkspace();
+    if (!deferInitialWorkspace) rebuildWorkspace();
     updateWindowTitle();
     statusBar()->showMessage(tr("Ready"));
     connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool clean) {
@@ -170,14 +178,19 @@ void MainWindow::buildWindow()
     setMinimumSize(1050, 650);
 
     auto* central = new QWidget(this);
+    central->setObjectName(QStringLiteral("MainCanvas"));
     auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(5, 5, 5, 5);
-    root->setSpacing(5);
+    root->setContentsMargins(3, 3, 3, 3);
+    root->setSpacing(3);
+
+    auto* topRow = new QHBoxLayout();
+    topRow->setContentsMargins(0, 0, 0, 0);
+    topRow->setSpacing(3);
 
     auto* topBar = new QFrame(central);
     topBar->setObjectName(QStringLiteral("TopBar"));
     auto* top = new QHBoxLayout(topBar);
-    top->setContentsMargins(9, 5, 9, 5);
+    top->setContentsMargins(7, 5, 7, 5);
     // Workspace switcher: the Material Editor edits one .pbrm; the Material
     // Converter runs the FO4/FO76 batch pipeline (docs/FO4-Conversion.md).
     // The converter row is added by setConverterAvailable() only while the
@@ -196,73 +209,790 @@ void MainWindow::buildWindow()
     modeSeparator->setFrameShadow(QFrame::Sunken);
     top->addWidget(modeSeparator);
     m_workspaceModeSeparator = modeSeparator;
-    top->addWidget(new QLabel(tr("Shader"), topBar));
-    m_shaderCombo = new QComboBox(topBar);
-    m_shaderCombo->addItems(Pbr::shaderModeNames());
-    for (int index = 0; index < m_shaderCombo->count(); ++index) {
-        const auto mode = Pbr::shaderModeFromName(m_shaderCombo->itemText(index));
-        m_shaderCombo->setItemData(index, Pbr::shaderModeDescription(mode), Qt::ToolTipRole);
+
+    class MultiSelectTabBar final : public QTabBar {
+    public:
+        using QTabBar::QTabBar;
+        QList<int> selectedIndices() const {
+            QSet<int> all = m_selected;
+            if (currentIndex() >= 0 && currentIndex() < count())
+                all.insert(currentIndex());
+            QList<int> list(all.cbegin(), all.cend());
+            std::sort(list.begin(), list.end());
+            return list;
+        }
+        bool isTabMultiSelected(int index) const {
+            return m_selected.contains(index) || index == currentIndex();
+        }
+        void clearSecondarySelection() {
+            m_selected.clear();
+            syncTabColors();
+            update();
+        }
+        void syncTabColors() {
+            for (int i = 0; i < count(); ++i) {
+                if (i == currentIndex())
+                    setTabTextColor(i, QColor(0xff, 0xaa, 0x40));
+                else if (m_selected.contains(i))
+                    setTabTextColor(i, QColor(0xe0, 0x6c, 0x44));
+                else
+                    setTabTextColor(i, QColor());
+            }
+        }
+    protected:
+        void tabInserted(int index) override {
+            QTabBar::tabInserted(index);
+            m_selected.clear();
+            syncTabColors();
+        }
+        void tabRemoved(int index) override {
+            QTabBar::tabRemoved(index);
+            m_selected.clear();
+            syncTabColors();
+        }
+        void mousePressEvent(QMouseEvent* e) override {
+            if (e->button() == Qt::LeftButton) {
+                const int idx = tabAt(e->position().toPoint());
+                if (idx >= 0) {
+                    if (e->modifiers() & Qt::ControlModifier) {
+                        if (currentIndex() >= 0) m_selected.insert(currentIndex());
+                        if (m_selected.contains(idx) && idx != currentIndex())
+                            m_selected.remove(idx);
+                        else
+                            m_selected.insert(idx);
+                        syncTabColors();
+                        update();
+                        e->accept();
+                        return;
+                    }
+                    if (e->modifiers() & Qt::ShiftModifier && currentIndex() >= 0) {
+                        m_selected.clear();
+                        const int lo = std::min(currentIndex(), idx);
+                        const int hi = std::max(currentIndex(), idx);
+                        for (int i = lo; i <= hi; ++i) m_selected.insert(i);
+                        syncTabColors();
+                        update();
+                        e->accept();
+                        return;
+                    }
+                    m_selected.clear();
+                    m_selected.insert(idx);
+                }
+            }
+            QTabBar::mousePressEvent(e);
+            syncTabColors();
+        }
+        void paintEvent(QPaintEvent* e) override {
+            QTabBar::paintEvent(e);
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            for (int i : m_selected) {
+                if (i == currentIndex() || i < 0 || i >= count()) continue;
+                const QRectF r = QRectF(tabRect(i)).adjusted(0.5, 0.5, -0.5, -0.5);
+                p.setPen(QPen(QColor(0x4f, 0x79, 0xa6), 1.0));
+                p.setBrush(QColor(0x2d, 0x48, 0x66, 55));
+                p.drawRoundedRect(r, 4.0, 4.0);
+            }
+        }
+    private:
+        QSet<int> m_selected;
+    };
+
+    auto* multiTabBar = new MultiSelectTabBar(topBar);
+    m_documentTabs = multiTabBar;
+    m_documentTabs->setObjectName(QStringLiteral("DocumentTabs"));
+    m_documentTabs->setTabsClosable(false);
+    m_documentTabs->setMovable(true);
+    m_documentTabs->setExpanding(false);
+    m_documentTabs->setElideMode(Qt::ElideRight);
+    m_documentTabs->setUsesScrollButtons(true);
+    m_documentTabs->setDrawBase(false);
+    m_documentTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    top->addWidget(m_documentTabs, 0);
+
+    constexpr int kTopActionHeight = 26;
+    m_newTabButton = new QToolButton(topBar);
+    m_newTabButton->setObjectName(QStringLiteral("NewTabButton"));
+    m_newTabButton->setFixedSize(kTopActionHeight, kTopActionHeight);
+    {
+        QPixmap plusPm(28, 28);
+        plusPm.setDevicePixelRatio(2.0);
+        plusPm.fill(Qt::transparent);
+        QPainter pp(&plusPm);
+        pp.setRenderHint(QPainter::Antialiasing, true);
+        pp.setPen(QPen(QColor(0xd8, 0xdc, 0xe4), 1.7, Qt::SolidLine, Qt::RoundCap));
+        pp.drawLine(QPointF(7.0, 2.5), QPointF(7.0, 11.5));
+        pp.drawLine(QPointF(2.5, 7.0), QPointF(11.5, 7.0));
+        m_newTabButton->setIcon(QIcon(plusPm));
+        m_newTabButton->setIconSize(QSize(14, 14));
     }
-    m_shaderCombo->setMinimumWidth(230);
-    top->addWidget(m_shaderCombo);
-    auto* templates = new QPushButton(topBar);
+    m_newTabButton->setToolTip(tr("New OpenPBR material tab (Ctrl+N)"));
+    top->addWidget(m_newTabButton, 0, Qt::AlignVCenter);
+    top->addStretch(1);
+    topRow->addWidget(topBar, 1);
+
+    auto* actionsSegment = new QFrame(central);
+    actionsSegment->setObjectName(QStringLiteral("TopBar"));
+    auto* actionsRow = new QHBoxLayout(actionsSegment);
+    actionsRow->setContentsMargins(7, 5, 7, 5);
+    actionsRow->setSpacing(6);
+
+    m_compileButton = new QPushButton(actionsSegment);
+    m_compileButton->setObjectName(QStringLiteral("CompileButton"));
+    m_compileButton->setFixedHeight(kTopActionHeight);
+    m_compileButton->setText(tr("Compile…"));
+    m_compileButton->setToolTip(tr("Compile / Auto-Pack material into optimal BC4/BC5/BC7 .dds + v7 .pbrm (Ctrl+Shift+B)."));
+    connect(m_compileButton, &QPushButton::clicked, this, [this] {
+        if (isCompiledReadOnly()) decompileToSourceDialog();
+        else showCompileDialog();
+    });
+    actionsRow->addWidget(m_compileButton);
+
+    auto* templates = new QPushButton(actionsSegment);
     templates->setObjectName(QStringLiteral("TemplatesButton"));
+    templates->setFixedHeight(kTopActionHeight);
     templates->setText(tr("Templates"));
-    templates->setToolTip(tr("Start a new material from practical shader and fallback defaults."));
+    templates->setToolTip(tr("Start a new OpenPBR material from practical preset defaults."));
     auto* templateMenu = new QMenu(templates);
     for (const QString& name : materialTemplateNames())
         templateMenu->addAction(name, this, [this, name] { applyMaterialTemplate(name); });
     templates->setMenu(templateMenu);
-    top->addWidget(templates);
-    top->addStretch();
-    m_search = new QLineEdit(topBar);
+    actionsRow->addWidget(templates);
+    topRow->addWidget(actionsSegment, 0);
+    root->addLayout(topRow);
+
+    m_splitter = new QSplitter(Qt::Horizontal, central);
+    m_splitter->setHandleWidth(3);
+
+    // Left pane: .pbrm / .pbrmsrc folder-tree Material Browser (collapsible via splitter)
+    auto* browserPanel = new QFrame(m_splitter);
+    browserPanel->setObjectName(QStringLiteral("SidePanel"));
+    auto* browserLayout = new QVBoxLayout(browserPanel);
+    browserLayout->setContentsMargins(6, 6, 6, 6);
+    browserLayout->setSpacing(6);
+    auto* browserHead = new QHBoxLayout();
+    browserHead->setContentsMargins(0, 0, 0, 0);
+    browserHead->setSpacing(6);
+    auto* browserTitle = new QLabel(tr("Materials"), browserPanel);
+    browserTitle->setObjectName(QStringLiteral("SectionTitle"));
+    auto* browserFolderBtn = new QToolButton(browserPanel);
+    browserFolderBtn->setText(tr("Folder…"));
+    browserFolderBtn->setToolTip(tr("Choose root folder for the material browser."));
+    browserHead->addWidget(browserTitle, 1);
+    browserHead->addWidget(browserFolderBtn);
+    browserLayout->addLayout(browserHead);
+
+    m_browserRootLabel = new QLabel(browserPanel);
+    m_browserRootLabel->setObjectName(QStringLiteral("Muted"));
+    m_browserRootLabel->setWordWrap(false);
+    browserLayout->addWidget(m_browserRootLabel);
+
+    m_browserFilter = new QLineEdit(browserPanel);
+    m_browserFilter->setPlaceholderText(tr("Filter .pbrm / .pbrmsrc…"));
+    m_browserFilter->setClearButtonEnabled(true);
+    browserLayout->addWidget(m_browserFilter);
+
+    class MaterialBrowserTree final : public QTreeWidget {
+    public:
+        using QTreeWidget::QTreeWidget;
+    protected:
+        QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override {
+            QList<QUrl> urls;
+            for (const QTreeWidgetItem* it : items) {
+                const QString p = it ? it->data(0, Qt::UserRole).toString() : QString();
+                if (!p.isEmpty() && QFileInfo(p).isFile())
+                    urls.append(QUrl::fromLocalFile(p));
+            }
+            if (urls.isEmpty()) return nullptr;
+            auto* md = new QMimeData();
+            md->setUrls(urls);
+            return md;
+        }
+    };
+    class BlenderSelectionDelegate final : public QStyledItemDelegate {
+    public:
+        explicit BlenderSelectionDelegate(QTreeWidget* tree) : QStyledItemDelegate(tree), m_tree(tree) {}
+        QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+            QWidget* ed = QStyledItemDelegate::createEditor(parent, option, index);
+            if (auto* le = qobject_cast<QLineEdit*>(ed)) {
+                le->setStyleSheet(QStringLiteral(
+                    "QLineEdit { background: #1e2024; color: #ffaa40; border: 1px solid #4f79a6; border-radius: 3px; padding: 0px 3px; min-height: 0px; }"));
+            }
+            return ed;
+        }
+        void setEditorData(QWidget* editor, const QModelIndex& index) const override {
+            QStyledItemDelegate::setEditorData(editor, index);
+            if (auto* le = qobject_cast<QLineEdit*>(editor)) {
+                const QString text = index.data(Qt::DisplayRole).toString();
+                le->setText(text);
+                const int dot = text.lastIndexOf(QLatin1Char('.'));
+                if (dot > 0)
+                    QTimer::singleShot(0, le, [le, dot] { le->setSelection(0, dot); });
+                else
+                    QTimer::singleShot(0, le, [le] { le->selectAll(); });
+            }
+        }
+        void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+            QStyleOptionViewItem opt(option);
+            initStyleOption(&opt, index);
+            if (opt.state & QStyle::State_Selected) {
+                const bool isPrimary = (m_tree && index == m_tree->currentIndex());
+                painter->save();
+                painter->fillRect(opt.rect, QColor(0x2d, 0x48, 0x66));
+                painter->setPen(isPrimary ? QColor(0xff, 0xaa, 0x40) : QColor(0xe0, 0x6c, 0x44));
+                painter->setFont(opt.font);
+                const QRect textRect = opt.rect.adjusted(4, 0, -4, 0);
+                const QString elided = painter->fontMetrics().elidedText(opt.text, Qt::ElideRight, textRect.width());
+                painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+                painter->restore();
+                return;
+            }
+            QStyledItemDelegate::paint(painter, opt, index);
+        }
+    private:
+        QTreeWidget* m_tree = nullptr;
+    };
+
+    m_materialBrowser = new MaterialBrowserTree(browserPanel);
+    m_materialBrowser->setHeaderHidden(true);
+    m_materialBrowser->setUniformRowHeights(true);
+    m_materialBrowser->setIndentation(14);
+    m_materialBrowser->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_materialBrowser->setDragEnabled(true);
+    m_materialBrowser->setDragDropMode(QAbstractItemView::DragOnly);
+    m_materialBrowser->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    auto* browserDelegate = new BlenderSelectionDelegate(m_materialBrowser);
+    m_materialBrowser->setItemDelegate(browserDelegate);
+    m_materialBrowser->setStyleSheet(QStringLiteral("QTreeWidget::item:selected { background: #2d4866; }"));
+    m_materialBrowser->setContextMenuPolicy(Qt::CustomContextMenu);
+    browserLayout->addWidget(m_materialBrowser, 1);
+
+    const QString savedBrowserRoot = QSettings().value(QStringLiteral("Browser/rootFolder")).toString();
+    if (!savedBrowserRoot.isEmpty() && QDir(savedBrowserRoot).exists()) {
+        m_browserRoot = savedBrowserRoot;
+    } else if (!m_recentDirectory.isEmpty() && QDir(m_recentDirectory).exists()) {
+        m_browserRoot = m_recentDirectory;
+    }
+    connect(browserFolderBtn, &QToolButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose Material Browser Folder"), m_browserRoot);
+        if (dir.isEmpty()) return;
+        m_browserRoot = QDir::fromNativeSeparators(dir);
+        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        rebuildMaterialBrowser();
+    });
+    m_browserWatcher = new QFileSystemWatcher(this);
+    m_browserReloadTimer = new QTimer(this);
+    m_browserReloadTimer->setSingleShot(true);
+    m_browserReloadTimer->setInterval(250);
+    connect(m_browserWatcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        m_browserReloadTimer->start();
+    });
+    connect(m_browserReloadTimer, &QTimer::timeout, this, &MainWindow::rebuildMaterialBrowser);
+    auto* browserRefreshShortcut = new QShortcut(QKeySequence::Refresh, m_materialBrowser);
+    browserRefreshShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(browserRefreshShortcut, &QShortcut::activated, this, &MainWindow::rebuildMaterialBrowser);
+
+    const auto renameBrowserItem = [this](QTreeWidgetItem* item) {
+        if (!item) return;
+        const QString oldPath = item->data(0, Qt::UserRole).toString();
+        if (oldPath.isEmpty() || !QFileInfo::exists(oldPath)) return;
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        m_materialBrowser->editItem(item, 0);
+    };
+
+    connect(browserDelegate, &QAbstractItemDelegate::commitData, this, [this](QWidget* editor) {
+        QTreeWidgetItem* item = m_materialBrowser ? m_materialBrowser->currentItem() : nullptr;
+        auto* le = qobject_cast<QLineEdit*>(editor);
+        if (!item || !le) return;
+        item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+        const QString oldPath = item->data(0, Qt::UserRole).toString();
+        if (oldPath.isEmpty()) return;
+        const QFileInfo fi(oldPath);
+        if (!fi.exists()) return;
+        const bool isFile = fi.isFile();
+        const QString origExt = isFile ? (QLatin1Char('.') + fi.suffix()) : QString();
+        QString newName = le->text().trimmed();
+        if (newName.isEmpty()) {
+            item->setText(0, fi.fileName());
+            return;
+        }
+        if (isFile && !origExt.isEmpty() && !newName.endsWith(origExt, Qt::CaseInsensitive))
+            newName += origExt;
+        const QString newPath = QDir::fromNativeSeparators(fi.absoluteDir().filePath(newName));
+        if (QString::compare(QDir::fromNativeSeparators(oldPath), newPath, Qt::CaseInsensitive) == 0) {
+            item->setText(0, fi.fileName());
+            return;
+        }
+        if (QFileInfo::exists(newPath)) {
+            item->setText(0, fi.fileName());
+            statusBar()->showMessage(tr("Rename failed: \"%1\" already exists.").arg(newName), 4000);
+            return;
+        }
+        const bool renamed = isFile
+            ? QFile::rename(oldPath, newPath)
+            : fi.absoluteDir().rename(fi.fileName(), newName);
+        if (!renamed) {
+            item->setText(0, fi.fileName());
+            statusBar()->showMessage(tr("Could not rename \"%1\".").arg(fi.fileName()), 4000);
+            return;
+        }
+        item->setText(0, newName);
+        item->setData(0, Qt::UserRole, newPath);
+        const QString oldNorm = QDir::fromNativeSeparators(oldPath);
+        const QString oldPrefix = oldNorm + QLatin1Char('/');
+        auto remapPath = [&](QString& p) {
+            const QString norm = QDir::fromNativeSeparators(p);
+            if (isFile && QString::compare(norm, oldNorm, Qt::CaseInsensitive) == 0) {
+                p = newPath;
+                return true;
+            }
+            if (!isFile && norm.startsWith(oldPrefix, Qt::CaseInsensitive)) {
+                p = newPath + norm.mid(oldNorm.size());
+                return true;
+            }
+            return false;
+        };
+        bool updatedAnyTab = false;
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            QString p = (i == m_activeTab) ? m_document.fileName() : m_tabs[i].document.fileName();
+            if (remapPath(p)) {
+                if (i == m_activeTab) m_document.setFileName(p);
+                m_tabs[i].document.setFileName(p);
+                updatedAnyTab = true;
+            }
+        }
+        if (updatedAnyTab) {
+            refreshTabBar();
+            updateWindowTitle();
+        }
+        QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
+        statusBar()->showMessage(tr("Renamed to %1").arg(newName), 4000);
+    });
+    connect(browserDelegate, &QAbstractItemDelegate::closeEditor, this, [this](QWidget*, QAbstractItemDelegate::EndEditHint) {
+        if (QTreeWidgetItem* item = m_materialBrowser ? m_materialBrowser->currentItem() : nullptr)
+            item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+    });
+
+    const auto deleteBrowserItems = [this](const QStringList& paths) {
+        if (paths.isEmpty()) return;
+        const QString prompt = paths.size() == 1
+            ? tr("Move \"%1\" to the Recycle Bin?").arg(QFileInfo(paths.first()).fileName())
+            : tr("Move %1 selected items to the Recycle Bin?").arg(paths.size());
+        if (QMessageBox::question(this, tr("Delete"), prompt,
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        int removed = 0;
+        for (const QString& p : paths) {
+            if (QFile::moveToTrash(p)) {
+                ++removed;
+                const int tabIdx = findOpenTab(p);
+                if (tabIdx >= 0) closeTab(tabIdx);
+            }
+        }
+        rebuildMaterialBrowser();
+        statusBar()->showMessage(tr("Moved %1 item(s) to Recycle Bin").arg(removed), 4000);
+    };
+
+    auto* browserRenameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), m_materialBrowser);
+    browserRenameShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(browserRenameShortcut, &QShortcut::activated, this, [this, renameBrowserItem] {
+        renameBrowserItem(m_materialBrowser->currentItem());
+    });
+    auto* browserDeleteShortcut = new QShortcut(QKeySequence::Delete, m_materialBrowser);
+    browserDeleteShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(browserDeleteShortcut, &QShortcut::activated, this, [this, deleteBrowserItems] {
+        QStringList paths;
+        for (QTreeWidgetItem* sel : m_materialBrowser->selectedItems()) {
+            const QString p = sel->data(0, Qt::UserRole).toString();
+            if (!p.isEmpty()) paths.append(p);
+        }
+        deleteBrowserItems(paths);
+    });
+
+    connect(m_browserFilter, &QLineEdit::textChanged, this, [this] { rebuildMaterialBrowser(); });
+    connect(m_materialBrowser, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
+        if (!item) return;
+        const QString path = item->data(0, Qt::UserRole).toString();
+        if (!path.isEmpty() && QFileInfo(path).isFile())
+            openFile(path);
+    });
+    connect(m_materialBrowser, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item, int) {
+        if (!item) return;
+        const QString path = item->data(0, Qt::UserRole).toString();
+        if (!path.isEmpty() && QFileInfo(path).isFile())
+            openFile(path);
+    });
+    connect(m_materialBrowser, &QWidget::customContextMenuRequested, this, [this, renameBrowserItem, deleteBrowserItems](const QPoint& pos) {
+        QTreeWidgetItem* clicked = m_materialBrowser->itemAt(pos);
+        if (!clicked) return;
+        QStringList selectedFiles;
+        QStringList selectedAll;
+        for (QTreeWidgetItem* sel : m_materialBrowser->selectedItems()) {
+            const QString p = sel->data(0, Qt::UserRole).toString();
+            if (p.isEmpty()) continue;
+            selectedAll.append(p);
+            if (QFileInfo(p).isFile())
+                selectedFiles.append(p);
+        }
+        const QString path = clicked->data(0, Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        const QFileInfo fi(path);
+        QMenu menu(m_materialBrowser);
+        if (!selectedFiles.isEmpty()) {
+            const QString openLabel = selectedFiles.size() > 1
+                ? tr("Open %1 Selected Materials").arg(selectedFiles.size())
+                : tr("Open");
+            menu.addAction(openLabel, this, [this, selectedFiles] {
+                for (const QString& f : selectedFiles) openFile(f);
+            });
+            menu.addSeparator();
+            if (selectedFiles.size() == 1) {
+                menu.addAction(tr("Rename…\tF2"), this, [clicked, renameBrowserItem] { renameBrowserItem(clicked); });
+                menu.addAction(tr("Duplicate…"), this, [this, path] {
+                    const QFileInfo sfi(path);
+                    const QString ext = QLatin1Char('.') + sfi.suffix();
+                    bool ok = false;
+                    QString name = QInputDialog::getText(this, tr("Duplicate Material"), tr("New name:"),
+                        QLineEdit::Normal, sfi.completeBaseName() + QStringLiteral("_Copy"), &ok).trimmed();
+                    if (!ok || name.isEmpty()) return;
+                    if (!name.endsWith(ext, Qt::CaseInsensitive)) name += ext;
+                    const QString dst = sfi.absoluteDir().filePath(name);
+                    if (QFileInfo::exists(dst)) {
+                        QMessageBox::warning(this, tr("Duplicate Failed"), tr("\"%1\" already exists.").arg(name));
+                        return;
+                    }
+                    if (!QFile::copy(path, dst)) {
+                        QMessageBox::critical(this, tr("Duplicate Failed"), tr("Could not copy file."));
+                        return;
+                    }
+                    rebuildMaterialBrowser();
+                    openFile(dst);
+                });
+            }
+            menu.addAction(selectedAll.size() > 1 ? tr("Delete %1 Items…\tDel").arg(selectedAll.size()) : tr("Delete…\tDel"),
+                this, [selectedAll, deleteBrowserItems] { deleteBrowserItems(selectedAll); });
+            menu.addSeparator();
+            menu.addAction(tr("Show in Explorer"), this, [path] {
+                QProcess::startDetached(QStringLiteral("explorer.exe"),
+                    {QStringLiteral("/select,") + QDir::toNativeSeparators(path)});
+            });
+            menu.addAction(selectedFiles.size() > 1 ? tr("Copy Paths") : tr("Copy Path"), this, [selectedFiles] {
+                QStringList native;
+                for (const QString& f : selectedFiles) native.append(QDir::toNativeSeparators(f));
+                if (QClipboard* cb = QApplication::clipboard()) cb->setText(native.join(QLatin1Char('\n')));
+            });
+        } else if (fi.isDir()) {
+            menu.addAction(tr("New .pbrmsrc Here…"), this, [this, path] {
+                bool ok = false;
+                QString name = QInputDialog::getText(this, tr("New Material"), tr("Material name:"),
+                    QLineEdit::Normal, QStringLiteral("NewMaterial"), &ok).trimmed();
+                if (!ok || name.isEmpty()) return;
+                if (!name.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+                    name += QStringLiteral(".pbrmsrc");
+                const QString fullPath = QDir(path).filePath(name);
+                Pbr::MaterialDocument fresh;
+                TexturePacker::SourceCompileTarget tgt;
+                tgt.baseName = QFileInfo(fullPath).completeBaseName();
+                QString err;
+                if (!TexturePacker::saveSourceFile(fullPath, fresh, tgt, &err)) {
+                    QMessageBox::critical(this, tr("Unable to create material"), err);
+                    return;
+                }
+                rebuildMaterialBrowser();
+                openFile(fullPath);
+            });
+            menu.addAction(tr("New Folder…"), this, [this, path] {
+                bool ok = false;
+                const QString name = QInputDialog::getText(this, tr("New Folder"), tr("Folder name:"),
+                    QLineEdit::Normal, QStringLiteral("NewFolder"), &ok).trimmed();
+                if (!ok || name.isEmpty()) return;
+                if (!QDir(path).mkdir(name)) {
+                    QMessageBox::warning(this, tr("Create Folder Failed"), tr("Could not create folder \"%1\".").arg(name));
+                    return;
+                }
+                rebuildMaterialBrowser();
+            });
+            menu.addSeparator();
+            menu.addAction(tr("Rename…\tF2"), this, [clicked, renameBrowserItem] { renameBrowserItem(clicked); });
+            menu.addAction(tr("Delete…\tDel"), this, [selectedAll, deleteBrowserItems] { deleteBrowserItems(selectedAll); });
+            menu.addSeparator();
+            menu.addAction(tr("Copy Path"), this, [path] {
+                if (QClipboard* cb = QApplication::clipboard()) cb->setText(QDir::toNativeSeparators(path));
+            });
+            menu.addAction(tr("Show in Explorer"), this, [path] {
+                QProcess::startDetached(QStringLiteral("explorer.exe"), {QDir::toNativeSeparators(path)});
+            });
+        }
+        if (!menu.isEmpty()) menu.addSeparator();
+        menu.addAction(tr("Refresh\tF5"), this, &MainWindow::rebuildMaterialBrowser);
+        menu.exec(m_materialBrowser->viewport()->mapToGlobal(pos));
+    });
+    if (m_browserRootLabel) {
+        m_browserRootLabel->setText(m_browserRoot.isEmpty() ? tr("No folder selected") : QDir::toNativeSeparators(m_browserRoot));
+        m_browserRootLabel->setToolTip(QDir::toNativeSeparators(m_browserRoot));
+    }
+    QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
+
+    auto* editorPane = new QWidget(m_splitter);
+    editorPane->setObjectName(QStringLiteral("EditorPane"));
+    auto* editorLayout = new QVBoxLayout(editorPane);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    editorLayout->setSpacing(3);
+
+    m_search = new QLineEdit(editorPane);
     m_search->setPlaceholderText(tr("Search all material settings…"));
-    m_search->setMinimumWidth(280);
+    m_search->setClearButtonEnabled(true);
     m_searchCompleter = new QCompleter(this);
     m_searchCompleter->setCaseSensitivity(Qt::CaseInsensitive);
     m_searchCompleter->setFilterMode(Qt::MatchContains);
     m_searchCompleter->setCompletionMode(QCompleter::PopupCompletion);
     m_search->setCompleter(m_searchCompleter);
-    top->addWidget(m_search);
-    root->addWidget(topBar);
+    editorLayout->addWidget(m_search);
 
-    m_splitter = new QSplitter(Qt::Horizontal, central);
-    auto* side = new QFrame(m_splitter);
-    side->setObjectName(QStringLiteral("SidePanel"));
-    auto* sideLayout = new QVBoxLayout(side);
-    sideLayout->setContentsMargins(5, 7, 5, 7);
-    m_navigation = new QListWidget(side);
-    sideLayout->addWidget(m_navigation, 1);
+    m_navigation = new QListWidget(editorPane);
+    m_navigation->hide();
 
-    m_pages = new QStackedWidget(m_splitter);
-    m_preview = new MaterialPreviewWidget(m_splitter);
-    m_preview->setTextureRoot(m_textureRoot);
-    m_splitter->addWidget(side);
-    m_splitter->addWidget(m_pages);
+    class TabbedPaneHost final : public QWidget {
+    public:
+        TabbedPaneHost(QWidget* tabBar, QWidget* pane, QWidget* parent)
+            : QWidget(parent), m_tabBar(tabBar), m_pane(pane)
+        {
+            m_tabBar->setParent(this);
+            m_pane->setParent(this);
+            m_tabBar->raise();
+        }
+    protected:
+        void resizeEvent(QResizeEvent* e) override
+        {
+            QWidget::resizeEvent(e);
+            relayout();
+        }
+        void showEvent(QShowEvent* e) override
+        {
+            QWidget::showEvent(e);
+            relayout();
+        }
+    private:
+        void relayout()
+        {
+            const int barH = qMax(26, m_tabBar->sizeHint().height());
+            m_tabBar->setGeometry(0, 0, width(), barH);
+            m_pane->setGeometry(0, barH - 1, width(), qMax(0, height() - barH + 1));
+            m_tabBar->raise();
+        }
+        QWidget* m_tabBar = nullptr;
+        QWidget* m_pane = nullptr;
+    };
+
+    auto* pagesPanel = new QFrame(editorPane);
+    pagesPanel->setObjectName(QStringLiteral("PagesPanel"));
+    auto* pagesOuter = new QVBoxLayout(pagesPanel);
+    pagesOuter->setContentsMargins(6, 6, 6, 6);
+    pagesOuter->setSpacing(0);
+
+    m_navBar = new QFrame(pagesPanel);
+    m_navBar->setObjectName(QStringLiteral("NavBarStrip"));
+    m_navBarLayout = new QHBoxLayout(m_navBar);
+    m_navBarLayout->setContentsMargins(0, 0, 0, 0);
+    m_navBarLayout->setSpacing(0);
+
+    auto* pagesTabPane = new QFrame(pagesPanel);
+    pagesTabPane->setObjectName(QStringLiteral("PagesTabPane"));
+    auto* pagesLayout = new QVBoxLayout(pagesTabPane);
+    pagesLayout->setContentsMargins(4, 4, 4, 4);
+    pagesLayout->setSpacing(6);
+
+    m_compiledBanner = new QFrame(pagesTabPane);
+    m_compiledBanner->setObjectName(QStringLiteral("Card"));
+    auto* bannerRow = new QHBoxLayout(m_compiledBanner);
+    bannerRow->setContentsMargins(10, 6, 8, 6);
+    bannerRow->setSpacing(10);
+    auto* bannerText = new QLabel(
+        tr("<b>Compiled .pbrm (Read-Only)</b> — Decompile to .pbrmsrc first to edit textures or material settings."),
+        m_compiledBanner);
+    bannerText->setWordWrap(true);
+    auto* decompileBtn = new QPushButton(tr("Decompile to .pbrmsrc…"), m_compiledBanner);
+    decompileBtn->setObjectName(QStringLiteral("DecompileButton"));
+    connect(decompileBtn, &QPushButton::clicked, this, &MainWindow::decompileToSourceDialog);
+    bannerRow->addWidget(bannerText, 1);
+    bannerRow->addWidget(decompileBtn, 0);
+    m_compiledBanner->setVisible(false);
+    pagesLayout->addWidget(m_compiledBanner, 0);
+
+    m_pages = new QStackedWidget(pagesTabPane);
+    pagesLayout->addWidget(m_pages, 1);
+    pagesOuter->addWidget(new TabbedPaneHost(m_navBar, pagesTabPane, pagesPanel), 1);
+    editorLayout->addWidget(pagesPanel, 1);
+
+    m_preview = new MaterialPreviewWidget(m_splitter, false, m_textureRoot);
+    m_splitter->addWidget(browserPanel);
+    m_splitter->addWidget(editorPane);
     m_splitter->addWidget(m_preview);
-    // The 3D viewport opens at a third of the window width by default; the
-    // pages pane and the preview share resize growth so the ratio holds.
-    m_splitter->setSizes({210, 795, 495});
+    m_splitter->setCollapsible(0, true);
+    m_splitter->setCollapsible(1, false);
+    m_splitter->setSizes({235, 770, 495});
     m_splitter->setStretchFactor(0, 0);
     m_splitter->setStretchFactor(1, 2);
     m_splitter->setStretchFactor(2, 1);
     m_workspaceStack = new QStackedWidget(central);
+    m_workspaceStack->setObjectName(QStringLiteral("WorkspaceStack"));
     m_workspaceStack->addWidget(m_splitter);
-    m_convertWorkspace = new ConvertWorkspace(m_workspaceStack);
-    m_workspaceStack->addWidget(m_convertWorkspace);
-    connect(m_convertWorkspace, &ConvertWorkspace::openInAuthorRequested, this, [this](const QString& pbrmPath) {
-        if (maybeSave() && openFile(pbrmPath)) setWorkspaceMode(false);
-    });
+    // ConvertWorkspace is constructed lazily on first switch to converter mode
+    // so launching straight into the Material Editor pays zero converter cost.
     root->addWidget(m_workspaceStack, 1);
     setCentralWidget(central);
 
-    connect(m_shaderCombo, &QComboBox::currentTextChanged, this, [this](const QString& name) {
-        const auto mode = Pbr::shaderModeFromName(name);
-        applyDocumentChange(tr("Change shader"), [this, mode] { m_document.setShaderMode(mode); });
-        m_shaderCombo->setToolTip(Pbr::shaderModeDescription(m_document.shaderMode()));
-        rebuildWorkspace(mode == Pbr::ShaderMode::LandscapeSurface ? QStringLiteral("Landscape") : QStringLiteral("Primary UV Textures"));
-        updateWindowTitle();
+    // Start with one default OpenPBR material tab
+    m_tabs.clear();
+    m_tabs.push_back(OpenTab{m_document, QStringLiteral("Primary UV Textures")});
+    m_activeTab = 0;
+    refreshTabBar();
+
+    connect(m_documentTabs, &QTabBar::currentChanged, this, [this](int index) {
+        if (index >= 0 && index < m_tabs.size() && index != m_activeTab) switchToTab(index);
     });
+    connect(m_documentTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeTab);
+    connect(m_documentTabs, &QTabBar::tabMoved, this, [this](int from, int to) {
+        if (from < 0 || from >= m_tabs.size() || to < 0 || to >= m_tabs.size()) return;
+        syncActiveTabToList();
+        m_tabs.move(from, to);
+        m_activeTab = m_documentTabs->currentIndex();
+        saveOpenTabsSession();
+    });
+    auto showEmptyTabBarMenu = [this](const QPoint& globalPos) {
+        QMenu menu(this);
+        menu.addAction(tr("New Material Tab"), this, &MainWindow::newDocument);
+        menu.addAction(tr("Open Material…"), this, &MainWindow::openDocument);
+        auto* tplSub = menu.addMenu(tr("New from Template"));
+        for (const QString& name : materialTemplateNames())
+            tplSub->addAction(name, this, [this, name] { applyMaterialTemplate(name); });
+        if (!m_tabs.isEmpty()) {
+            menu.addSeparator();
+            menu.addAction(tr("Close All Tabs"), this, [this] {
+                for (int i = m_tabs.size() - 1; i >= 0; --i) closeTab(i);
+            });
+        }
+        menu.exec(globalPos);
+    };
+    topBar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(topBar, &QWidget::customContextMenuRequested, this, [topBar, showEmptyTabBarMenu](const QPoint& pos) {
+        showEmptyTabBarMenu(topBar->mapToGlobal(pos));
+    });
+    connect(m_documentTabs, &QTabBar::tabBarDoubleClicked, this, [this](int index) {
+        if (index < 0) newDocument();
+    });
+    m_documentTabs->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_documentTabs, &QWidget::customContextMenuRequested, this, [this, showEmptyTabBarMenu, multiTabBar](const QPoint& pos) {
+        const int idx = m_documentTabs->tabAt(pos);
+        if (idx < 0 || idx >= m_tabs.size()) {
+            showEmptyTabBarMenu(m_documentTabs->mapToGlobal(pos));
+            return;
+        }
+        if (!multiTabBar->isTabMultiSelected(idx) && idx != m_activeTab) {
+            multiTabBar->clearSecondarySelection();
+            switchToTab(idx);
+        }
+        const QList<int> selTabs = multiTabBar->selectedIndices();
+        const QString filePath = m_document.fileName();
+        const bool hasFile = !filePath.isEmpty() && QFileInfo::exists(filePath);
+        const bool readOnly = isCompiledReadOnly();
+
+        QMenu menu(m_documentTabs);
+        if (selTabs.size() > 1) {
+            menu.addAction(tr("Save %1 Selected Tabs").arg(selTabs.size()), this, [this, selTabs] {
+                const int prev = m_activeTab;
+                for (int i : selTabs) {
+                    if (i < 0 || i >= m_tabs.size()) continue;
+                    switchToTab(i);
+                    saveDocument();
+                }
+                if (prev >= 0 && prev < m_tabs.size()) switchToTab(prev);
+            });
+            menu.addAction(tr("Close %1 Selected Tabs").arg(selTabs.size()), this, [this, selTabs, multiTabBar] {
+                QList<int> desc = selTabs;
+                std::sort(desc.begin(), desc.end(), std::greater<int>());
+                multiTabBar->clearSecondarySelection();
+                for (int i : desc) {
+                    if (i >= 0 && i < m_tabs.size()) closeTab(i);
+                }
+            });
+            menu.addSeparator();
+        }
+        if (readOnly) {
+            menu.addAction(tr("Decompile to .pbrmsrc…"), this, &MainWindow::decompileToSourceDialog);
+        } else {
+            menu.addAction(tr("Compile / Auto-Pack…"), this, &MainWindow::showCompileDialog);
+            menu.addAction(tr("Quick Recompile"), this, &MainWindow::quickRecompile);
+        }
+        menu.addSeparator();
+        menu.addAction(tr("Copy as New…"), this, [this, filePath] {
+            const QFileInfo fi(filePath);
+            const QString defaultDir = !filePath.isEmpty() ? fi.absolutePath()
+                : (!m_recentDirectory.isEmpty() ? m_recentDirectory : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+            const QString defaultName = !filePath.isEmpty() ? (fi.completeBaseName() + QStringLiteral("_Copy")) : QStringLiteral("NewMaterial");
+
+            QDialog dlg(this);
+            dlg.setWindowTitle(tr("Copy Material as New"));
+            dlg.resize(480, 140);
+            auto* form = new QFormLayout(&dlg);
+            auto* nameEdit = new QLineEdit(defaultName, &dlg);
+            nameEdit->selectAll();
+            form->addRow(tr("New name"), nameEdit);
+
+            auto* dirRow = new QHBoxLayout();
+            auto* dirEdit = new QLineEdit(QDir::fromNativeSeparators(defaultDir), &dlg);
+            auto* browseBtn = new QPushButton(tr("Browse…"), &dlg);
+            connect(browseBtn, &QPushButton::clicked, &dlg, [&dlg, dirEdit] {
+                const QString chosen = QFileDialog::getExistingDirectory(&dlg, tr("Choose Destination Folder"), dirEdit->text());
+                if (!chosen.isEmpty()) dirEdit->setText(QDir::fromNativeSeparators(chosen));
+            });
+            dirRow->addWidget(dirEdit, 1);
+            dirRow->addWidget(browseBtn);
+            form->addRow(tr("Folder"), dirRow);
+
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+            connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            form->addRow(buttons);
+            if (dlg.exec() != QDialog::Accepted) return;
+
+            QString newName = nameEdit->text().trimmed();
+            if (newName.isEmpty()) return;
+            const QString ext = filePath.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                ? QStringLiteral(".pbrm") : QStringLiteral(".pbrmsrc");
+            if (!newName.endsWith(ext, Qt::CaseInsensitive)) newName += ext;
+            const QString destDir = dirEdit->text().trimmed();
+            if (destDir.isEmpty()) return;
+            QDir().mkpath(destDir);
+            const QString destPath = QDir(destDir).filePath(newName);
+            QString err;
+            Pbr::MaterialDocument copyDoc = m_document;
+            if (!copyDoc.save(destPath, &err)) {
+                QMessageBox::critical(this, tr("Unable to copy material"), err);
+                return;
+            }
+            openFile(destPath);
+            statusBar()->showMessage(tr("Copied material to %1").arg(QFileInfo(destPath).fileName()), 4000);
+        });
+        QAction* explorerAct = menu.addAction(tr("Show in Explorer"), this, [filePath] {
+            QProcess::startDetached(QStringLiteral("explorer.exe"),
+                {QStringLiteral("/select,") + QDir::toNativeSeparators(filePath)});
+        });
+        explorerAct->setEnabled(hasFile);
+        menu.addSeparator();
+        menu.addAction(tr("Close Tab"), this, [this, idx] { closeTab(idx); });
+        QAction* closeOthers = menu.addAction(tr("Close Other Tabs"), this, [this, idx] {
+            for (int i = m_tabs.size() - 1; i >= 0; --i) {
+                if (i != idx) closeTab(i);
+            }
+        });
+        closeOthers->setEnabled(m_tabs.size() > 1);
+        menu.addAction(tr("Close All Tabs"), this, [this] {
+            for (int i = m_tabs.size() - 1; i >= 0; --i) closeTab(i);
+        });
+        menu.exec(m_documentTabs->mapToGlobal(pos));
+    });
+    connect(m_newTabButton, &QToolButton::clicked, this, &MainWindow::newDocument);
     connect(m_navigation, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item->data(Qt::UserRole + 3).toBool()) { toggleNavigationSection(item); return; }
         if (!item->data(Qt::UserRole).toBool()) return;
@@ -312,17 +1042,36 @@ void MainWindow::showConverter()
     setWorkspaceMode(true);
 }
 
+ConvertWorkspace* MainWindow::ensureConvertWorkspace()
+{
+    if (!m_convertWorkspace) {
+        m_convertWorkspace = new ConvertWorkspace(m_workspaceStack);
+        m_workspaceStack->addWidget(m_convertWorkspace);
+        connect(m_convertWorkspace, &ConvertWorkspace::openInAuthorRequested, this, [this](const QString& pbrmPath) {
+            if (maybeSave() && openFile(pbrmPath)) setWorkspaceMode(false);
+        });
+    }
+    return m_convertWorkspace;
+}
+
+void MainWindow::ensureWorkspaceBuilt()
+{
+    if (m_pageByName.isEmpty()) rebuildWorkspace();
+}
+
 void MainWindow::setWorkspaceMode(bool convert)
 {
     if (convert && !m_converterAvailable) convert = false;
+    if (convert) ensureConvertWorkspace();
     if (m_workspaceModeCombo->currentIndex() != (convert ? 1 : 0)) {
         const QSignalBlocker blocker(m_workspaceModeCombo);
         m_workspaceModeCombo->setCurrentIndex(convert ? 1 : 0);
     }
     m_workspaceStack->setCurrentIndex(convert ? 1 : 0);
-    // The shader combo and settings search act on the editor document; keep
+    // Document tabs and settings search act on the editor document; keep
     // them visibly inert while the converter queue owns the window.
-    m_shaderCombo->setEnabled(!convert);
+    if (m_documentTabs) m_documentTabs->setEnabled(!convert);
+    if (m_newTabButton) m_newTabButton->setEnabled(!convert);
     m_search->setEnabled(!convert);
     updateWindowTitle();
 }
@@ -339,6 +1088,11 @@ void MainWindow::buildMenus()
     file->addSeparator();
     file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::saveDocument);
     file->addAction(tr("Save &As…"), QKeySequence::SaveAs, this, &MainWindow::saveDocumentAs);
+    file->addSeparator();
+    file->addAction(tr("C&ompile / Auto-Pack to v7 .pbrm…"), QKeySequence(QStringLiteral("Ctrl+Shift+B")), this, &MainWindow::showCompileDialog);
+    file->addAction(tr("&Quick Recompile"), QKeySequence(QStringLiteral("Ctrl+B")), this, &MainWindow::quickRecompile);
+    file->addAction(tr("&Decompile / Unpack to .pbrmsrc…"), this, &MainWindow::decompileToSourceDialog);
+    file->addAction(tr("&Close Tab"), QKeySequence::Close, this, [this] { closeTab(m_activeTab); });
     m_templateMenu = file->addMenu(tr("New from &Template"));
     rebuildTemplateMenu();
     file->addAction(tr("Export Material as &JSON…"), this, [this] {
@@ -463,7 +1217,22 @@ void MainWindow::buildMenus()
         if (!m_advancedInterface) setAdvancedInterface(true);
         showPage(page);
     };
-    addFeature->addAction(tr("Dynamic Normals"), this, [exposeFeature] { exposeFeature(QStringLiteral("Dynamic Normals")); });
+    addFeature->addAction(tr("Dynamic Normals"), this, [this] {
+        if (!m_pageByName.contains(QStringLiteral("Geometry"))) {
+            QMessageBox::information(this, tr("Feature unavailable"),
+                tr("Dynamic Normals is not available for the selected shader type."));
+            return;
+        }
+        showPage(QStringLiteral("Geometry"));
+        if (auto* tabs = qobject_cast<QTabWidget*>(m_pageByName.value(QStringLiteral("Geometry")))) {
+            for (int i = 0; i < tabs->count(); ++i) {
+                if (tabs->tabText(i) == tr("Dynamic Normals")) {
+                    tabs->setCurrentIndex(i);
+                    break;
+                }
+            }
+        }
+    });
     addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
     auto* view = menuBar()->addMenu(tr("&View"));
@@ -477,9 +1246,9 @@ void MainWindow::buildMenus()
     view->addAction(tr("Collapse Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(false); });
 
     auto* help = menuBar()->addMenu(tr("&Help"));
-    help->addAction(tr("About Fusion PBRM Editor"), this, [this] {
-        QMessageBox::about(this, tr("About Fusion PBRM Editor"),
-            tr("Fusion PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders. Independent C++20/Qt 6 implementation.\n\nDeveloped by Bungo + Claude"));
+    help->addAction(tr("About PBRM Editor"), this, [this] {
+        QMessageBox::about(this, tr("About PBRM Editor"),
+            tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders. Independent C++20/Qt 6 implementation.\n\nDeveloped by Bungo + Claude"));
     });
 
     // Build stamp so "which exe am I actually running?" is answerable at a
@@ -487,7 +1256,7 @@ void MainWindow::buildMenus()
     // froze at mainwindow.o's last compile and lied whenever later builds only
     // touched other translation units.
     const QDateTime linkTime = QFileInfo(QCoreApplication::applicationFilePath()).lastModified();
-    auto* version = new QLabel(tr("C++ / Qt • PBRM V5 • build %1").arg(linkTime.toString(QStringLiteral("MMM d yyyy HH:mm:ss"))), this);
+    auto* version = new QLabel(tr("Vulkan 1.2 - OpenPBR / PBRM v7 - build %1").arg(linkTime.toString(QStringLiteral("MMM d yyyy HH:mm:ss"))), this);
     version->setObjectName(QStringLiteral("VersionBadge"));
     version->setToolTip(tr("Independent C++/Qt PBRM version 5 editor. The build stamp identifies the running binary."));
     statusBar()->addPermanentWidget(version);
@@ -748,7 +1517,7 @@ void MainWindow::showPathRepairTool()
     table->header()->setSectionResizeMode(2, QHeaderView::Stretch);
     for (const BrokenEntry& entry : broken) {
         auto* item = new QTreeWidgetItem(table);
-        item->setText(0, entry.uvSet + QStringLiteral(" · ") + entry.key);
+        item->setText(0, entry.uvSet + QStringLiteral(" - ") + entry.key);
         item->setText(1, entry.path);
         item->setData(0, Qt::UserRole, entry.uvSet);
         item->setData(0, Qt::UserRole + 1, entry.key);
@@ -1018,7 +1787,7 @@ void MainWindow::setAdvancedInterface(bool enabled)
     if (m_advancedInterface == enabled) return;
     m_advancedInterface = enabled;
     QSettings().setValue(QStringLiteral("Interface/advanced"), enabled);
-    const QString page = (!enabled && (m_currentPage == QStringLiteral("Advanced") || m_currentPage == QStringLiteral("Dynamic Normals")))
+    const QString page = (!enabled && m_currentPage == QStringLiteral("Advanced"))
         ? QStringLiteral("Overview") : m_currentPage;
     rebuildWorkspace(page);
 }
@@ -1027,23 +1796,30 @@ void MainWindow::setCurrentTextureCardsExpanded(bool expanded)
 {
     QWidget* page = m_pages->currentWidget();
     if (!page) return;
-    const auto cards = page->findChildren<TextureSlotWidget*>();
-    for (TextureSlotWidget* card : cards) card->setExpanded(expanded);
+    for (TextureSlotWidget* card : page->findChildren<TextureSlotWidget*>())
+        card->setExpanded(expanded);
+    for (OpenPbrInputCard* card : page->findChildren<OpenPbrInputCard*>())
+        card->setExpanded(expanded);
     statusBar()->showMessage(expanded ? tr("Texture cards expanded") : tr("Texture cards collapsed"), 1800);
 }
 
 void MainWindow::rebuildWorkspace(const QString& preferredPage)
 {
-    QSignalBlocker shaderBlock(m_shaderCombo);
-    m_shaderCombo->setCurrentText(Pbr::shaderModeName(m_document.shaderMode()));
-    m_shaderCombo->setToolTip(Pbr::shaderModeDescription(m_document.shaderMode()));
-
-    // Rebuilding tears every page down; remember each page's scroll offset so
-    // toggles and undo steps do not bounce the user back to the top.
+    // Rebuilding tears every page down; remember each page's active sub-tab
+    // and scroll offset so toggles and undo steps do not bounce the user.
+    QHash<QString, int> tabIndices;
     QHash<QString, int> scrollOffsets;
-    for (auto it = m_pageByName.cbegin(); it != m_pageByName.cend(); ++it)
-        if (auto* scroll = it.value()->findChild<QScrollArea*>())
-            scrollOffsets.insert(it.key(), scroll->verticalScrollBar()->value());
+    for (auto it = m_pageByName.cbegin(); it != m_pageByName.cend(); ++it) {
+        QWidget* scope = it.value();
+        if (auto* tabs = qobject_cast<QTabWidget*>(scope)) {
+            tabIndices.insert(it.key(), tabs->currentIndex());
+            scope = tabs->currentWidget();
+        }
+        if (scope) {
+            if (auto* scroll = scope->findChild<QScrollArea*>())
+                scrollOffsets.insert(it.key(), scroll->verticalScrollBar()->value());
+        }
+    }
 
     while (m_pages->count() > 0) {
         QWidget* page = m_pages->widget(0);
@@ -1051,47 +1827,73 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         page->deleteLater();
     }
     m_pageByName.clear();
+    m_pageFactories.clear();
+    m_searchIndexDirty = true;
 
-    const auto addPage = [this](const QString& name, QWidget* page) {
-        m_pageByName.insert(name, page);
-        m_pages->addWidget(page);
+    const auto registerPage = [this](const QString& name, std::function<QWidget*()> factory) {
+        m_pageFactories.insert(name, std::move(factory));
     };
-    addPage(QStringLiteral("Overview"), createOverviewPage());
+    registerPage(QStringLiteral("Overview"), [this] { return createOverviewPage(); });
+    registerPage(QStringLiteral("Header"), [this] { return createHeaderPage(); });
     const Pbr::ShaderMode mode = m_document.shaderMode();
     const bool landscape = mode == Pbr::ShaderMode::LandscapeSurface;
     if (!landscape) {
-        addPage(QStringLiteral("Primary UV Textures"), createUvPage(QStringLiteral("UV0")));
-        addPage(QStringLiteral("Secondary UV Textures"), createUvPage(QStringLiteral("UV1")));
-        addPage(QStringLiteral("Tertiary UV Textures"), createUvPage(QStringLiteral("UV2")));
-        addPage(QStringLiteral("UV Mapping"), createUvMappingPage());
+        registerPage(QStringLiteral("Primary UV Textures"), [this] { return createUvPage(QStringLiteral("UV0")); });
+        registerPage(QStringLiteral("Secondary UV Textures"), [this] { return createUvPage(QStringLiteral("UV1")); });
+        registerPage(QStringLiteral("Tertiary UV Textures"), [this] { return createUvPage(QStringLiteral("UV2")); });
     }
-    addPage(QStringLiteral("Shading"), createShadingPage());
+    const bool specializedMaterial = mode == Pbr::ShaderMode::GlassSurface
+        || mode == Pbr::ShaderMode::WaterSurface
+        || mode == Pbr::ShaderMode::UnlitEffect
+        || mode == Pbr::ShaderMode::SimpleLitEffect
+        || mode == Pbr::ShaderMode::PhysicallyLitEffect
+        || mode == Pbr::ShaderMode::AllFeatures;
+    if (specializedMaterial)
+        registerPage(QStringLiteral("Material"), [this] { return createMaterialPage(); });
 
     const bool all = mode == Pbr::ShaderMode::AllFeatures;
-    if (all) addPage(QStringLiteral("Vegetation"), createVegetationPage());
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::LandscapeSurface || all)
-        addPage(QStringLiteral("Height & Geometry"), createGeometryPage());
+    if (all) registerPage(QStringLiteral("Vegetation"), [this] { return createVegetationPage(); });
     if (mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect || mode == Pbr::ShaderMode::PhysicallyLitEffect || all)
-        addPage(QStringLiteral("Particles"), createParticlesPage());
-    if (mode == Pbr::ShaderMode::StandardSurface || all)
-        addPage(QStringLiteral("Surface Response"), createSurfaceResponsePage());
-    if (mode == Pbr::ShaderMode::StandardSurface || all) addPage(QStringLiteral("Dynamic Normals"), createDynamicNormalsPage());
-    if (mode == Pbr::ShaderMode::StandardSurface || all) addPage(QStringLiteral("Decals"), createDecalsPage());
-    if (landscape || all) addPage(QStringLiteral("Landscape"), createLandscapePage());
-    addPage(QStringLiteral("Transparency"), createTransparencyPage());
-    if (mode != Pbr::ShaderMode::UnlitEffect) addPage(QStringLiteral("Environment"), createEnvironmentPage());
-    addPage(QStringLiteral("Advanced"), createAdvancedPage());
+        registerPage(QStringLiteral("Particles"), [this] { return createParticlesPage(); });
+    if (landscape || all) registerPage(QStringLiteral("Landscape"), [this] { return createLandscapePage(); });
+    registerPage(QStringLiteral("Advanced"), [this] { return createAdvancedPage(); });
+
+    // Compiled .pbrm files are read-only: grey out all authoring controls (while
+    // leaving QScrollArea/QTabWidget enabled for inspection) and show the banner
+    // prompting the user to decompile to .pbrmsrc first.
+    const bool readOnly = isCompiledReadOnly();
+    if (readOnly)
+        registerPage(QStringLiteral("Compiled Maps"), [this] { return createCompiledMapsPage(); });
+    if (m_compiledBanner) m_compiledBanner->setVisible(readOnly);
+    if (m_compileButton) {
+        m_compileButton->setObjectName(readOnly ? QStringLiteral("DecompileButton") : QStringLiteral("CompileButton"));
+        m_compileButton->style()->unpolish(m_compileButton);
+        m_compileButton->style()->polish(m_compileButton);
+        m_compileButton->setText(readOnly ? tr("Decompile…") : tr("Compile…"));
+        m_compileButton->setToolTip(readOnly
+            ? tr("Decompile this compiled .pbrm into an editable .pbrmsrc and unpacked PNG textures.")
+            : tr("Compile / Auto-Pack material into optimal BC4/BC5/BC7 .dds + v7 .pbrm (Ctrl+Shift+B)."));
+    }
+
     rebuildNavigation();
-    refreshSearchIndex();
+    ensurePageMaterialized(QStringLiteral("Overview"));
     const QString fallback = landscape ? QStringLiteral("Landscape") : QStringLiteral("Overview");
-    showPage(m_pageByName.contains(preferredPage) ? preferredPage : fallback);
+    showPage(m_pageFactories.contains(preferredPage) ? preferredPage : fallback);
+    for (auto it = tabIndices.cbegin(); it != tabIndices.cend(); ++it) {
+        if (auto* tabs = qobject_cast<QTabWidget*>(m_pageByName.value(it.key(), nullptr))) {
+            if (tabs->count() > 0)
+                tabs->setCurrentIndex(std::clamp(it.value(), 0, tabs->count() - 1));
+        }
+    }
     filterCurrentPage(m_search->text());
     m_preview->setMaterial(m_document);
     updateTextureWatcher();
     for (auto it = scrollOffsets.cbegin(); it != scrollOffsets.cend(); ++it) {
-        QWidget* page = m_pageByName.value(it.key(), nullptr);
-        if (!page) continue;
-        if (auto* scroll = page->findChild<QScrollArea*>()) {
+        QWidget* scope = m_pageByName.value(it.key(), nullptr);
+        if (auto* tabs = qobject_cast<QTabWidget*>(scope))
+            scope = tabs->currentWidget();
+        if (!scope) continue;
+        if (auto* scroll = scope->findChild<QScrollArea*>()) {
             // Restore after the layout settles so ranges are final.
             const int offset = it.value();
             QTimer::singleShot(0, scroll, [scroll, offset] { scroll->verticalScrollBar()->setValue(offset); });
@@ -1103,13 +1905,20 @@ void MainWindow::updateTextureWatcher()
 {
     QSet<QString> wanted;
     const auto collect = [this, &wanted](const QJsonObject& set) {
-        for (auto it = set.constBegin(); it != set.constEnd(); ++it) {
-            const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
-            if (state.path.trimmed().isEmpty()) continue;
-            const QString resolved = TextureImage::resolvePath(state.path, m_textureRoot);
+        const auto watchPath = [this, &wanted](const QString& path) {
+            if (path.trimmed().isEmpty()) return;
+            const QString resolved = TextureImage::resolvePath(path, m_textureRoot);
             // Only loose files can change under us; BA2 entries resolve elsewhere.
             if (!resolved.isEmpty() && QFileInfo::exists(resolved))
                 wanted.insert(QDir::cleanPath(resolved));
+        };
+        for (auto it = set.constBegin(); it != set.constEnd(); ++it) {
+            const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
+            watchPath(state.path);
+            for (const char* swapKey : {"swapR", "swapG", "swapB", "swapA"}) {
+                const QString swapPath = state.values.value(QLatin1String(swapKey)).toObject().value(QStringLiteral("path")).toString();
+                watchPath(swapPath);
+            }
         }
     };
     for (const QString& set : {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")})
@@ -1132,36 +1941,210 @@ void MainWindow::handleWatchedTextureChanged(const QString& absolutePath)
     m_textureReloadTimer->start();
 }
 
+void MainWindow::updateBrowserWatcher()
+{
+    if (!m_browserWatcher) return;
+    const QStringList existing = m_browserWatcher->directories();
+    if (!existing.isEmpty()) m_browserWatcher->removePaths(existing);
+    if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) return;
+
+    QStringList dirs{QDir::cleanPath(m_browserRoot)};
+    constexpr int kMaxWatchedDirs = 512;
+    QDirIterator it(m_browserRoot, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext() && dirs.size() < kMaxWatchedDirs)
+        dirs.append(QDir::cleanPath(it.next()));
+    m_browserWatcher->addPaths(dirs);
+}
+
+void MainWindow::rebuildMaterialBrowser()
+{
+    if (!m_materialBrowser) return;
+
+    // Preserve expanded folders, selection, current item, and scroll offset across auto-reloads.
+    QSet<QString> expandedPaths;
+    QSet<QString> selectedPaths;
+    QString currentPath;
+    const int scrollVal = m_materialBrowser->verticalScrollBar() ? m_materialBrowser->verticalScrollBar()->value() : 0;
+    const bool hadItems = m_materialBrowser->topLevelItemCount() > 0;
+    if (hadItems) {
+        if (QTreeWidgetItem* cur = m_materialBrowser->currentItem())
+            currentPath = cur->data(0, Qt::UserRole).toString();
+        for (QTreeWidgetItem* sel : m_materialBrowser->selectedItems()) {
+            const QString p = sel->data(0, Qt::UserRole).toString();
+            if (!p.isEmpty()) selectedPaths.insert(p);
+        }
+        std::function<void(QTreeWidgetItem*)> collectExpanded = [&](QTreeWidgetItem* item) {
+            if (!item) return;
+            if (item->isExpanded()) {
+                const QString p = item->data(0, Qt::UserRole).toString();
+                if (!p.isEmpty()) expandedPaths.insert(p);
+            }
+            for (int i = 0; i < item->childCount(); ++i) collectExpanded(item->child(i));
+        };
+        for (int i = 0; i < m_materialBrowser->topLevelItemCount(); ++i)
+            collectExpanded(m_materialBrowser->topLevelItem(i));
+    }
+
+    m_materialBrowser->clear();
+    if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) {
+        if (m_browserRootLabel) m_browserRootLabel->setText(tr("No folder selected"));
+        updateBrowserWatcher();
+        return;
+    }
+    if (m_browserRootLabel) {
+        m_browserRootLabel->setText(QDir::toNativeSeparators(m_browserRoot));
+        m_browserRootLabel->setToolTip(QDir::toNativeSeparators(m_browserRoot));
+    }
+    const QString filter = m_browserFilter ? m_browserFilter->text().trimmed() : QString();
+    const QDir rootDir(m_browserRoot);
+
+    QHash<QString, QTreeWidgetItem*> folderNodes;
+    auto ensureFolderNode = [&](const QString& relDir) -> QTreeWidgetItem* {
+        if (relDir.isEmpty() || relDir == QLatin1String(".")) return nullptr;
+        if (auto* existing = folderNodes.value(relDir, nullptr)) return existing;
+        const QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        QString accum;
+        QTreeWidgetItem* parent = nullptr;
+        for (const QString& part : parts) {
+            accum = accum.isEmpty() ? part : (accum + QLatin1Char('/') + part);
+            if (auto* found = folderNodes.value(accum, nullptr)) {
+                parent = found;
+                continue;
+            }
+            auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
+            node->setText(0, part);
+            node->setData(0, Qt::UserRole, rootDir.filePath(accum));
+            node->setForeground(0, QColor(0xa6, 0xae, 0xbc));
+            folderNodes.insert(accum, node);
+            parent = node;
+        }
+        return parent;
+    };
+
+    QDirIterator it(m_browserRoot, {QStringLiteral("*.pbrmsrc"), QStringLiteral("*.pbrm")},
+                    QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+    QStringList files;
+    while (it.hasNext()) {
+        const QString f = it.next();
+        if (!filter.isEmpty() && !QFileInfo(f).fileName().contains(filter, Qt::CaseInsensitive)
+            && !rootDir.relativeFilePath(f).contains(filter, Qt::CaseInsensitive))
+            continue;
+        files.append(f);
+    }
+    files.sort(Qt::CaseInsensitive);
+
+    QTreeWidgetItem* restoredCurrent = nullptr;
+    for (const QString& full : files) {
+        const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(full));
+        const QString relDir = QFileInfo(rel).path();
+        QTreeWidgetItem* parent = ensureFolderNode(relDir);
+        auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
+        const QString name = QFileInfo(full).fileName();
+        leaf->setText(0, name);
+        leaf->setToolTip(0, QDir::toNativeSeparators(full));
+        leaf->setData(0, Qt::UserRole, full);
+        const bool isSrc = name.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+        leaf->setForeground(0, isSrc ? QColor(0xe6, 0xe9, 0xef) : QColor(0xd4, 0xa8, 0x62));
+        if (selectedPaths.contains(full)) leaf->setSelected(true);
+        if (full == currentPath) restoredCurrent = leaf;
+    }
+
+    if (!filter.isEmpty()) {
+        m_materialBrowser->expandAll();
+    } else if (hadItems) {
+        for (auto itNode = folderNodes.cbegin(); itNode != folderNodes.cend(); ++itNode) {
+            const QString p = itNode.value()->data(0, Qt::UserRole).toString();
+            if (expandedPaths.contains(p)) itNode.value()->setExpanded(true);
+            if (selectedPaths.contains(p)) itNode.value()->setSelected(true);
+            if (p == currentPath) restoredCurrent = itNode.value();
+        }
+    } else if (m_materialBrowser->topLevelItemCount() <= 8) {
+        for (int i = 0; i < m_materialBrowser->topLevelItemCount(); ++i)
+            m_materialBrowser->topLevelItem(i)->setExpanded(true);
+    }
+
+    if (restoredCurrent)
+        m_materialBrowser->setCurrentItem(restoredCurrent, 0, QItemSelectionModel::NoUpdate);
+    if (hadItems && m_materialBrowser->verticalScrollBar())
+        m_materialBrowser->verticalScrollBar()->setValue(scrollVal);
+
+    updateBrowserWatcher();
+}
+
 void MainWindow::rebuildNavigation()
 {
     QSignalBlocker navigationBlock(m_navigation);
     m_navigation->clear();
     addNavigationSection(tr("WORKSPACE"));
     addNavigationPage(QStringLiteral("Overview"));
-    if (m_pageByName.contains(QStringLiteral("Primary UV Textures"))) {
+    addNavigationPage(QStringLiteral("Header"));
+    if (m_pageFactories.contains(QStringLiteral("Primary UV Textures"))) {
         addNavigationSection(tr("TEXTURES"));
         addNavigationPage(QStringLiteral("Primary UV Textures"));
         addUvLayerToggleItem(QStringLiteral("Secondary"), m_document.secondaryUvEnabled(),
             [this](bool checked) { m_document.setSecondaryUvEnabled(checked); });
         addUvLayerToggleItem(QStringLiteral("Tertiary"), m_document.tertiaryUvEnabled(),
             [this](bool checked) { m_document.setTertiaryUvEnabled(checked); });
-        addNavigationPage(QStringLiteral("UV Mapping"));
     }
-    addNavigationSection(tr("MATERIAL"));
-    addNavigationPage(QStringLiteral("Shading"));
-    for (const QString& name : {QStringLiteral("Particles"), QStringLiteral("Surface Response"), QStringLiteral("Vegetation"), QStringLiteral("Landscape")})
-        if (m_pageByName.contains(name)) addNavigationPage(name);
-    addNavigationPage(QStringLiteral("Transparency"));
-    if (m_pageByName.contains(QStringLiteral("Environment"))) addNavigationPage(QStringLiteral("Environment"));
-    if (m_pageByName.contains(QStringLiteral("Height & Geometry")) || m_pageByName.contains(QStringLiteral("Decals"))) {
-        addNavigationSection(tr("GEOMETRY & LAYERING"));
-        if (m_pageByName.contains(QStringLiteral("Height & Geometry"))) addNavigationPage(QStringLiteral("Height & Geometry"));
-        if (m_pageByName.contains(QStringLiteral("Decals"))) addNavigationPage(QStringLiteral("Decals"));
+    const bool hasMaterialSection = m_pageFactories.contains(QStringLiteral("Material"))
+        || m_pageFactories.contains(QStringLiteral("Particles"))
+        || m_pageFactories.contains(QStringLiteral("Vegetation"))
+        || m_pageFactories.contains(QStringLiteral("Landscape"));
+    if (hasMaterialSection) {
+        addNavigationSection(tr("MATERIAL"));
+        if (m_pageFactories.contains(QStringLiteral("Material")))
+            addNavigationPage(QStringLiteral("Material"));
+        for (const QString& name : {QStringLiteral("Particles"), QStringLiteral("Vegetation"), QStringLiteral("Landscape")})
+            if (m_pageFactories.contains(name)) addNavigationPage(name);
     }
-    if (m_advancedInterface) {
-        addNavigationSection(tr("ADVANCED"));
-        if (m_pageByName.contains(QStringLiteral("Dynamic Normals"))) addNavigationPage(QStringLiteral("Dynamic Normals"));
-        addNavigationPage(QStringLiteral("Advanced"));
+
+    // Populate the horizontal navigation bar above the search box.
+    if (m_navBarLayout) {
+        m_navButtons.clear();
+        while (QLayoutItem* li = m_navBarLayout->takeAt(0)) {
+            if (QWidget* w = li->widget()) w->deleteLater();
+            delete li;
+        }
+        auto addNavBtn = [this](const QString& pageName, const QString& label) {
+            auto* btn = new QToolButton(m_navBar);
+            btn->setObjectName(QStringLiteral("NavBarButton"));
+            btn->setText(label);
+            btn->setCheckable(true);
+            btn->setChecked(pageName == m_currentPage);
+            connect(btn, &QToolButton::clicked, this, [this, pageName] { showPage(pageName); });
+            m_navBarLayout->addWidget(btn);
+            m_navButtons.insert(pageName, btn);
+        };
+        auto addUvLayerBtn = [this](const QString& layerName, bool enabled) {
+            const QString pageName = layerName + QStringLiteral(" UV Textures");
+            auto* btn = new QToolButton(m_navBar);
+            btn->setObjectName(QStringLiteral("NavBarButton"));
+            btn->setText(layerName + QStringLiteral(" UV"));
+            btn->setCheckable(true);
+            btn->setChecked(pageName == m_currentPage);
+            if (!enabled) btn->setProperty("inactiveLayer", true);
+            connect(btn, &QToolButton::clicked, this, [this, pageName] { showPage(pageName); });
+            m_navBarLayout->addWidget(btn);
+            m_navButtons.insert(pageName, btn);
+        };
+
+        addNavBtn(QStringLiteral("Overview"), tr("Overview"));
+        addNavBtn(QStringLiteral("Header"), tr("Header"));
+        if (m_pageFactories.contains(QStringLiteral("Primary UV Textures"))) {
+            addNavBtn(QStringLiteral("Primary UV Textures"), tr("Primary UV"));
+            addUvLayerBtn(QStringLiteral("Secondary"), m_document.secondaryUvEnabled());
+            addUvLayerBtn(QStringLiteral("Tertiary"), m_document.tertiaryUvEnabled());
+        }
+        if (m_pageFactories.contains(QStringLiteral("Compiled Maps")))
+            addNavBtn(QStringLiteral("Compiled Maps"), tr("Compiled Maps"));
+        if (hasMaterialSection) {
+            if (m_pageFactories.contains(QStringLiteral("Material")))
+                addNavBtn(QStringLiteral("Material"), tr("Material"));
+            for (const QString& name : {QStringLiteral("Particles"), QStringLiteral("Vegetation"), QStringLiteral("Landscape")})
+                if (m_pageFactories.contains(name)) addNavBtn(name, name);
+        }
+        m_navBarLayout->addStretch(1);
     }
 }
 
@@ -1182,9 +2165,10 @@ void MainWindow::addUvLayerToggleItem(const QString& layerName, bool layerEnable
     row->setStyleSheet(QStringLiteral("background: transparent;"));
     auto* rowLayout = new QHBoxLayout(row);
     rowLayout->setContentsMargins(7, 0, 5, 0);
-    rowLayout->setSpacing(7);
+    rowLayout->setSpacing(6);
     auto* enabled = new QCheckBox(row);
     enabled->setChecked(layerEnabled);
+    enabled->setEnabled(!isCompiledReadOnly());
     enabled->setToolTip(item->toolTip());
     auto* label = new QLabel(pageName, row);
     label->setStyleSheet(layerEnabled
@@ -1270,9 +2254,64 @@ int MainWindow::validationSeverity() const
     return severity;
 }
 
+void MainWindow::applyReadOnlyToPage(const QString& name, QWidget* page)
+{
+    if (!page || !isCompiledReadOnly()
+        || name == QLatin1String("Overview")
+        || name == QLatin1String("Compiled Maps")
+        || name == QLatin1String("Hotspots"))
+        return;
+    // Disable editing widgets while keeping card thumbnails (inspectOnly) and
+    // disclosure/collapse buttons interactive so users can inspect maps and fold cards.
+    auto disableEditors = [](QWidget* root) {
+        if (!root) return;
+        for (QLineEdit* w : root->findChildren<QLineEdit*>()) w->setEnabled(false);
+        for (QComboBox* w : root->findChildren<QComboBox*>()) w->setEnabled(false);
+        for (QAbstractSpinBox* w : root->findChildren<QAbstractSpinBox*>()) w->setEnabled(false);
+        for (QCheckBox* w : root->findChildren<QCheckBox*>()) {
+            if (w->property("inspectOnly").toBool()) continue;
+            w->setEnabled(false);
+        }
+        for (ColorRampWidget* w : root->findChildren<ColorRampWidget*>()) w->setEnabled(false);
+        for (QPushButton* w : root->findChildren<QPushButton*>()) {
+            if (w->property("inspectOnly").toBool()) continue;
+            w->setEnabled(false);
+        }
+        for (QToolButton* w : root->findChildren<QToolButton*>()) {
+            if (w->property("inspectOnly").toBool()
+                || w->objectName() == QLatin1String("DisclosureButton"))
+                continue;
+            w->setEnabled(false);
+        }
+    };
+    if (auto* directScroll = qobject_cast<QScrollArea*>(page))
+        disableEditors(directScroll->widget());
+    for (QScrollArea* scroll : page->findChildren<QScrollArea*>())
+        disableEditors(scroll->widget());
+}
+
+QWidget* MainWindow::ensurePageMaterialized(const QString& title)
+{
+    if (QWidget* existing = m_pageByName.value(title, nullptr)) return existing;
+    auto it = m_pageFactories.constFind(title);
+    if (it == m_pageFactories.cend() || !it.value()) return nullptr;
+    QWidget* page = it.value()();
+    if (!page) return nullptr;
+    m_pageByName.insert(title, page);
+    m_pages->addWidget(page);
+    applyReadOnlyToPage(title, page);
+    return page;
+}
+
+void MainWindow::ensureAllPagesMaterialized()
+{
+    for (auto it = m_pageFactories.cbegin(); it != m_pageFactories.cend(); ++it)
+        ensurePageMaterialized(it.key());
+}
+
 void MainWindow::showPage(const QString& title)
 {
-    QWidget* page = m_pageByName.value(title, nullptr);
+    QWidget* page = ensurePageMaterialized(title);
     if (!page) return;
     m_currentPage = title;
     m_pages->setCurrentWidget(page);
@@ -1285,17 +2324,43 @@ void MainWindow::showPage(const QString& title)
             break;
         }
     }
+    for (auto it = m_navButtons.cbegin(); it != m_navButtons.cend(); ++it) {
+        if (it.value()) it.value()->setChecked(it.key() == title);
+    }
     filterCurrentPage(m_search->text());
 }
 
 void MainWindow::filterCurrentPage(const QString& text)
 {
+    const QString query = text.trimmed();
+    if (!query.isEmpty() && m_searchIndexDirty) {
+        ensureAllPagesMaterialized();
+        refreshSearchIndex();
+        m_searchIndexDirty = false;
+    }
     QWidget* page = m_pages->currentWidget();
     if (!page) return;
-    const QString query = text.trimmed();
     for (QFrame* card : page->findChildren<QFrame*>(QStringLiteral("Card"), Qt::FindChildrenRecursively)) {
         const QString searchable = card->property("searchText").toString() + QStringLiteral(" ") + card->toolTip();
         card->setVisible(query.isEmpty() || searchable.contains(query, Qt::CaseInsensitive));
+    }
+    if (!query.isEmpty()) {
+        if (auto* tabs = qobject_cast<QTabWidget*>(page)) {
+            auto hasVisibleCard = [](QWidget* tabPage) {
+                if (!tabPage) return false;
+                for (QFrame* card : tabPage->findChildren<QFrame*>(QStringLiteral("Card"), Qt::FindChildrenRecursively))
+                    if (!card->isHidden()) return true;
+                return false;
+            };
+            if (!hasVisibleCard(tabs->currentWidget())) {
+                for (int i = 0; i < tabs->count(); ++i) {
+                    if (hasVisibleCard(tabs->widget(i))) {
+                        tabs->setCurrentIndex(i);
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1432,27 +2497,173 @@ void MainWindow::resetUvLayer(const QString& uvSet)
     rebuildWorkspace(uvLayerPageName(uvSet));
 }
 
+void MainWindow::syncActiveTabToList()
+{
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size()) {
+        m_tabs[m_activeTab].document = m_document;
+        if (!m_currentPage.isEmpty()) m_tabs[m_activeTab].currentPage = m_currentPage;
+    }
+}
+
+int MainWindow::findOpenTab(const QString& fileName) const
+{
+    if (fileName.trimmed().isEmpty()) return -1;
+    const QString target = QDir::cleanPath(QFileInfo(fileName).absoluteFilePath());
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const QString path = (i == m_activeTab) ? m_document.fileName() : m_tabs[i].document.fileName();
+        if (!path.isEmpty() && QDir::cleanPath(QFileInfo(path).absoluteFilePath()).compare(target, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+void MainWindow::refreshTabBar()
+{
+    if (!m_documentTabs) return;
+    QSignalBlocker block(m_documentTabs);
+    while (m_documentTabs->count() > m_tabs.size())
+        m_documentTabs->removeTab(m_documentTabs->count() - 1);
+    while (m_documentTabs->count() < m_tabs.size())
+        m_documentTabs->addTab(QString());
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const Pbr::MaterialDocument& doc = (i == m_activeTab) ? m_document : m_tabs[i].document;
+        const QString base = doc.fileName().isEmpty() ? tr("Untitled") : QFileInfo(doc.fileName()).fileName();
+        m_documentTabs->setTabText(i, doc.modified() ? (base + QStringLiteral(" •")) : base);
+        m_documentTabs->setTabToolTip(i, doc.fileName().isEmpty() ? tr("Untitled OpenPBR material") : QDir::toNativeSeparators(doc.fileName()));
+        if (!m_documentTabs->tabButton(i, QTabBar::RightSide)) {
+            auto* holder = new QWidget(m_documentTabs);
+            auto* holderLayout = new QHBoxLayout(holder);
+            holderLayout->setContentsMargins(4, 0, 5, 0);
+            holderLayout->setSpacing(0);
+            auto* closeBtn = new QToolButton(holder);
+            closeBtn->setObjectName(QStringLiteral("TabCloseButton"));
+            closeBtn->setText(QStringLiteral("×"));
+            closeBtn->setFixedSize(16, 16);
+            closeBtn->setAutoRaise(true);
+            closeBtn->setFocusPolicy(Qt::NoFocus);
+            closeBtn->setToolTip(tr("Close tab (Ctrl+W)"));
+            holderLayout->addWidget(closeBtn, 0, Qt::AlignCenter);
+            connect(closeBtn, &QToolButton::clicked, this, [this, holder] {
+                for (int t = 0; t < m_documentTabs->count(); ++t) {
+                    if (m_documentTabs->tabButton(t, QTabBar::RightSide) == holder) {
+                        closeTab(t);
+                        break;
+                    }
+                }
+            });
+            m_documentTabs->setTabButton(i, QTabBar::RightSide, holder);
+        }
+    }
+    if (m_activeTab >= 0 && m_activeTab < m_documentTabs->count())
+        m_documentTabs->setCurrentIndex(m_activeTab);
+    for (int i = 0; i < m_documentTabs->count(); ++i)
+        m_documentTabs->setTabTextColor(i, (i == m_activeTab) ? QColor(0xff, 0xaa, 0x40) : QColor());
+}
+
+void MainWindow::saveOpenTabsSession() const
+{
+    QStringList paths;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const QString p = (i == m_activeTab) ? m_document.fileName() : m_tabs[i].document.fileName();
+        if (!p.isEmpty()) paths.append(p);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("openTabs"), paths);
+    settings.setValue(QStringLiteral("activeTabFile"), m_document.fileName());
+}
+
+void MainWindow::switchToTab(int index)
+{
+    if (index < 0 || index >= m_tabs.size() || index == m_activeTab) return;
+    syncActiveTabToList();
+    m_activeTab = index;
+    m_document = m_tabs[m_activeTab].document;
+    const bool wasModified = m_document.modified();
+    {
+        const QSignalBlocker blk(m_undoStack);
+        m_undoStack->clear();
+        m_undoStack->setClean();
+    }
+    m_document.setModified(wasModified);
+    rebuildWorkspace(m_tabs[m_activeTab].currentPage);
+    m_preview->showFullMaterial();
+    updateWindowTitle();
+    saveOpenTabsSession();
+}
+
+void MainWindow::closeTab(int index)
+{
+    if (index < 0 || index >= m_tabs.size()) return;
+    if (!maybeSaveTab(index)) return;
+    const QString closedPath = (index == m_activeTab) ? m_document.fileName() : m_tabs[index].document.fileName();
+    if (!closedPath.isEmpty()) QFile::remove(autosaveFileName(closedPath));
+
+    if (m_tabs.size() == 1) {
+        m_document.reset();
+        m_tabs[0] = OpenTab{m_document, QStringLiteral("Primary UV Textures")};
+        m_activeTab = 0;
+        m_undoStack->clear();
+        m_undoStack->setClean();
+        rebuildWorkspace();
+        m_preview->showFullMaterial();
+        updateWindowTitle();
+        saveOpenTabsSession();
+        return;
+    }
+
+    syncActiveTabToList();
+    m_tabs.removeAt(index);
+    if (index < m_activeTab) {
+        --m_activeTab;
+        refreshTabBar();
+        saveOpenTabsSession();
+        return;
+    }
+    m_activeTab = std::min(m_activeTab, int(m_tabs.size()) - 1);
+    m_document = m_tabs[m_activeTab].document;
+    const bool wasModified = m_document.modified();
+    {
+        const QSignalBlocker blk(m_undoStack);
+        m_undoStack->clear();
+        m_undoStack->setClean();
+    }
+    m_document.setModified(wasModified);
+    rebuildWorkspace(m_tabs[m_activeTab].currentPage);
+    m_preview->showFullMaterial();
+    updateWindowTitle();
+    saveOpenTabsSession();
+}
+
 void MainWindow::newDocument()
 {
-    if (!maybeSave()) return;
-    m_document.reset();
+    syncActiveTabToList();
+    Pbr::MaterialDocument fresh;
+    m_tabs.push_back(OpenTab{fresh, QStringLiteral("Primary UV Textures")});
+    m_activeTab = int(m_tabs.size()) - 1;
+    m_document = fresh;
     m_undoStack->clear();
     m_undoStack->setClean();
     rebuildWorkspace();
     m_preview->showFullMaterial();
     updateWindowTitle();
-    QSettings().remove(QStringLiteral("lastFile"));
+    saveOpenTabsSession();
 }
 
 void MainWindow::openDocument()
 {
-    if (!maybeSave()) return;
-    const QString fileName = QFileDialog::getOpenFileName(this, tr("Open PBR material"), m_recentDirectory, tr("PBR materials (*.pbrm);;All files (*.*)"));
-    if (!fileName.isEmpty()) openFile(fileName);
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open PBR material"), m_recentDirectory, tr("PBR materials (*.pbrm *.pbrmsrc);;All files (*.*)"));
+    for (const QString& fileName : files)
+        if (!fileName.isEmpty()) openFile(fileName);
 }
 
 bool MainWindow::openFile(const QString& fileName)
 {
+    const int existing = findOpenTab(fileName);
+    if (existing >= 0) {
+        switchToTab(existing);
+        return true;
+    }
+
     const QString sidecar = autosaveFileName(fileName);
     bool restoredFromAutosave = false;
     if (!sidecar.isEmpty() && QFileInfo::exists(sidecar)
@@ -1463,37 +2674,88 @@ bool MainWindow::openFile(const QString& fileName)
         if (answer == QMessageBox::Yes) restoredFromAutosave = true;
         else QFile::remove(sidecar);
     }
+    Pbr::MaterialDocument loaded;
     QString error;
-    if (!m_document.load(restoredFromAutosave ? sidecar : fileName, &error)) {
-        QMessageBox::critical(this, tr("Unable to open material"), error);
-        if (restoredFromAutosave) return openFile(fileName);
-        return false;
+    if (!loaded.load(restoredFromAutosave ? sidecar : fileName, &error)) {
+        if (restoredFromAutosave) {
+            QFile::remove(sidecar);
+            QMessageBox::warning(this, tr("Autosave recovery failed"),
+                tr("The autosave snapshot could not be read (%1). Opening the last saved file instead.").arg(error));
+            restoredFromAutosave = false;
+            if (!loaded.load(fileName, &error)) {
+                QMessageBox::critical(this, tr("Unable to open material"), error);
+                return false;
+            }
+        } else {
+            QMessageBox::critical(this, tr("Unable to open material"), error);
+            return false;
+        }
     }
     if (restoredFromAutosave) {
-        m_document.setFileName(fileName);
-        m_document.setModified(true);
+        loaded.setFileName(fileName);
+        loaded.setModified(true);
         statusBar()->showMessage(tr("Restored autosaved changes — save to keep them"), 6000);
     }
+
+    const bool reuseCurrent = (m_activeTab >= 0 && m_activeTab < m_tabs.size()
+                               && m_document.fileName().isEmpty() && !m_document.modified());
+    if (reuseCurrent) {
+        m_document = loaded;
+        m_tabs[m_activeTab] = OpenTab{loaded, QStringLiteral("Primary UV Textures")};
+    } else {
+        syncActiveTabToList();
+        m_tabs.push_back(OpenTab{loaded, QStringLiteral("Primary UV Textures")});
+        m_activeTab = int(m_tabs.size()) - 1;
+        m_document = loaded;
+    }
+
     updateRecentDirectory(fileName);
     addRecentFile(fileName);
-    m_undoStack->clear();
-    m_undoStack->setClean();
+    const bool wasModified = m_document.modified();
+    {
+        const QSignalBlocker blk(m_undoStack);
+        m_undoStack->clear();
+        m_undoStack->setClean();
+    }
+    m_document.setModified(wasModified);
     rebuildWorkspace();
     m_preview->showFullMaterial();
     updateWindowTitle();
+    saveOpenTabsSession();
     statusBar()->showMessage(tr("Opened %1").arg(QFileInfo(fileName).fileName()), 4000);
     return true;
 }
 
+bool MainWindow::isCompiledReadOnly() const
+{
+    const QString fn = m_document.fileName();
+    return !fn.isEmpty() && fn.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive);
+}
+
 bool MainWindow::saveDocument()
 {
+    if (isCompiledReadOnly()) {
+        QMessageBox::information(this, tr("Compiled material is read-only"),
+            tr("Compiled .pbrm files cannot be edited directly.\n\nUse \"Decompile to .pbrmsrc…\" first to unpack the textures and edit the source material."));
+        return false;
+    }
     if (m_document.fileName().isEmpty()) return saveDocumentAs();
     QString error;
-    if (!m_document.save(m_document.fileName(), &error)) {
+    const bool isSource = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+    bool savedOk = false;
+    if (isSource) {
+        TexturePacker::SourceCompileTarget existingTarget;
+        TexturePacker::loadSourceFile(m_document.fileName(), nullptr, &existingTarget);
+        savedOk = TexturePacker::saveSourceFile(m_document.fileName(), m_document, existingTarget, &error);
+    } else {
+        savedOk = m_document.save(m_document.fileName(), &error);
+    }
+    if (!savedOk) {
         QMessageBox::critical(this, tr("Unable to save material"), error);
         return false;
     }
     m_document.setModified(false);
+    syncActiveTabToList();
     QFile::remove(autosaveFileName(m_document.fileName()));
     if (QSettings().value(QStringLiteral("Interface/jsonSidecar"), false).toBool()) {
         // Version-control aid: a readable mirror of the payload. Never read back.
@@ -1504,6 +2766,7 @@ bool MainWindow::saveDocument()
     addRecentFile(m_document.fileName());
     m_undoStack->setClean();
     updateWindowTitle();
+    saveOpenTabsSession();
     statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(m_document.fileName()).fileName()), 4000);
     return true;
 }
@@ -1512,23 +2775,42 @@ bool MainWindow::saveDocumentAs()
 {
     QString baseDirectory = m_recentDirectory;
     if (baseDirectory.isEmpty()) baseDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    QString suggested = m_document.fileName().isEmpty() ? baseDirectory + QStringLiteral("/material.pbrm") : m_document.fileName();
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Save PBR material"), suggested, tr("PBR materials (*.pbrm)"));
+    QString suggested = m_document.fileName().isEmpty() ? baseDirectory + QStringLiteral("/material.pbrmsrc") : m_document.fileName();
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Save PBR source material"), suggested,
+        tr("PBR source materials (*.pbrmsrc);;All files (*)"));
     if (fileName.isEmpty()) return false;
-    if (!fileName.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) fileName += QStringLiteral(".pbrm");
+    if (!fileName.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) fileName += QStringLiteral(".pbrmsrc");
+    const bool wasReadOnly = isCompiledReadOnly();
+    const QString previousFileName = m_document.fileName();
     m_document.setFileName(fileName);
+    if (!saveDocument()) {
+        m_document.setFileName(previousFileName);
+        return false;
+    }
     updateRecentDirectory(fileName);
-    return saveDocument();
+    if (wasReadOnly)
+        rebuildWorkspace(m_currentPage);
+    return true;
 }
 
-bool MainWindow::maybeSave()
+bool MainWindow::maybeSaveTab(int index)
 {
-    if (!m_document.modified()) return true;
-    const auto answer = QMessageBox::warning(this, tr("Unsaved material"), tr("Save changes to the current material?"),
+    if (index < 0 || index >= m_tabs.size()) return true;
+    const bool mod = (index == m_activeTab) ? m_document.modified() : m_tabs[index].document.modified();
+    if (!mod) return true;
+    if (index != m_activeTab) switchToTab(index);
+    const QString name = m_document.fileName().isEmpty() ? tr("Untitled") : QFileInfo(m_document.fileName()).fileName();
+    const auto answer = QMessageBox::warning(this, tr("Unsaved material"),
+        tr("Save changes to %1?").arg(name),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (answer == QMessageBox::Cancel) return false;
     if (answer == QMessageBox::Save) return saveDocument();
     return true;
+}
+
+bool MainWindow::maybeSave()
+{
+    return maybeSaveTab(m_activeTab);
 }
 
 void MainWindow::showUpscaleModelsDialog()
@@ -1679,14 +2961,14 @@ void MainWindow::showUpscaleModelsDialog()
 
 void MainWindow::scanConverterSources()
 {
-    if (m_convertWorkspace) m_convertWorkspace->scanNow();
+    ensureConvertWorkspace()->scanNow();
 }
 
 void MainWindow::selectFirstConvertMaterial()
 {
     // A scanned-but-unselected converter shows a placeholder where the graph
     // goes, so every capture of the canvas has to pick a row first.
-    if (m_convertWorkspace) m_convertWorkspace->selectFirstMaterial();
+    ensureConvertWorkspace()->selectFirstMaterial();
 }
 
 void MainWindow::updateWindowTitle()
@@ -1696,12 +2978,13 @@ void MainWindow::updateWindowTitle()
     if (m_workspaceStack && m_workspaceStack->currentIndex() == 1) {
         const QString source = m_convertWorkspace ? m_convertWorkspace->sourceLabel() : QString();
         setWindowTitle(source.isEmpty()
-                ? tr("Material Converter — Fusion PBRM Editor")
-                : tr("%1 — Material Converter — Fusion PBRM Editor").arg(source));
+                ? tr("Material Converter - PBRM Editor")
+                : tr("%1 - Material Converter - PBRM Editor").arg(source));
         return;
     }
     const QString name = m_document.fileName().isEmpty() ? tr("Untitled") : QFileInfo(m_document.fileName()).fileName();
-    setWindowTitle(tr("%1%2 — Fusion PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString()));
+    setWindowTitle(tr("%1%2 - PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString()));
+    refreshTabBar();
 }
 
 void MainWindow::updateRecentDirectory(const QString& fileName)
@@ -1811,7 +3094,7 @@ void MainWindow::rebuildRecentMenu()
         auto* action = m_recentMenu->addAction(QFileInfo(fileName).fileName());
         action->setToolTip(fileName);
         connect(action, &QAction::triggered, this, [this, fileName] {
-            if (maybeSave()) openFile(fileName);
+            openFile(fileName);
         });
     }
     m_recentMenu->addSeparator();
@@ -1823,37 +3106,639 @@ void MainWindow::rebuildRecentMenu()
 
 void MainWindow::restoreLastSession()
 {
-    const QString lastFile = QSettings().value(QStringLiteral("lastFile")).toString();
-    if (!lastFile.isEmpty() && QFileInfo::exists(lastFile)) openFile(lastFile);
+    QSettings settings;
+    const QStringList openTabs = settings.value(QStringLiteral("openTabs")).toStringList();
+    QVector<OpenTab> restored;
+    restored.reserve(openTabs.size());
+    for (const QString& path : openTabs) {
+        if (path.isEmpty() || !QFileInfo::exists(path)) continue;
+        Pbr::MaterialDocument loaded;
+        QString err;
+        if (loaded.load(path, &err))
+            restored.push_back(OpenTab{loaded, QStringLiteral("Primary UV Textures")});
+    }
+    if (restored.isEmpty()) {
+        const QString lastFile = settings.value(QStringLiteral("lastFile")).toString();
+        if (!lastFile.isEmpty() && QFileInfo::exists(lastFile)) openFile(lastFile);
+        return;
+    }
+    m_tabs = std::move(restored);
+    const QString activeFile = settings.value(QStringLiteral("activeTabFile")).toString();
+    int idx = findOpenTab(activeFile);
+    if (idx < 0) idx = int(m_tabs.size()) - 1;
+    m_activeTab = idx;
+    m_document = m_tabs[m_activeTab].document;
+    updateRecentDirectory(m_document.fileName());
+    m_undoStack->clear();
+    refreshTabBar();
+    rebuildWorkspace(m_tabs[m_activeTab].currentPage);
+    updateWindowTitle();
+    updateTextureWatcher();
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 {
     // Texture drops onto slot widgets are handled by the widgets themselves;
-    // this window-level handler only claims .pbrm material files.
+    // this window-level handler claims one or more .pbrm material files.
     const QList<QUrl> urls = event->mimeData()->urls();
-    if (urls.size() == 1 && urls.first().isLocalFile()
-        && urls.first().toLocalFile().endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive))
-        event->acceptProposedAction();
+    bool anyPbrm = false;
+    for (const QUrl& url : urls) {
+        if (!url.isLocalFile()) continue;
+        const QString p = url.toLocalFile();
+        if (p.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+            || p.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+            anyPbrm = true;
+    }
+    if (anyPbrm) event->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent* event)
 {
     const QList<QUrl> urls = event->mimeData()->urls();
-    if (urls.isEmpty() || !urls.first().isLocalFile()) return;
-    const QString fileName = urls.first().toLocalFile();
-    if (!fileName.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) return;
-    event->acceptProposedAction();
-    if (maybeSave()) openFile(fileName);
+    bool accepted = false;
+    for (const QUrl& url : urls) {
+        if (!url.isLocalFile()) continue;
+        const QString fileName = url.toLocalFile();
+        if (!fileName.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+            && !fileName.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) continue;
+        accepted = true;
+        openFile(fileName);
+    }
+    if (accepted) event->acceptProposedAction();
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    if (maybeSave()) {
-        // Saved or deliberately discarded — either way the snapshot is stale.
-        QFile::remove(autosaveFileName(m_document.fileName()));
-        event->accept();
-    } else {
-        event->ignore();
+    syncActiveTabToList();
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (!maybeSaveTab(i)) {
+            event->ignore();
+            return;
+        }
+    }
+    saveOpenTabsSession();
+    for (const OpenTab& tab : m_tabs) {
+        if (!tab.document.fileName().isEmpty())
+            QFile::remove(autosaveFileName(tab.document.fileName()));
+    }
+    event->accept();
+}
+
+void MainWindow::showCompileDialog()
+{
+    if (isCompiledReadOnly()) {
+        decompileToSourceDialog();
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Compile / Auto-Pack Material (PBRM v7)"));
+    dialog.resize(760, 520);
+    auto* outer = new QVBoxLayout(&dialog);
+
+    const bool isSourceFile = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+    TexturePacker::SourceCompileTarget target;
+    if (isSourceFile)
+        TexturePacker::loadSourceFile(m_document.fileName(), nullptr, &target);
+
+    const QFileInfo docFi(m_document.fileName());
+    const QString materialBaseName = docFi.completeBaseName().isEmpty()
+        ? (target.baseName.isEmpty() ? QStringLiteral("Material") : target.baseName)
+        : docFi.completeBaseName();
+    target.baseName = materialBaseName;
+
+    // Infer mod/Data folder from saved target paths if not explicitly stored.
+    if (target.modFolder.isEmpty() && !target.outputPbrmPath.isEmpty()) {
+        const QString norm = QDir::fromNativeSeparators(target.outputPbrmPath);
+        const int mIdx = norm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+        if (mIdx > 0)
+            target.modFolder = QDir::toNativeSeparators(norm.left(mIdx));
+    }
+    if (target.modFolder.isEmpty() && !target.outputTextureDir.isEmpty()) {
+        const QString norm = QDir::fromNativeSeparators(target.outputTextureDir);
+        const int tIdx = norm.indexOf(QStringLiteral("/Textures/"), 0, Qt::CaseInsensitive);
+        if (tIdx > 0)
+            target.modFolder = QDir::toNativeSeparators(norm.left(tIdx));
+    }
+
+    // Mirror relative subdirectory directly from the source .pbrmsrc under /Materials/ first.
+    QString initialSubdir;
+    bool sourceInMaterials = false;
+    if (!m_document.fileName().isEmpty()) {
+        const QString norm = QDir::fromNativeSeparators(m_document.fileName());
+        const int mIdx = norm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+        if (mIdx >= 0) {
+            sourceInMaterials = true;
+            const QString after = norm.mid(mIdx + 11);
+            const QString dirPart = QFileInfo(after).path();
+            if (dirPart != QLatin1String("."))
+                initialSubdir = dirPart;
+        }
+    }
+    if (initialSubdir.isEmpty()) {
+        initialSubdir = QDir::fromNativeSeparators(target.relativeTexturePrefix).trimmed();
+        while (initialSubdir.startsWith(QLatin1Char('/'))) initialSubdir.remove(0, 1);
+        while (initialSubdir.endsWith(QLatin1Char('/'))) initialSubdir.chop(1);
+    }
+
+    qint64 beforeBytes = 0;
+    const QVector<TexturePacker::PackInput> inputs = TexturePacker::extractInputsFromDocument(m_document, m_textureRoot, &beforeBytes);
+    const bool opaque = m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+
+    // Validate that the source project mirrors Fallout 4's Data/ layout (Materials/ and Textures/).
+    QStringList layoutWarnings;
+    if (m_document.fileName().isEmpty()) {
+        layoutWarnings.append(tr("Save the material inside a Materials/ folder first so its relative path can be mirrored."));
+    } else if (!sourceInMaterials) {
+        layoutWarnings.append(tr("Source material \"%1\" is not inside a Materials/ folder.").arg(docFi.fileName()));
+    }
+    QStringList badTextures;
+    for (const auto& inp : inputs) {
+        const QString normTex = QDir::fromNativeSeparators(inp.sourcePath);
+        if (!normTex.isEmpty() && !normTex.contains(QStringLiteral("/Textures/"), Qt::CaseInsensitive)) {
+            const QString fname = QFileInfo(normTex).fileName();
+            if (!badTextures.contains(fname))
+                badTextures.append(fname);
+        }
+    }
+    if (!badTextures.isEmpty()) {
+        layoutWarnings.append(tr("%1 source texture(s) are not inside a Textures/ folder (e.g. %2).")
+            .arg(badTextures.size()).arg(badTextures.first()));
+    }
+    if (!layoutWarnings.isEmpty()) {
+        auto* warnBanner = new QLabel(
+            tr("Source folder layout warning: Your source folder should mirror a Fallout 4 Data/ structure (Materials/ and Textures/).\n%1")
+                .arg(layoutWarnings.join(QStringLiteral("\n"))),
+            &dialog);
+        warnBanner->setWordWrap(true);
+        warnBanner->setStyleSheet(QStringLiteral(
+            "QLabel { background: #3b2f17; color: #f5d08a; border: 1px solid #8a6420; border-radius: 4px; padding: 6px 8px; }"));
+        outer->addWidget(warnBanner);
+    }
+
+    auto* form = new QFormLayout();
+    form->setHorizontalSpacing(6);
+    form->setVerticalSpacing(6);
+
+    // Saved Mod / Data folders list (persisted in QSettings).
+    QSettings settings;
+    QStringList savedModFolders = settings.value(QStringLiteral("Compile/modFolders")).toStringList();
+    if (!target.modFolder.isEmpty() && !savedModFolders.contains(target.modFolder, Qt::CaseInsensitive)) {
+        savedModFolders.prepend(target.modFolder);
+        settings.setValue(QStringLiteral("Compile/modFolders"), savedModFolders);
+    }
+    if (target.modFolder.isEmpty() && !savedModFolders.isEmpty())
+        target.modFolder = savedModFolders.first();
+
+    auto* modRow = new QHBoxLayout();
+    modRow->setSpacing(6);
+    auto* modCombo = new QComboBox(&dialog);
+    modCombo->setEditable(false);
+    auto populateModCombo = [&](const QString& selectPath) {
+        const QSignalBlocker b(modCombo);
+        modCombo->clear();
+        for (const QString& f : savedModFolders)
+            modCombo->addItem(QDir::toNativeSeparators(f), f);
+        int idx = 0;
+        if (!selectPath.isEmpty()) {
+            for (int i = 0; i < modCombo->count(); ++i) {
+                if (modCombo->itemData(i).toString().compare(selectPath, Qt::CaseInsensitive) == 0) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (modCombo->count() > 0)
+            modCombo->setCurrentIndex(idx);
+    };
+    populateModCombo(target.modFolder);
+
+    auto* addModBtn = new QPushButton(tr("Add…"), &dialog);
+    addModBtn->setToolTip(tr("Select a Mod / Fallout 4 Data folder (outputs go to Materials/ and Textures/ inside it)."));
+    auto* removeModBtn = new QPushButton(tr("−"), &dialog);
+    removeModBtn->setObjectName(QStringLiteral("SquareIconButton"));
+    removeModBtn->setFixedSize(26, 26);
+    removeModBtn->setToolTip(tr("Remove the selected mod folder from the saved list."));
+    modRow->addWidget(modCombo, 1);
+    modRow->addWidget(addModBtn);
+    modRow->addWidget(removeModBtn);
+    form->addRow(tr("Mod / Data folder"), modRow);
+
+    auto* resolvedPathsLabel = new QLabel(&dialog);
+    resolvedPathsLabel->setObjectName(QStringLiteral("Muted"));
+    resolvedPathsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(tr("Resolved output"), resolvedPathsLabel);
+    auto* overrideMatCheck = new QCheckBox(tr("Override material folder"), &dialog);
+    auto* overrideMatRow = new QHBoxLayout();
+    overrideMatRow->setSpacing(6);
+    auto* overrideMatEdit = new QLineEdit(&dialog);
+    overrideMatEdit->setPlaceholderText(tr("Uses mirrored Mod / Data folder when unchecked"));
+    auto* overrideMatBrowse = new QPushButton(tr("Browse…"), &dialog);
+    overrideMatRow->addWidget(overrideMatEdit, 1);
+    overrideMatRow->addWidget(overrideMatBrowse);
+    form->addRow(overrideMatCheck, overrideMatRow);
+
+    auto* overrideTexCheck = new QCheckBox(tr("Override textures folder"), &dialog);
+    auto* overrideTexRow = new QHBoxLayout();
+    overrideTexRow->setSpacing(6);
+    auto* overrideTexEdit = new QLineEdit(&dialog);
+    overrideTexEdit->setPlaceholderText(tr("Uses mirrored Mod / Data folder when unchecked"));
+    auto* overrideTexBrowse = new QPushButton(tr("Browse…"), &dialog);
+    overrideTexRow->addWidget(overrideTexEdit, 1);
+    overrideTexRow->addWidget(overrideTexBrowse);
+    form->addRow(overrideTexCheck, overrideTexRow);
+    outer->addLayout(form);
+
+    const QString mirroredSubdir = initialSubdir;
+    auto currentModRoot = [&]() -> QString {
+        return modCombo->currentIndex() >= 0 ? modCombo->currentData().toString().trimmed() : QString();
+    };
+    {
+        const QString root0 = currentModRoot();
+        const QString defaultMatDir = root0.isEmpty() ? QString()
+            : QDir::cleanPath(root0 + QStringLiteral("/Materials") + (mirroredSubdir.isEmpty() ? QString() : (QStringLiteral("/") + mirroredSubdir)));
+        const QString defaultTexDir = root0.isEmpty() ? QString()
+            : QDir::cleanPath(root0 + QStringLiteral("/Textures") + (mirroredSubdir.isEmpty() ? QString() : (QStringLiteral("/") + mirroredSubdir)));
+        const QString savedMatDir = target.outputPbrmPath.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(target.outputPbrmPath).absolutePath());
+        const QString savedTexDir = target.outputTextureDir.isEmpty() ? QString() : QDir::cleanPath(target.outputTextureDir);
+        const bool matOverridden = !savedMatDir.isEmpty() && savedMatDir.compare(defaultMatDir, Qt::CaseInsensitive) != 0;
+        const bool texOverridden = !savedTexDir.isEmpty() && savedTexDir.compare(defaultTexDir, Qt::CaseInsensitive) != 0;
+        overrideMatCheck->setChecked(matOverridden);
+        if (matOverridden) overrideMatEdit->setText(QDir::toNativeSeparators(savedMatDir));
+        overrideMatEdit->setEnabled(matOverridden);
+        overrideMatBrowse->setEnabled(matOverridden);
+        overrideTexCheck->setChecked(texOverridden);
+        if (texOverridden) overrideTexEdit->setText(QDir::toNativeSeparators(savedTexDir));
+        overrideTexEdit->setEnabled(texOverridden);
+        overrideTexBrowse->setEnabled(texOverridden);
+    }
+    auto mirroredPbrmPath = [&]() -> QString {
+        const QString modRoot = currentModRoot();
+        if (modRoot.isEmpty()) return QString();
+        const QDir modDir(modRoot);
+        return QDir::cleanPath(mirroredSubdir.isEmpty()
+            ? modDir.filePath(QStringLiteral("Materials/") + materialBaseName + QStringLiteral(".pbrm"))
+            : modDir.filePath(QStringLiteral("Materials/") + mirroredSubdir + QLatin1Char('/') + materialBaseName + QStringLiteral(".pbrm")));
+    };
+    auto mirroredTexDir = [&]() -> QString {
+        const QString modRoot = currentModRoot();
+        if (modRoot.isEmpty()) return QString();
+        const QDir modDir(modRoot);
+        return QDir::cleanPath(mirroredSubdir.isEmpty()
+            ? modDir.filePath(QStringLiteral("Textures"))
+            : modDir.filePath(QStringLiteral("Textures/") + mirroredSubdir));
+    };
+    auto resolvedPbrmPath = [&]() -> QString {
+        if (overrideMatCheck->isChecked() && !overrideMatEdit->text().trimmed().isEmpty())
+            return QDir::cleanPath(QDir(overrideMatEdit->text().trimmed()).filePath(materialBaseName + QStringLiteral(".pbrm")));
+        return mirroredPbrmPath();
+    };
+    auto resolvedTexDir = [&]() -> QString {
+        if (overrideTexCheck->isChecked() && !overrideTexEdit->text().trimmed().isEmpty())
+            return QDir::cleanPath(overrideTexEdit->text().trimmed());
+        return mirroredTexDir();
+    };
+    auto resolvedRelPrefix = [&]() -> QString {
+        if (overrideTexCheck->isChecked() && !overrideTexEdit->text().trimmed().isEmpty()) {
+            const QString norm = QDir::fromNativeSeparators(QDir::cleanPath(overrideTexEdit->text().trimmed()));
+            const int tIdx = norm.indexOf(QStringLiteral("/Textures/"), 0, Qt::CaseInsensitive);
+            if (tIdx >= 0) {
+                QString sub = norm.mid(tIdx + 10);
+                while (sub.startsWith(QLatin1Char('/'))) sub.remove(0, 1);
+                while (sub.endsWith(QLatin1Char('/'))) sub.chop(1);
+                return sub.isEmpty() ? QString() : (sub + QLatin1Char('/'));
+            }
+        }
+        return mirroredSubdir.isEmpty() ? QString() : (mirroredSubdir + QLatin1Char('/'));
+    };
+
+    connect(overrideMatBrowse, &QPushButton::clicked, &dialog, [&]() {
+        const QString start = !overrideMatEdit->text().trimmed().isEmpty()
+            ? overrideMatEdit->text().trimmed()
+            : QFileInfo(mirroredPbrmPath()).absolutePath();
+        const QString d = QFileDialog::getExistingDirectory(&dialog, tr("Select Material output folder"), start);
+        if (!d.isEmpty()) overrideMatEdit->setText(QDir::toNativeSeparators(d));
+    });
+    connect(overrideTexBrowse, &QPushButton::clicked, &dialog, [&]() {
+        const QString start = !overrideTexEdit->text().trimmed().isEmpty()
+            ? overrideTexEdit->text().trimmed()
+            : mirroredTexDir();
+        const QString d = QFileDialog::getExistingDirectory(&dialog, tr("Select Textures output folder"), start);
+        if (!d.isEmpty()) overrideTexEdit->setText(QDir::toNativeSeparators(d));
+    });
+
+    auto* optRow = new QHBoxLayout();
+    auto* optBcAlpha = new QCheckBox(tr("Pack lone channel into Opaque BaseColor.A"), &dialog);
+    optBcAlpha->setChecked(target.packIntoOpaqueBaseColorAlpha);
+    auto* optCross = new QCheckBox(tr("Cross-slot bin-packing"), &dialog);
+    optCross->setChecked(target.allowCrossSlotPacking);
+    auto* optFold = new QCheckBox(tr("Auto-fold uniform channels"), &dialog);
+    optFold->setChecked(target.foldConstantChannels);
+    auto* optToksvig = new QCheckBox(tr("Toksvig roughness mips"), &dialog);
+    optToksvig->setChecked(target.toksvigRoughnessMips);
+    optRow->addWidget(optBcAlpha);
+    optRow->addWidget(optCross);
+    optRow->addWidget(optFold);
+    optRow->addWidget(optToksvig);
+    outer->addLayout(optRow);
+
+    auto* grayRow = new QHBoxLayout();
+    auto* grayLabel = new QLabel(tr("Grayscale Base Color tolerance:"), &dialog);
+    auto* graySlider = new QSlider(Qt::Horizontal, &dialog);
+    graySlider->setRange(0, 12);
+    graySlider->setValue(std::clamp(target.grayscaleChromaThreshold, 0, 12));
+    graySlider->setToolTip(tr("Auto-pack monochrome Base Color as 1 channel (BC4/BC5). 0 = Off, 1 = Strict lossless, 4–6 = Ignores BC1/BC7/JPG compression noise."));
+    auto* grayValLabel = new QLabel(&dialog);
+    grayValLabel->setMinimumWidth(90);
+    auto updateGrayLabel = [grayValLabel](int v) {
+        grayValLabel->setText(v == 0 ? QObject::tr("Off") : QObject::tr("%1 / 255").arg(v));
+    };
+    updateGrayLabel(graySlider->value());
+    grayRow->addWidget(grayLabel);
+    grayRow->addWidget(graySlider, 1);
+    grayRow->addWidget(grayValLabel);
+    outer->addLayout(grayRow);
+
+    auto* tree = new QTreeWidget(&dialog);
+    tree->setHeaderLabels({tr("Output DDS"), tr("Format"), tr("Size"), tr("Packed Channels"), tr("Est. VRAM"), tr("Status")});
+    tree->setRootIsDecorated(false);
+    tree->setAlternatingRowColors(true);
+    outer->addWidget(tree, 1);
+
+    auto* summaryLabel = new QLabel(&dialog);
+    summaryLabel->setObjectName(QStringLiteral("Muted"));
+    outer->addWidget(summaryLabel);
+
+    TexturePacker::PackPlan currentPlan;
+    TexturePacker::PackOptions currentOptions;
+
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* compileActionBtn = buttons->addButton(tr("Compile && Deploy"), QDialogButtonBox::AcceptRole);
+    buttons->addButton(QDialogButtonBox::Cancel);
+
+    auto rebuildPlan = [&]() {
+        const QString outPbrm = resolvedPbrmPath();
+        const QString outTex = resolvedTexDir();
+        const QString relPref = resolvedRelPrefix();
+        const bool hasMod = !currentModRoot().isEmpty();
+        const bool canCompile = !outPbrm.isEmpty() && !outTex.isEmpty();
+        compileActionBtn->setEnabled(canCompile);
+        removeModBtn->setEnabled(hasMod);
+        if (canCompile) {
+            resolvedPathsLabel->setText(QStringLiteral("Material: %1\nTextures: %2")
+                .arg(QDir::toNativeSeparators(outPbrm), QDir::toNativeSeparators(outTex)));
+        } else {
+            resolvedPathsLabel->setText(tr("Click \"Add…\" to select a Mod / Data folder."));
+        }
+
+        currentOptions = TexturePacker::PackOptions{};
+        currentOptions.baseName = materialBaseName;
+        currentOptions.outputTextureDir = outTex;
+        currentOptions.relativeTexturePrefix = relPref;
+        currentOptions.opaqueBaseColor = opaque;
+        currentOptions.packIntoOpaqueBaseColorAlpha = optBcAlpha->isChecked();
+        currentOptions.packIntoNormalBA = target.packIntoNormalBA;
+        currentOptions.allowCrossSlotPacking = optCross->isChecked();
+        currentOptions.foldConstantChannels = optFold->isChecked();
+        currentOptions.toksvigRoughnessMips = optToksvig->isChecked();
+        currentOptions.grayscaleChromaThreshold = graySlider->value();
+        currentOptions.previousOutputHashes = target.lastOutputHashes;
+
+        currentPlan = TexturePacker::planPack(inputs, currentOptions);
+        currentPlan.beforeBytes = beforeBytes;
+
+        tree->clear();
+        for (const auto& out : currentPlan.outputs) {
+            QStringList chDesc;
+            for (const auto& a : out.assignments)
+                chDesc.append(QStringLiteral("%1=%2").arg(a.dstSwizzle.toUpper(), a.paramName));
+            const QString vramStr = out.linked
+                ? tr("Shared (0 new)")
+                : QStringLiteral("%1 MiB").arg(double(out.estimatedBytes) / (1024.0 * 1024.0), 0, 'f', 2);
+            const QString sizeStr = (out.width > 0 && out.height > 0)
+                ? QStringLiteral("%1×%2").arg(out.width).arg(out.height)
+                : tr("External");
+            auto* item = new QTreeWidgetItem(tree, {
+                out.linked ? out.relativePath : out.fileName,
+                out.linked ? tr("Linked DDS") : TexturePacker::formatLabel(out.format),
+                sizeStr,
+                chDesc.join(QStringLiteral(", ")),
+                vramStr,
+                out.linked ? tr("Linked (pass-through)") : (out.upToDate ? tr("Up to date (skip)") : tr("Encode"))
+            });
+            Q_UNUSED(item);
+        }
+        for (int c = 0; c < 6; ++c)
+            tree->resizeColumnToContents(c);
+
+        const double beforeMib = double(beforeBytes) / (1024.0 * 1024.0);
+        const double afterMib = double(currentPlan.afterBytes) / (1024.0 * 1024.0);
+        const double pct = beforeBytes > 0 ? (100.0 * double(beforeBytes - currentPlan.afterBytes) / double(beforeBytes)) : 0.0;
+        summaryLabel->setText(tr("Active inputs: %1 - Outputs: %2 DDS - Folded constant channels: %3 - Before: %4 MiB → After: %5 MiB (%6% saved)")
+            .arg(inputs.size()).arg(currentPlan.outputs.size()).arg(currentPlan.foldedConstants.size())
+            .arg(beforeMib, 0, 'f', 2).arg(afterMib, 0, 'f', 2).arg(pct, 0, 'f', 1));
+    };
+
+    connect(modCombo, &QComboBox::currentIndexChanged, &dialog, rebuildPlan);
+    connect(overrideMatCheck, &QCheckBox::toggled, &dialog, [overrideMatEdit, overrideMatBrowse, &rebuildPlan](bool on) {
+        overrideMatEdit->setEnabled(on);
+        overrideMatBrowse->setEnabled(on);
+        rebuildPlan();
+    });
+    connect(overrideTexCheck, &QCheckBox::toggled, &dialog, [overrideTexEdit, overrideTexBrowse, &rebuildPlan](bool on) {
+        overrideTexEdit->setEnabled(on);
+        overrideTexBrowse->setEnabled(on);
+        rebuildPlan();
+    });
+    connect(overrideMatEdit, &QLineEdit::textChanged, &dialog, rebuildPlan);
+    connect(overrideTexEdit, &QLineEdit::textChanged, &dialog, rebuildPlan);
+    connect(optBcAlpha, &QCheckBox::toggled, &dialog, rebuildPlan);
+    connect(optCross, &QCheckBox::toggled, &dialog, rebuildPlan);
+    connect(optFold, &QCheckBox::toggled, &dialog, rebuildPlan);
+    connect(optToksvig, &QCheckBox::toggled, &dialog, rebuildPlan);
+    connect(graySlider, &QSlider::valueChanged, &dialog, [&](int v) {
+        updateGrayLabel(v);
+        rebuildPlan();
+    });
+
+    connect(addModBtn, &QPushButton::clicked, &dialog, [&]() {
+        const QString dir = QFileDialog::getExistingDirectory(&dialog, tr("Select Mod / Fallout 4 Data folder"),
+            !currentModRoot().isEmpty() ? currentModRoot() : m_recentDirectory);
+        if (dir.isEmpty()) return;
+        const QString native = QDir::toNativeSeparators(dir);
+        if (!savedModFolders.contains(native, Qt::CaseInsensitive)) {
+            savedModFolders.append(native);
+            QSettings().setValue(QStringLiteral("Compile/modFolders"), savedModFolders);
+        }
+        populateModCombo(native);
+        rebuildPlan();
+    });
+    connect(removeModBtn, &QPushButton::clicked, &dialog, [&]() {
+        const int idx = modCombo->currentIndex();
+        if (idx < 0) return;
+        const QString doomed = modCombo->itemData(idx).toString();
+        savedModFolders.removeAll(doomed);
+        QSettings().setValue(QStringLiteral("Compile/modFolders"), savedModFolders);
+        populateModCombo(savedModFolders.isEmpty() ? QString() : savedModFolders.first());
+        rebuildPlan();
+    });
+
+    rebuildPlan();
+
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(compileActionBtn, &QPushButton::clicked, &dialog, [&]() {
+        const QString outPbrmPath = resolvedPbrmPath();
+        if (outPbrmPath.isEmpty()) return;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        QString err;
+        QStringList removedStale;
+        int skipped = 0;
+        const bool okPack = TexturePacker::executePack(currentPlan, inputs, currentOptions,
+            target.lastCompiledFiles, &removedStale, &skipped, &err);
+        bool okSave = okPack && TexturePacker::saveCompiledV7(outPbrmPath, m_document, currentPlan, &err);
+        if (okSave) {
+            const QString hsSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
+            if (!hsSetting.isEmpty()) {
+                QString srcHs = hsSetting;
+                if (!QFileInfo(srcHs).isAbsolute() && !m_document.fileName().isEmpty())
+                    srcHs = QFileInfo(m_document.fileName()).absoluteDir().filePath(hsSetting);
+                if (QFileInfo::exists(srcHs)) {
+                    const QFileInfo outPbrm(outPbrmPath);
+                    const QString dstHs = outPbrm.absoluteDir().filePath(outPbrm.completeBaseName() + QStringLiteral(".hotspot"));
+                    if (QFileInfo(srcHs).canonicalFilePath() != QFileInfo(dstHs).canonicalFilePath()) {
+                        QFile::remove(dstHs);
+                        QFile::copy(srcHs, dstHs);
+                    }
+                }
+            }
+        }
+        QApplication::restoreOverrideCursor();
+        if (!okSave) {
+            QMessageBox::critical(&dialog, tr("Compile failed"), err);
+            return;
+        }
+        if (isSourceFile) {
+            target.modFolder = currentModRoot();
+            target.baseName = currentOptions.baseName;
+            target.outputPbrmPath = outPbrmPath;
+            target.outputTextureDir = currentOptions.outputTextureDir;
+            target.relativeTexturePrefix = currentOptions.relativeTexturePrefix;
+            target.packIntoOpaqueBaseColorAlpha = currentOptions.packIntoOpaqueBaseColorAlpha;
+            target.allowCrossSlotPacking = currentOptions.allowCrossSlotPacking;
+            target.foldConstantChannels = currentOptions.foldConstantChannels;
+            target.toksvigRoughnessMips = currentOptions.toksvigRoughnessMips;
+            target.grayscaleChromaThreshold = currentOptions.grayscaleChromaThreshold;
+            target.lastCompiledFiles.clear();
+            target.lastOutputHashes.clear();
+            for (const auto& out : currentPlan.outputs) {
+                if (out.linked) continue;
+                target.lastCompiledFiles.append(out.fileName);
+                target.lastOutputHashes.insert(out.fileName, out.contentHash);
+            }
+            TexturePacker::saveSourceFile(m_document.fileName(), m_document, target);
+        }
+        statusBar()->showMessage(tr("Compiled %1 DDS (%2 skipped, %3 stale removed) → %4")
+            .arg(currentPlan.outputs.size()).arg(skipped).arg(removedStale.size())
+            .arg(QFileInfo(outPbrmPath).fileName()), 7000);
+        dialog.accept();
+    });
+    outer->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::quickRecompile()
+{
+    if (isCompiledReadOnly()) {
+        decompileToSourceDialog();
+        return;
+    }
+    const bool isSourceFile = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+    TexturePacker::SourceCompileTarget target;
+    if (!isSourceFile || !TexturePacker::loadSourceFile(m_document.fileName(), nullptr, &target)
+        || target.outputPbrmPath.isEmpty() || target.outputTextureDir.isEmpty()) {
+        showCompileDialog();
+        return;
+    }
+
+    const QVector<TexturePacker::PackInput> inputs = TexturePacker::extractInputsFromDocument(m_document, m_textureRoot);
+    TexturePacker::PackOptions opts;
+    opts.baseName = target.baseName.isEmpty() ? QFileInfo(m_document.fileName()).completeBaseName() : target.baseName;
+    opts.outputTextureDir = target.outputTextureDir;
+    opts.relativeTexturePrefix = target.relativeTexturePrefix;
+    opts.opaqueBaseColor = m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+    opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
+    opts.packIntoNormalBA = target.packIntoNormalBA;
+    opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
+    opts.foldConstantChannels = target.foldConstantChannels;
+    opts.toksvigRoughnessMips = target.toksvigRoughnessMips;
+    opts.grayscaleChromaThreshold = target.grayscaleChromaThreshold;
+    opts.previousOutputHashes = target.lastOutputHashes;
+
+    const TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString err;
+    QStringList removedStale;
+    int skipped = 0;
+    const bool okPack = TexturePacker::executePack(plan, inputs, opts, target.lastCompiledFiles, &removedStale, &skipped, &err);
+    const bool okSave = okPack && TexturePacker::saveCompiledV7(target.outputPbrmPath, m_document, plan, &err);
+    if (okSave) {
+        const QString hsSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
+        if (!hsSetting.isEmpty()) {
+            QString srcHs = hsSetting;
+            if (!QFileInfo(srcHs).isAbsolute() && !m_document.fileName().isEmpty())
+                srcHs = QFileInfo(m_document.fileName()).absoluteDir().filePath(hsSetting);
+            if (QFileInfo::exists(srcHs)) {
+                const QFileInfo outPbrm(target.outputPbrmPath);
+                const QString dstHs = outPbrm.absoluteDir().filePath(outPbrm.completeBaseName() + QStringLiteral(".hotspot"));
+                if (QFileInfo(srcHs).canonicalFilePath() != QFileInfo(dstHs).canonicalFilePath()) {
+                    QFile::remove(dstHs);
+                    QFile::copy(srcHs, dstHs);
+                }
+            }
+        }
+    }
+    QApplication::restoreOverrideCursor();
+    if (!okSave) {
+        QMessageBox::critical(this, tr("Quick Recompile failed"), err);
+        return;
+    }
+    target.lastCompiledFiles.clear();
+    target.lastOutputHashes.clear();
+    for (const auto& out : plan.outputs) {
+        if (out.linked) continue;
+        target.lastCompiledFiles.append(out.fileName);
+        target.lastOutputHashes.insert(out.fileName, out.contentHash);
+    }
+    TexturePacker::saveSourceFile(m_document.fileName(), m_document, target);
+    statusBar()->showMessage(tr("Quick Recompiled %1 DDS (%2 skipped, %3 stale removed) → %4")
+        .arg(plan.outputs.size()).arg(skipped).arg(removedStale.size())
+        .arg(QFileInfo(target.outputPbrmPath).fileName()), 7000);
+}
+
+void MainWindow::decompileToSourceDialog()
+{
+    const QString outDir = QFileDialog::getExistingDirectory(this,
+        tr("Choose working folder for unpacked PNGs & .pbrmsrc"), m_recentDirectory);
+    if (outDir.isEmpty())
+        return;
+
+    const QFileInfo fi(m_document.fileName());
+    const QString baseName = fi.completeBaseName().isEmpty() ? QStringLiteral("Material") : fi.completeBaseName();
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString srcPath;
+    int extracted = 0;
+    QString err;
+    const bool ok = TexturePacker::decompileToSource(m_document, m_textureRoot, outDir, baseName, &srcPath, &extracted, &err);
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        QMessageBox::critical(this, tr("Decompile failed"), err);
+        return;
+    }
+    statusBar()->showMessage(tr("Decompiled %1 channel(s) to %2").arg(extracted).arg(QFileInfo(srcPath).fileName()), 6000);
+    if (QMessageBox::question(this, tr("Decompile complete"),
+            tr("Unpacked %1 lossless PNG map(s) and created:\n%2\n\nOpen this .pbrmsrc in a new tab now?").arg(extracted).arg(srcPath),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
+        openFile(srcPath);
     }
 }

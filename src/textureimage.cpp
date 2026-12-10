@@ -1,26 +1,36 @@
 #include "textureimage.h"
+#include "previewenvironmentsettings.h"
 #include "texturearchive.h"
 #include "detex.h"
 #define TINYEXR_USE_MINIZ 0
 #include "tinyexr.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QFloat16>
 #include <QHash>
 #include <QImageReader>
+#include <QMutex>
 #include <QColorSpace>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSet>
+#include <QStandardPaths>
 #include <QVector3D>
 #include <QVector4D>
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <thread>
+#include <vector>
 
 namespace TextureImage {
 namespace {
@@ -160,51 +170,77 @@ QImage decodeDds(const QByteArray& data, QString* error)
             if (error) *error = QStringLiteral("Truncated DDS image data.");
             return {};
         }
-        for (int by = 0; by < blocksY; ++by) for (int bx = 0; bx < blocksX; ++bx) {
-            const uchar* block = reinterpret_cast<const uchar*>(data.constData() + offset + (by * blocksX + bx) * blockBytes);
-            QColor pixels[16];
-            if (fourCc == QByteArrayLiteral("DXT1")) {
-                decodeColorBlock(block, pixels, true);
-            } else if (fourCc == QByteArrayLiteral("DXT3")) {
-                decodeColorBlock(block + 8, pixels, false);
-                for (int i = 0; i < 16; ++i) {
-                    const int nibble = (block[i / 2] >> ((i & 1) * 4)) & 15;
-                    pixels[i].setAlpha(nibble * 17);
+        // Detach QImage buffer once before worker threads write disjoint 4-row strips.
+        (void)image.bits();
+        const uchar* rawBase = reinterpret_cast<const uchar*>(data.constData() + offset);
+        std::atomic<bool> failed{false};
+        const auto decodeRows = [&](int yStart, int yEnd) {
+            for (int by = yStart; by < yEnd && !failed.load(std::memory_order_relaxed); ++by) {
+                for (int bx = 0; bx < blocksX; ++bx) {
+                    const uchar* block = rawBase + (by * blocksX + bx) * blockBytes;
+                    QColor pixels[16];
+                    if (fourCc == QByteArrayLiteral("DXT1")) {
+                        decodeColorBlock(block, pixels, true);
+                    } else if (fourCc == QByteArrayLiteral("DXT3")) {
+                        decodeColorBlock(block + 8, pixels, false);
+                        for (int i = 0; i < 16; ++i) {
+                            const int nibble = (block[i / 2] >> ((i & 1) * 4)) & 15;
+                            pixels[i].setAlpha(nibble * 17);
+                        }
+                    } else if (fourCc == QByteArrayLiteral("DXT5")) {
+                        uchar alpha[16]; decodeAlphaBlock(block, alpha);
+                        decodeColorBlock(block + 8, pixels, false);
+                        for (int i = 0; i < 16; ++i) pixels[i].setAlpha(alpha[i]);
+                    } else if (fourCc == QByteArrayLiteral("ATI1") || fourCc == QByteArrayLiteral("BC4U") || fourCc == QByteArrayLiteral("BC4S")) {
+                        uchar red[16];
+                        if (fourCc == QByteArrayLiteral("BC4S")) decodeSignedChannelBlock(block, red);
+                        else decodeAlphaBlock(block, red);
+                        for (int i = 0; i < 16; ++i) pixels[i] = QColor(red[i], red[i], red[i], 255);
+                    } else if (fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U") || fourCc == QByteArrayLiteral("BC5S")) {
+                        uchar red[16], green[16];
+                        if (fourCc == QByteArrayLiteral("BC5S")) {
+                            decodeSignedChannelBlock(block, red);
+                            decodeSignedChannelBlock(block + 8, green);
+                        } else {
+                            decodeAlphaBlock(block, red);
+                            decodeAlphaBlock(block + 8, green);
+                        }
+                        for (int i = 0; i < 16; ++i) {
+                            const double nx = red[i] / 127.5 - 1.0;
+                            const double ny = green[i] / 127.5 - 1.0;
+                            const int blue = qBound(0, static_cast<int>((std::sqrt(qMax(0.0, 1.0 - nx * nx - ny * ny)) * 0.5 + 0.5) * 255.0), 255);
+                            pixels[i] = QColor(red[i], green[i], blue, 255);
+                        }
+                    } else {
+                        uchar rgba[64]{};
+                        if (!detexDecompressBlockBPTC(block, DETEX_MODE_MASK_ALL_MODES_BPTC, 0, rgba)) {
+                            failed.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                        for (int i = 0; i < 16; ++i)
+                            pixels[i] = QColor(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]);
+                    }
+                    writeBlock(image, bx, by, pixels);
                 }
-            } else if (fourCc == QByteArrayLiteral("DXT5")) {
-                uchar alpha[16]; decodeAlphaBlock(block, alpha);
-                decodeColorBlock(block + 8, pixels, false);
-                for (int i = 0; i < 16; ++i) pixels[i].setAlpha(alpha[i]);
-            } else if (fourCc == QByteArrayLiteral("ATI1") || fourCc == QByteArrayLiteral("BC4U") || fourCc == QByteArrayLiteral("BC4S")) {
-                uchar red[16];
-                if (fourCc == QByteArrayLiteral("BC4S")) decodeSignedChannelBlock(block, red);
-                else decodeAlphaBlock(block, red);
-                for (int i = 0; i < 16; ++i) pixels[i] = QColor(red[i], red[i], red[i], 255);
-            } else if (fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U") || fourCc == QByteArrayLiteral("BC5S")) {
-                uchar red[16], green[16];
-                if (fourCc == QByteArrayLiteral("BC5S")) {
-                    decodeSignedChannelBlock(block, red);
-                    decodeSignedChannelBlock(block + 8, green);
-                } else {
-                    decodeAlphaBlock(block, red);
-                    decodeAlphaBlock(block + 8, green);
-                }
-                for (int i = 0; i < 16; ++i) {
-                    const double nx = red[i] / 127.5 - 1.0;
-                    const double ny = green[i] / 127.5 - 1.0;
-                    const int blue = qBound(0, static_cast<int>((std::sqrt(qMax(0.0, 1.0 - nx * nx - ny * ny)) * 0.5 + 0.5) * 255.0), 255);
-                    pixels[i] = QColor(red[i], green[i], blue, 255);
-                }
-            } else {
-                uchar rgba[64]{};
-                if (!detexDecompressBlockBPTC(block, DETEX_MODE_MASK_ALL_MODES_BPTC, 0, rgba)) {
-                    if (error) *error = QStringLiteral("Invalid BC7 texture block.");
-                    return {};
-                }
-                for (int i = 0; i < 16; ++i)
-                    pixels[i] = QColor(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]);
             }
-            writeBlock(image, bx, by, pixels);
+        };
+        const int hwThreads = int(std::max(1u, std::thread::hardware_concurrency()));
+        const int threadCount = (blocksX * blocksY >= 1024) ? std::min(blocksY, hwThreads) : 1;
+        if (threadCount <= 1) {
+            decodeRows(0, blocksY);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(size_t(threadCount));
+            for (int t = 0; t < threadCount; ++t) {
+                const int yStart = (blocksY * t) / threadCount;
+                const int yEnd = (blocksY * (t + 1)) / threadCount;
+                workers.emplace_back([&, yStart, yEnd] { decodeRows(yStart, yEnd); });
+            }
+            for (std::thread& worker : workers) worker.join();
+        }
+        if (failed.load(std::memory_order_relaxed)) {
+            if (error) *error = QStringLiteral("Invalid BC7 texture block.");
+            return {};
         }
         return image;
     }
@@ -422,34 +458,117 @@ QVector<QImage> decodeExrEnvironment(const QByteArray& data, QString* error)
     };
 
     const int faceSize = std::clamp(height, 16, 1024);
-    QVector<QImage> faces;
-    faces.reserve(6);
+    QVector<QImage> faces(6);
     constexpr float pi = 3.14159265358979323846f;
+    // Resample all 6 cubemap faces in parallel: each face reads only from
+    // immutable `source` and writes into its own QImage.
+    std::array<std::thread, 6> workers;
     for (int face = 0; face < 6; ++face) {
-        QImage image(faceSize, faceSize, QImage::Format_RGBA32FPx4);
-        for (int y = 0; y < faceSize; ++y) {
-            float* row = reinterpret_cast<float*>(image.scanLine(y));
-            for (int x = 0; x < faceSize; ++x) {
-                const QVector3D cubeDirection = cubemapDirection(face,
-                    2.0f * (float(x) + .5f) / float(faceSize) - 1.0f,
-                    2.0f * (float(y) + .5f) / float(faceSize) - 1.0f);
-                // Preview shaders remap Y-up world directions to the Fallout/DDS
-                // cubemap convention as (x, z, -y). Bake the inverse transform
-                // into equirectangular environments so EXRs remain world-Y-up.
-                const QVector3D environmentDirection(cubeDirection.x(), -cubeDirection.z(), cubeDirection.y());
-                const float longitude = std::atan2(environmentDirection.z(), environmentDirection.x());
-                const float latitude = std::asin(std::clamp(environmentDirection.y(), -1.0f, 1.0f));
-                const QVector4D value = sample(longitude / (2.0f * pi) + .5f, .5f - latitude / pi);
-                row[x * 4] = std::max(value.x(), 0.0f);
-                row[x * 4 + 1] = std::max(value.y(), 0.0f);
-                row[x * 4 + 2] = std::max(value.z(), 0.0f);
-                row[x * 4 + 3] = std::max(value.w(), 0.0f);
+        workers[size_t(face)] = std::thread([face, faceSize, &faces, &sample]() {
+            QImage image(faceSize, faceSize, QImage::Format_RGBA32FPx4);
+            for (int y = 0; y < faceSize; ++y) {
+                float* row = reinterpret_cast<float*>(image.scanLine(y));
+                for (int x = 0; x < faceSize; ++x) {
+                    const QVector3D cubeDirection = cubemapDirection(face,
+                        2.0f * (float(x) + .5f) / float(faceSize) - 1.0f,
+                        2.0f * (float(y) + .5f) / float(faceSize) - 1.0f);
+                    // Preview shaders remap Y-up world directions to the Fallout/DDS
+                    // cubemap convention as (x, z, -y). Bake the inverse transform
+                    // into equirectangular environments so EXRs remain world-Y-up.
+                    const QVector3D environmentDirection(cubeDirection.x(), -cubeDirection.z(), cubeDirection.y());
+                    const float longitude = std::atan2(environmentDirection.z(), environmentDirection.x());
+                    const float latitude = std::asin(std::clamp(environmentDirection.y(), -1.0f, 1.0f));
+                    const QVector4D value = sample(longitude / (2.0f * pi) + .5f, .5f - latitude / pi);
+                    row[x * 4] = std::max(value.x(), 0.0f);
+                    row[x * 4 + 1] = std::max(value.y(), 0.0f);
+                    row[x * 4 + 2] = std::max(value.z(), 0.0f);
+                    row[x * 4 + 3] = std::max(value.w(), 0.0f);
+                }
             }
-        }
-        faces.append(std::move(image));
+            faces[face] = std::move(image);
+        });
     }
+    for (std::thread& worker : workers) worker.join();
     std::free(source);
     return faces;
+}
+
+struct ExrCubemapCacheHeader {
+    char magic[4];
+    quint32 version;
+    quint32 faceSize;
+    quint32 reserved;
+};
+
+QString exrCubemapCacheFile(const QFileInfo& info)
+{
+    const QString cacheRoot = PreviewEnvironmentSettings::portableCacheDir();
+    if (cacheRoot.isEmpty()) return {};
+    const QString keyInput = info.canonicalFilePath() + QLatin1Char('|')
+        + QString::number(info.size()) + QLatin1Char('|')
+        + QString::number(info.lastModified().toMSecsSinceEpoch());
+    const QByteArray hash = QCryptographicHash::hash(keyInput.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QDir(cacheRoot).filePath(QStringLiteral("env_cubemaps/") + QString::fromLatin1(hash.left(24)) + QStringLiteral(".ecub"));
+}
+
+QVector<QImage> loadCachedExrCubemap(const QString& cachePath)
+{
+    if (cachePath.isEmpty()) return {};
+    QFile file(cachePath);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    ExrCubemapCacheHeader header{};
+    if (file.read(reinterpret_cast<char*>(&header), sizeof(header)) != sizeof(header)) return {};
+    if (std::memcmp(header.magic, "ECUB", 4) != 0 || header.version != 1
+        || header.faceSize < 16 || header.faceSize > 1024) return {};
+    const int faceSize = int(header.faceSize);
+    const qint64 faceFloats = qint64(faceSize) * qint64(faceSize) * 4;
+    const qint64 faceBytes = faceFloats * qint64(sizeof(qfloat16));
+    if (file.size() != qint64(sizeof(header)) + faceBytes * 6) return {};
+    const QByteArray raw = file.readAll();
+    if (raw.size() != faceBytes * 6) return {};
+    QVector<QImage> faces(6);
+    std::array<std::thread, 6> workers;
+    for (int face = 0; face < 6; ++face) {
+        workers[size_t(face)] = std::thread([face, faceSize, faceFloats, &raw, &faces]() {
+            QImage image(faceSize, faceSize, QImage::Format_RGBA32FPx4);
+            const auto* src = reinterpret_cast<const qfloat16*>(raw.constData() + qint64(face) * faceFloats * qint64(sizeof(qfloat16)));
+            for (int y = 0; y < faceSize; ++y) {
+                float* dst = reinterpret_cast<float*>(image.scanLine(y));
+                qFloatFromFloat16(dst, src + qint64(y) * faceSize * 4, faceSize * 4);
+            }
+            faces[face] = std::move(image);
+        });
+    }
+    for (std::thread& worker : workers) worker.join();
+    return faces;
+}
+
+void saveCachedExrCubemap(const QString& cachePath, const QVector<QImage>& faces)
+{
+    if (cachePath.isEmpty() || faces.size() != 6) return;
+    const int faceSize = faces.front().width();
+    if (faceSize < 16 || faceSize > 1024) return;
+    QDir().mkpath(QFileInfo(cachePath).absolutePath());
+    const qint64 faceFloats = qint64(faceSize) * qint64(faceSize) * 4;
+    QByteArray raw(int(faceFloats * 6 * qint64(sizeof(qfloat16))), Qt::Uninitialized);
+    std::array<std::thread, 6> workers;
+    for (int face = 0; face < 6; ++face) {
+        workers[size_t(face)] = std::thread([face, faceSize, faceFloats, &faces, &raw]() {
+            auto* dst = reinterpret_cast<qfloat16*>(raw.data() + qint64(face) * faceFloats * qint64(sizeof(qfloat16)));
+            const QImage& image = faces[face];
+            for (int y = 0; y < faceSize; ++y) {
+                const float* src = reinterpret_cast<const float*>(image.constScanLine(y));
+                qFloatToFloat16(dst + qint64(y) * faceSize * 4, src, faceSize * 4);
+            }
+        });
+    }
+    for (std::thread& worker : workers) worker.join();
+    QSaveFile out(cachePath);
+    if (!out.open(QIODevice::WriteOnly)) return;
+    ExrCubemapCacheHeader header{{'E', 'C', 'U', 'B'}, 1u, quint32(faceSize), 0u};
+    if (out.write(reinterpret_cast<const char*>(&header), sizeof(header)) != sizeof(header)) return;
+    if (out.write(raw) != raw.size()) return;
+    out.commit();
 }
 
 } // namespace
@@ -489,7 +608,8 @@ QVector<Resource> enumerate(const QString& textureRoot, QStringList* errors)
     QVector<Resource> result;
     QSet<QString> claimed;
     const QStringList filters{QStringLiteral("*.dds"), QStringLiteral("*.tga"), QStringLiteral("*.png"),
-        QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.bmp")};
+        QStringLiteral("*.tif"), QStringLiteral("*.tiff"), QStringLiteral("*.exr"), QStringLiteral("*.psd"),
+        QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.webp"), QStringLiteral("*.bmp")};
     for (const QString& source : searchRoots(textureRoot)) {
         QString scanRoot = source;
         if (QFileInfo(QDir(source).filePath(QStringLiteral("Textures"))).isDir()) scanRoot = QDir(source).filePath(QStringLiteral("Textures"));
@@ -521,6 +641,288 @@ QVector<Resource> enumerate(const QString& textureRoot, QStringList* errors)
     return result;
 }
 
+static quint16 be16(const QByteArray& d, qsizetype off)
+{
+    return (quint16(uchar(d[off])) << 8) | quint16(uchar(d[off + 1]));
+}
+
+static quint32 be32(const QByteArray& d, qsizetype off)
+{
+    return (quint32(uchar(d[off])) << 24) | (quint32(uchar(d[off + 1])) << 16)
+         | (quint32(uchar(d[off + 2])) << 8) | quint32(uchar(d[off + 3]));
+}
+
+static quint64 be64(const QByteArray& d, qsizetype off)
+{
+    return (quint64(be32(d, off)) << 32) | quint64(be32(d, off + 4));
+}
+
+static QImage decodeExr2d(const QByteArray& data, QString* error)
+{
+    float* source = nullptr;
+    int width = 0, height = 0;
+    const char* exrErr = nullptr;
+    const int rc = LoadEXRFromMemory(&source, &width, &height,
+        reinterpret_cast<const unsigned char*>(data.constData()), size_t(data.size()), &exrErr);
+    if (rc != TINYEXR_SUCCESS || !source || width <= 0 || height <= 0) {
+        if (error) *error = exrErr ? QString::fromUtf8(exrErr) : QStringLiteral("Invalid OpenEXR image.");
+        if (exrErr) FreeEXRErrorMessage(exrErr);
+        std::free(source);
+        return {};
+    }
+    if (exrErr) FreeEXRErrorMessage(exrErr);
+    QImage out(width, height, QImage::Format_RGBA8888);
+    for (int y = 0; y < height; ++y) {
+        uchar* dst = out.scanLine(y);
+        const float* src = source + qsizetype(y) * width * 4;
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                const float v = std::clamp(src[x * 4 + c], 0.0f, 1.0f);
+                dst[x * 4 + c] = uchar(v * 255.0f + 0.5f);
+            }
+        }
+    }
+    std::free(source);
+    return out;
+}
+
+static QImage decodePsd(const QByteArray& data, QString* error)
+{
+    if (data.size() < 26 || data.first(4) != QByteArrayLiteral("8BPS")) {
+        if (error) *error = QStringLiteral("Invalid PSD signature.");
+        return {};
+    }
+    const quint16 version = be16(data, 4);
+    if (version != 1 && version != 2) {
+        if (error) *error = QStringLiteral("Unsupported PSD version.");
+        return {};
+    }
+    const quint16 channels = be16(data, 12);
+    const quint32 height = be32(data, 14);
+    const quint32 width = be32(data, 18);
+    const quint16 depth = be16(data, 22);
+    const quint16 colorMode = be16(data, 24); // 1=Grayscale, 3=RGB
+    if (width == 0 || height == 0 || width > 16384 || height > 16384 || channels == 0) {
+        if (error) *error = QStringLiteral("Unsupported PSD dimensions.");
+        return {};
+    }
+    if (depth != 8 && depth != 16) {
+        if (error) *error = QStringLiteral("Only 8-bit and 16-bit PSD files are supported.");
+        return {};
+    }
+    if (colorMode != 1 && colorMode != 3) {
+        if (error) *error = QStringLiteral("Only RGB and Grayscale PSD files are supported.");
+        return {};
+    }
+
+    qsizetype pos = 26;
+    // Skip Color Mode Data + Image Resources + Layer & Mask Info
+    for (int sec = 0; sec < 3; ++sec) {
+        const bool isBig = (version == 2 && sec == 2);
+        if (pos + (isBig ? 8 : 4) > data.size()) {
+            if (error) *error = QStringLiteral("Truncated PSD header.");
+            return {};
+        }
+        const qsizetype len = isBig ? qsizetype(be64(data, pos)) : qsizetype(be32(data, pos));
+        pos += (isBig ? 8 : 4) + len;
+        if (pos > data.size()) {
+            if (error) *error = QStringLiteral("Truncated PSD section.");
+            return {};
+        }
+    }
+    if (pos + 2 > data.size()) {
+        if (error) *error = QStringLiteral("PSD has no merged composite image (save with Maximize Compatibility).");
+        return {};
+    }
+    const quint16 compression = be16(data, pos);
+    pos += 2;
+    if (compression != 0 && compression != 1) {
+        if (error) *error = QStringLiteral("Unsupported PSD compression (%1).").arg(compression);
+        return {};
+    }
+
+    const int bytesPerSample = depth / 8;
+    const qsizetype rowBytes = qsizetype(width) * bytesPerSample;
+    const int wantedCh = (colorMode == 3) ? std::min<int>(channels, 4) : std::min<int>(channels, 2);
+    QVector<QByteArray> planes(wantedCh);
+
+    if (compression == 0) {
+        const qsizetype planeBytes = rowBytes * qsizetype(height);
+        if (pos + planeBytes * wantedCh > data.size()) {
+            if (error) *error = QStringLiteral("Truncated raw PSD pixel data.");
+            return {};
+        }
+        for (int c = 0; c < wantedCh; ++c) {
+            planes[c] = data.mid(pos + planeBytes * c, planeBytes);
+        }
+    } else {
+        // PackBits RLE: row byte-count table first (2 bytes/row for PSD, 4 bytes/row for PSB)
+        const qsizetype totalRows = qsizetype(channels) * qsizetype(height);
+        const qsizetype entryBytes = (version == 2) ? 4 : 2;
+        if (pos + totalRows * entryBytes > data.size()) {
+            if (error) *error = QStringLiteral("Truncated PSD RLE table.");
+            return {};
+        }
+        QVector<qsizetype> rowLens(totalRows);
+        for (qsizetype i = 0; i < totalRows; ++i) {
+            rowLens[i] = (version == 2) ? qsizetype(be32(data, pos + i * 4)) : qsizetype(be16(data, pos + i * 2));
+        }
+        pos += totalRows * entryBytes;
+
+        for (int c = 0; c < wantedCh; ++c) {
+            QByteArray plane(rowBytes * qsizetype(height), Qt::Uninitialized);
+            for (quint32 y = 0; y < height; ++y) {
+                const qsizetype packedLen = rowLens[qsizetype(c) * height + y];
+                if (pos + packedLen > data.size()) {
+                    if (error) *error = QStringLiteral("Truncated PSD RLE scanline.");
+                    return {};
+                }
+                const uchar* src = reinterpret_cast<const uchar*>(data.constData() + pos);
+                const uchar* srcEnd = src + packedLen;
+                uchar* dst = reinterpret_cast<uchar*>(plane.data() + qsizetype(y) * rowBytes);
+                uchar* dstEnd = dst + rowBytes;
+                while (src < srcEnd && dst < dstEnd) {
+                    const signed char n = static_cast<signed char>(*src++);
+                    if (n >= 0) {
+                        const int count = int(n) + 1;
+                        const int take = std::min<int>(count, int(std::min<ptrdiff_t>(srcEnd - src, dstEnd - dst)));
+                        std::memcpy(dst, src, size_t(take));
+                        src += take;
+                        dst += take;
+                    } else if (n != -128) {
+                        if (src >= srcEnd) break;
+                        const uchar val = *src++;
+                        const int count = int(-n) + 1;
+                        const int take = std::min<int>(count, int(dstEnd - dst));
+                        std::memset(dst, val, size_t(take));
+                        dst += take;
+                    }
+                }
+                pos += packedLen;
+            }
+            planes[c] = std::move(plane);
+        }
+    }
+
+    QImage out(int(width), int(height), QImage::Format_RGBA8888);
+    const auto sample8 = [&](int planeIdx, qsizetype pixelIdx) -> uchar {
+        const uchar* p = reinterpret_cast<const uchar*>(planes[planeIdx].constData());
+        return p[pixelIdx * bytesPerSample]; // MSB for 16-bit big-endian, direct byte for 8-bit
+    };
+    for (quint32 y = 0; y < height; ++y) {
+        uchar* dst = out.scanLine(int(y));
+        const qsizetype rowOff = qsizetype(y) * width;
+        for (quint32 x = 0; x < width; ++x) {
+            const qsizetype px = rowOff + x;
+            if (colorMode == 3) {
+                dst[x * 4 + 0] = sample8(0, px);
+                dst[x * 4 + 1] = (wantedCh > 1) ? sample8(1, px) : dst[x * 4 + 0];
+                dst[x * 4 + 2] = (wantedCh > 2) ? sample8(2, px) : dst[x * 4 + 0];
+                dst[x * 4 + 3] = (wantedCh > 3) ? sample8(3, px) : 255;
+            } else {
+                const uchar g = sample8(0, px);
+                dst[x * 4 + 0] = g;
+                dst[x * 4 + 1] = g;
+                dst[x * 4 + 2] = g;
+                dst[x * 4 + 3] = (wantedCh > 1) ? sample8(1, px) : 255;
+            }
+        }
+    }
+    return out;
+}
+
+QImage decodeTga(const QByteArray& data, QString* error)
+{
+    if (data.size() < 18) {
+        if (error) *error = QStringLiteral("TGA file is truncated.");
+        return {};
+    }
+    const uchar* p = reinterpret_cast<const uchar*>(data.constData());
+    const int idLen = p[0];
+    const int colorMapType = p[1];
+    const int imageType = p[2];
+    const int colorMapLen = int(p[5]) | (int(p[6]) << 8);
+    const int colorMapBits = p[7];
+    const int width = int(p[12]) | (int(p[13]) << 8);
+    const int height = int(p[14]) | (int(p[15]) << 8);
+    const int bpp = p[16];
+    const int desc = p[17];
+    const bool topOrigin = (desc & 0x20) != 0;
+    const bool rightOrigin = (desc & 0x10) != 0;
+
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+        if (error) *error = QStringLiteral("Invalid TGA dimensions.");
+        return {};
+    }
+    const bool rle = (imageType == 10 || imageType == 11);
+    const bool gray = (imageType == 3 || imageType == 11);
+    const bool trueColor = (imageType == 2 || imageType == 10);
+    if ((!gray && !trueColor) || colorMapType != 0) {
+        if (error) *error = QStringLiteral("Unsupported TGA image type %1.").arg(imageType);
+        return {};
+    }
+    const int bytesPerPx = (bpp + 7) / 8;
+    if ((gray && bytesPerPx != 1 && bytesPerPx != 2) || (trueColor && bytesPerPx != 3 && bytesPerPx != 4)) {
+        if (error) *error = QStringLiteral("Unsupported TGA bit depth %1.").arg(bpp);
+        return {};
+    }
+
+    qsizetype pos = 18 + idLen + (colorMapType ? qsizetype(colorMapLen) * ((colorMapBits + 7) / 8) : 0);
+    if (pos >= data.size()) {
+        if (error) *error = QStringLiteral("TGA header exceeds file size.");
+        return {};
+    }
+
+    QImage out(width, height, QImage::Format_RGBA8888);
+    const qsizetype totalPx = qsizetype(width) * qsizetype(height);
+    auto writePx = [&](qsizetype idx, const uchar* src) {
+        const int y0 = int(idx / width);
+        const int x0 = int(idx % width);
+        const int y = topOrigin ? y0 : (height - 1 - y0);
+        const int x = rightOrigin ? (width - 1 - x0) : x0;
+        uchar* dst = out.scanLine(y) + x * 4;
+        if (gray) {
+            dst[0] = src[0];
+            dst[1] = src[0];
+            dst[2] = src[0];
+            dst[3] = (bytesPerPx == 2) ? src[1] : 255;
+        } else {
+            dst[0] = src[2]; // R (TGA is BGR/BGRA)
+            dst[1] = src[1]; // G
+            dst[2] = src[0]; // B
+            dst[3] = (bytesPerPx == 4) ? src[3] : 255;
+        }
+    };
+
+    if (!rle) {
+        if (pos + totalPx * bytesPerPx > data.size()) {
+            if (error) *error = QStringLiteral("TGA pixel data is truncated.");
+            return {};
+        }
+        for (qsizetype i = 0; i < totalPx; ++i)
+            writePx(i, p + pos + i * bytesPerPx);
+    } else {
+        qsizetype i = 0;
+        while (i < totalPx && pos < data.size()) {
+            const uchar hdr = p[pos++];
+            const int count = (hdr & 0x7F) + 1;
+            if (hdr & 0x80) {
+                if (pos + bytesPerPx > data.size()) break;
+                const uchar* px = p + pos;
+                pos += bytesPerPx;
+                for (int k = 0; k < count && i < totalPx; ++k, ++i)
+                    writePx(i, px);
+            } else {
+                for (int k = 0; k < count && i < totalPx && pos + bytesPerPx <= data.size(); ++k, ++i) {
+                    writePx(i, p + pos);
+                    pos += bytesPerPx;
+                }
+            }
+        }
+    }
+    return out;
+}
+
 QImage load(const QString& authoredPath, const QString& textureRoot, QString* error)
 {
     if (error) error->clear();
@@ -528,9 +930,99 @@ QImage load(const QString& authoredPath, const QString& textureRoot, QString* er
     const QByteArray data = textureBytes(authoredPath, textureRoot, &resolved, error);
     if (data.isEmpty()) return {};
     if (authoredPath.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)) return decodeDds(data, error);
+    if (authoredPath.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)) return decodeExr2d(data, error);
+    if (authoredPath.endsWith(QStringLiteral(".psd"), Qt::CaseInsensitive)
+        || authoredPath.endsWith(QStringLiteral(".psb"), Qt::CaseInsensitive))
+        return decodePsd(data, error);
+    if (authoredPath.endsWith(QStringLiteral(".tga"), Qt::CaseInsensitive)) return decodeTga(data, error);
     QImage image = QImage::fromData(data);
     if (image.isNull() && error) *error = QStringLiteral("Unsupported or invalid texture image.");
     return image;
+}
+
+QImage loadPreviewMip(const QString& authoredPath, const QString& textureRoot, int maxExtent)
+{
+    if (maxExtent <= 0 || !authoredPath.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))
+        return {};
+    const QString resolved = loosePath(authoredPath, textureRoot);
+    if (resolved.isEmpty()) return {};
+    QFile file(resolved);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray hdr = file.read(148);
+    if (hdr.size() < 128 || hdr.first(4) != QByteArrayLiteral("DDS ") || u32(hdr, 4) != 124)
+        return {};
+    const int height = int(u32(hdr, 12));
+    const int width = int(u32(hdr, 16));
+    const int mipLevels = qMax(1, int(u32(hdr, 28)));
+    if (width <= 0 || height <= 0 || qMax(width, height) <= maxExtent || mipLevels <= 1)
+        return {};
+
+    QByteArray fourCc = hdr.mid(84, 4);
+    quint32 dxgi = 0;
+    int headerBytes = 128;
+    if (fourCc == QByteArrayLiteral("DX10")) {
+        if (hdr.size() < 148) return {};
+        dxgi = u32(hdr, 128);
+        headerBytes = 148;
+        if (dxgi == 71 || dxgi == 72) fourCc = QByteArrayLiteral("DXT1");
+        else if (dxgi == 74 || dxgi == 75) fourCc = QByteArrayLiteral("DXT3");
+        else if (dxgi == 77 || dxgi == 78) fourCc = QByteArrayLiteral("DXT5");
+        else if (dxgi == 80) fourCc = QByteArrayLiteral("ATI1");
+        else if (dxgi == 81) fourCc = QByteArrayLiteral("BC4S");
+        else if (dxgi == 83) fourCc = QByteArrayLiteral("ATI2");
+        else if (dxgi == 84) fourCc = QByteArrayLiteral("BC5S");
+        else if (dxgi == 98 || dxgi == 99) fourCc = QByteArrayLiteral("BC7 ");
+    }
+
+    int blockBytes = 0;
+    if (fourCc == QByteArrayLiteral("DXT1") || fourCc == QByteArrayLiteral("ATI1")
+        || fourCc == QByteArrayLiteral("BC4U") || fourCc == QByteArrayLiteral("BC4S"))
+        blockBytes = 8;
+    else if (fourCc == QByteArrayLiteral("DXT3") || fourCc == QByteArrayLiteral("DXT5")
+        || fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U")
+        || fourCc == QByteArrayLiteral("BC5S") || fourCc == QByteArrayLiteral("BC7 "))
+        blockBytes = 16;
+
+    int texelBytes = 0;
+    if (blockBytes == 0) {
+        if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 88 || dxgi == 91) texelBytes = 4;
+        else if (dxgi == 61) texelBytes = 1;
+        else return {};
+    }
+
+    const auto levelSize = [blockBytes, texelBytes](int w, int h) -> qint64 {
+        return blockBytes
+            ? qint64(qMax(1, (w + 3) / 4)) * qMax(1, (h + 3) / 4) * blockBytes
+            : qint64(w) * h * texelBytes;
+    };
+
+    int targetMip = 0;
+    int mipW = width;
+    int mipH = height;
+    qint64 mipOffset = 0;
+    while (targetMip + 1 < mipLevels && qMax(mipW, mipH) > maxExtent) {
+        mipOffset += levelSize(mipW, mipH);
+        mipW = qMax(1, mipW >> 1);
+        mipH = qMax(1, mipH >> 1);
+        ++targetMip;
+    }
+    if (targetMip == 0) return {};
+
+    const qint64 mipBytes = levelSize(mipW, mipH);
+    if (headerBytes + mipOffset + mipBytes > file.size()) return {};
+    if (!file.seek(headerBytes + mipOffset)) return {};
+    const QByteArray payload = file.read(mipBytes);
+    if (payload.size() != mipBytes) return {};
+
+    QByteArray synth = hdr.left(headerBytes);
+    auto writeU32 = [&synth](int off, quint32 v) {
+        qToLittleEndian<quint32>(v, reinterpret_cast<uchar*>(synth.data() + off));
+    };
+    writeU32(12, quint32(mipH));
+    writeU32(16, quint32(mipW));
+    writeU32(28, 1u);
+    synth.append(payload);
+    return decodeDds(synth, nullptr);
 }
 
 QImage loadArraySlice(const QString& authoredPath, int slice, const QString& textureRoot, int* sliceCount, QString* error)
@@ -581,9 +1073,22 @@ QVector<QImage> loadCubemapFaces(const QString& authoredPath, const QString& tex
 {
     if (error) error->clear();
     if (authoredPath.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)) {
+        const QString loose = loosePath(authoredPath, textureRoot);
+        QString cachePath;
+        if (!loose.isEmpty()) {
+            const QFileInfo info(loose);
+            if (info.exists()) {
+                cachePath = exrCubemapCacheFile(info);
+                const QVector<QImage> cached = loadCachedExrCubemap(cachePath);
+                if (cached.size() == 6) return cached;
+            }
+        }
         QString resolved;
         const QByteArray data = textureBytes(authoredPath, textureRoot, &resolved, error);
-        return data.isEmpty() ? QVector<QImage>() : decodeExrEnvironment(data, error);
+        if (data.isEmpty()) return {};
+        const QVector<QImage> faces = decodeExrEnvironment(data, error);
+        if (faces.size() == 6 && !cachePath.isEmpty()) saveCachedExrCubemap(cachePath, faces);
+        return faces;
     }
     if (!authoredPath.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)) {
         const QImage image = load(authoredPath, textureRoot, error);
@@ -675,7 +1180,7 @@ QString Diagnostics::summary() const
     const QString size = fileSize >= 1024 * 1024
         ? QStringLiteral("%1 MiB").arg(fileSize / (1024.0 * 1024.0), 0, 'f', 1)
         : QStringLiteral("%1 KiB").arg(fileSize / 1024.0, 0, 'f', 1);
-    return QStringLiteral("%1×%2 • %3 • %4 • %5 • %6 mip%7 • %8")
+    return QStringLiteral("%1×%2 - %3 - %4 - %5 - %6 mip%7 - %8")
         .arg(width)
         .arg(height)
         .arg(format)
@@ -694,13 +1199,49 @@ Diagnostics inspect(const QString& authoredPath, const QString& textureRoot)
         result.error = QStringLiteral("Texture path is unresolved");
         return result;
     }
-    QString resolved;
-    QString readError;
-    const QByteArray bytes = textureBytes(authoredPath, textureRoot, &resolved, &readError);
-    if (bytes.isEmpty()) { result.error = readError; return result; }
-    result.fileSize = bytes.size();
+
+    // Fast header-only cache for loose files on disk (avoids reading 20+ MiB DDS/PNG files on the UI thread).
+    struct CachedDiag {
+        qint64 size = -1;
+        qint64 mtimeMs = -1;
+        Diagnostics diag;
+    };
+    static QMutex s_diagMutex;
+    static QHash<QString, CachedDiag> s_diagCache;
+
+    const QFileInfo fi(result.resolvedPath);
+    const bool isLooseFile = fi.exists() && fi.isFile();
+    const qint64 mtimeMs = isLooseFile ? fi.lastModified().toMSecsSinceEpoch() : -1;
+    if (isLooseFile) {
+        QMutexLocker lock(&s_diagMutex);
+        const auto it = s_diagCache.constFind(result.resolvedPath);
+        if (it != s_diagCache.constEnd() && it->size == fi.size() && it->mtimeMs == mtimeMs)
+            return it->diag;
+    }
+
+    auto storeCache = [&](const Diagnostics& d) {
+        if (isLooseFile && d.valid) {
+            QMutexLocker lock(&s_diagMutex);
+            if (s_diagCache.size() > 2048) s_diagCache.clear();
+            s_diagCache.insert(result.resolvedPath, CachedDiag{fi.size(), mtimeMs, d});
+        }
+        return d;
+    };
+
     if (authoredPath.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)) {
-        const QByteArray header = bytes.left(148);
+        QByteArray header;
+        if (isLooseFile) {
+            QFile f(result.resolvedPath);
+            if (!f.open(QIODevice::ReadOnly)) { result.error = f.errorString(); return result; }
+            result.fileSize = f.size();
+            header = f.read(148);
+        } else {
+            QString resolved, readError;
+            const QByteArray bytes = textureBytes(authoredPath, textureRoot, &resolved, &readError);
+            if (bytes.isEmpty()) { result.error = readError; return result; }
+            result.fileSize = bytes.size();
+            header = bytes.left(148);
+        }
         if (header.size() < 128 || header.first(4) != QByteArrayLiteral("DDS ")) {
             result.error = QStringLiteral("Invalid DDS header"); return result;
         }
@@ -740,7 +1281,83 @@ Diagnostics inspect(const QString& authoredPath, const QString& textureRoot)
         result.colorSpace = srgb ? QStringLiteral("sRGB") : QStringLiteral("Linear/unspecified");
         result.valid = result.width > 0 && result.height > 0;
         if (!result.valid) result.error = QStringLiteral("Invalid DDS dimensions");
-        return result;
+        return storeCache(result);
+    }
+
+    if (authoredPath.endsWith(QStringLiteral(".psd"), Qt::CaseInsensitive)
+        || authoredPath.endsWith(QStringLiteral(".psb"), Qt::CaseInsensitive)) {
+        QByteArray header;
+        if (isLooseFile) {
+            QFile f(result.resolvedPath);
+            if (!f.open(QIODevice::ReadOnly)) { result.error = f.errorString(); return result; }
+            result.fileSize = f.size();
+            header = f.read(26);
+        } else {
+            QString resolved, readError;
+            const QByteArray bytes = textureBytes(authoredPath, textureRoot, &resolved, &readError);
+            if (bytes.isEmpty()) { result.error = readError; return result; }
+            result.fileSize = bytes.size();
+            header = bytes.left(26);
+        }
+        if (header.size() < 26 || header.first(4) != QByteArrayLiteral("8BPS")) {
+            result.error = QStringLiteral("Invalid PSD header"); return result;
+        }
+        const quint16 ch = be16(header, 12);
+        result.height = int(be32(header, 14));
+        result.width = int(be32(header, 18));
+        result.format = QStringLiteral("PSD");
+        result.colorSpace = QStringLiteral("Unspecified");
+        result.channels = (ch >= 4) ? QStringList{"R","G","B","A"} : (ch == 1 ? QStringList{"R"} : QStringList{"R","G","B"});
+        result.valid = result.width > 0 && result.height > 0;
+        return storeCache(result);
+    }
+
+    // Loose PNG/TGA/TIF/JPG/WEBP/BMP: header-only QImageReader::size() (0.05 ms, zero pixel decode!).
+    if (isLooseFile && !authoredPath.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)) {
+        QImageReader reader(result.resolvedPath);
+        const QSize sz = reader.size();
+        if (sz.isValid() && sz.width() > 0 && sz.height() > 0) {
+            result.fileSize = fi.size();
+            result.width = sz.width();
+            result.height = sz.height();
+            result.format = fi.suffix().toUpper();
+            result.colorSpace = QStringLiteral("Unspecified");
+            result.channels = {"R","G","B","A"};
+            result.valid = true;
+            return storeCache(result);
+        }
+    }
+
+    QString resolved;
+    QString readError;
+    const QByteArray bytes = textureBytes(authoredPath, textureRoot, &resolved, &readError);
+    if (bytes.isEmpty()) { result.error = readError; return result; }
+    result.fileSize = bytes.size();
+
+    if (authoredPath.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)) {
+        QString exrErr;
+        const QImage img = decodeExr2d(bytes, &exrErr);
+        if (img.isNull()) { result.error = exrErr; return result; }
+        result.width = img.width();
+        result.height = img.height();
+        result.format = QStringLiteral("EXR");
+        result.colorSpace = QStringLiteral("Linear");
+        result.channels = {"R","G","B","A"};
+        result.valid = true;
+        return storeCache(result);
+    }
+
+    if (authoredPath.endsWith(QStringLiteral(".tga"), Qt::CaseInsensitive)) {
+        QString tgaErr;
+        const QImage img = decodeTga(bytes, &tgaErr);
+        if (img.isNull()) { result.error = tgaErr; return result; }
+        result.width = img.width();
+        result.height = img.height();
+        result.format = QStringLiteral("TGA");
+        result.colorSpace = QStringLiteral("Unspecified");
+        result.channels = {"R","G","B","A"};
+        result.valid = true;
+        return storeCache(result);
     }
 
     const QImage image = QImage::fromData(bytes);
@@ -751,7 +1368,7 @@ Diagnostics inspect(const QString& authoredPath, const QString& textureRoot)
     result.colorSpace = image.colorSpace().isValid() ? image.colorSpace().description() : QStringLiteral("Unspecified");
     result.channels = image.hasAlphaChannel() ? QStringList{"R","G","B","A"} : QStringList{"R","G","B"};
     result.valid = true;
-    return result;
+    return storeCache(result);
 }
 
 } // namespace TextureImage

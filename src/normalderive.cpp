@@ -5,11 +5,31 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <thread>
 #include <vector>
 
 namespace NormalDerive {
 
 namespace {
+
+template <typename Fn>
+void parallelRows(int height, Fn&& fn)
+{
+    const int hwThreads = int(std::max(1u, std::thread::hardware_concurrency()));
+    const int threadCount = (height >= 64) ? std::min(height, hwThreads) : 1;
+    if (threadCount <= 1) {
+        fn(0, height);
+        return;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(size_t(threadCount));
+    for (int t = 0; t < threadCount; ++t) {
+        const int yStart = (height * t) / threadCount;
+        const int yEnd = (height * (t + 1)) / threadCount;
+        workers.emplace_back([&fn, yStart, yEnd] { fn(yStart, yEnd); });
+    }
+    for (std::thread& worker : workers) worker.join();
+}
 
 struct VectorField {
     int width = 0, height = 0;
@@ -196,21 +216,23 @@ QImage denoiseNormal(const QImage& normalMap, const Options& options)
     const int width = field.width, height = field.height;
     if (options.forceMedian) {
         VectorField filtered = field;
-        for (int y = 0; y < height; ++y)
-            for (int x = 0; x < width; ++x) {
-                float xs[9], ys[9];
-                int count = 0;
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        xs[count] = field.nx(clampIndex(x + dx, width), clampIndex(y + dy, height));
-                        ys[count] = field.ny(clampIndex(x + dx, width), clampIndex(y + dy, height));
-                        ++count;
-                    }
-                std::nth_element(xs, xs + 4, xs + 9);
-                std::nth_element(ys, ys + 4, ys + 9);
-                filtered.nx(x, y) = xs[4];
-                filtered.ny(x, y) = ys[4];
-            }
+        parallelRows(height, [&](int yStart, int yEnd) {
+            for (int y = yStart; y < yEnd; ++y)
+                for (int x = 0; x < width; ++x) {
+                    float xs[9], ys[9];
+                    int count = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            xs[count] = field.nx(clampIndex(x + dx, width), clampIndex(y + dy, height));
+                            ys[count] = field.ny(clampIndex(x + dx, width), clampIndex(y + dy, height));
+                            ++count;
+                        }
+                    std::nth_element(xs, xs + 4, xs + 9);
+                    std::nth_element(ys, ys + 4, ys + 9);
+                    filtered.nx(x, y) = xs[4];
+                    filtered.ny(x, y) = ys[4];
+                }
+        });
         field = filtered;
     }
     // Edge-preserving bilateral on the vector field: flat regions smooth,
@@ -219,24 +241,26 @@ QImage denoiseNormal(const QImage& normalMap, const Options& options)
     const float rangeSigma = std::max(options.bilateralRangeSigma, 1e-3f);
     const float twoRange2 = 2.0f * rangeSigma * rangeSigma;
     static const float spatial[3] = {1.0f, 0.6f, 0.15f};
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x) {
-            const float centerX = field.nx(x, y), centerY = field.ny(x, y);
-            float sumX = 0.0f, sumY = 0.0f, weightSum = 0.0f;
-            for (int dy = -2; dy <= 2; ++dy)
-                for (int dx = -2; dx <= 2; ++dx) {
-                    const float sampleX = field.nx(clampIndex(x + dx, width), clampIndex(y + dy, height));
-                    const float sampleY = field.ny(clampIndex(x + dx, width), clampIndex(y + dy, height));
-                    const float dr2 = (sampleX - centerX) * (sampleX - centerX) + (sampleY - centerY) * (sampleY - centerY);
-                    const float weight = spatial[std::abs(dx) > std::abs(dy) ? std::abs(dx) : std::abs(dy)]
-                        * std::exp(-dr2 / twoRange2);
-                    sumX += sampleX * weight;
-                    sumY += sampleY * weight;
-                    weightSum += weight;
-                }
-            result.nx(x, y) = sumX / weightSum;
-            result.ny(x, y) = sumY / weightSum;
-        }
+    parallelRows(height, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y)
+            for (int x = 0; x < width; ++x) {
+                const float centerX = field.nx(x, y), centerY = field.ny(x, y);
+                float sumX = 0.0f, sumY = 0.0f, weightSum = 0.0f;
+                for (int dy = -2; dy <= 2; ++dy)
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const float sampleX = field.nx(clampIndex(x + dx, width), clampIndex(y + dy, height));
+                        const float sampleY = field.ny(clampIndex(x + dx, width), clampIndex(y + dy, height));
+                        const float dr2 = (sampleX - centerX) * (sampleX - centerX) + (sampleY - centerY) * (sampleY - centerY);
+                        const float weight = spatial[std::abs(dx) > std::abs(dy) ? std::abs(dx) : std::abs(dy)]
+                            * std::exp(-dr2 / twoRange2);
+                        sumX += sampleX * weight;
+                        sumY += sampleY * weight;
+                        weightSum += weight;
+                    }
+                result.nx(x, y) = sumX / weightSum;
+                result.ny(x, y) = sumY / weightSum;
+            }
+    });
     QImage image(width, height, QImage::Format_RGBA8888);
     for (int y = 0; y < height; ++y) {
         uchar* line = image.scanLine(y);
@@ -272,12 +296,14 @@ Results derive(const QImage& normalMap, const Options& options)
     // normals converge (negative divergence) -> above 0.5 = concave; a dome's
     // diverge -> below 0.5 = convex.
     std::vector<float> curvature(size_t(width) * height);
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x) {
-            const float divX = (field.nx(clampIndex(x + 1, width), y) - field.nx(clampIndex(x - 1, width), y)) * 0.5f;
-            const float divY = (field.ny(x, clampIndex(y + 1, height)) - field.ny(x, clampIndex(y - 1, height))) * 0.5f;
-            curvature[size_t(y) * width + x] = 0.5f - options.curvatureScale * (divX + divY);
-        }
+    parallelRows(height, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y)
+            for (int x = 0; x < width; ++x) {
+                const float divX = (field.nx(clampIndex(x + 1, width), y) - field.nx(clampIndex(x - 1, width), y)) * 0.5f;
+                const float divY = (field.ny(x, clampIndex(y + 1, height)) - field.ny(x, clampIndex(y - 1, height))) * 0.5f;
+                curvature[size_t(y) * width + x] = 0.5f - options.curvatureScale * (divX + divY);
+            }
+    });
     results.curvature = grayscale(curvature, width, height);
 
     // Height and AO at the capped derivation resolution.
@@ -297,24 +323,31 @@ Results derive(const QImage& normalMap, const Options& options)
     std::vector<float> ao(size_t(dWidth) * dHeight, 1.0f);
     const int directions = std::clamp(options.aoDirections, 2, 32);
     const int radius = std::clamp(options.aoRadius, 2, 128);
-    for (int y = 0; y < dHeight; ++y)
-        for (int x = 0; x < dWidth; ++x) {
-            const float base = heightField[size_t(y) * dWidth + x] * options.heightScale;
-            float occlusion = 0.0f;
-            for (int direction = 0; direction < directions; ++direction) {
-                const float angle = 2.0f * float(M_PI) * direction / directions;
-                const float dirX = std::cos(angle), dirY = std::sin(angle);
-                float horizon = 0.0f;
-                for (int step = 1; step <= radius; ++step) {
-                    const int sx = clampIndex(x + int(std::lround(dirX * step)), dWidth);
-                    const int sy = clampIndex(y + int(std::lround(dirY * step)), dHeight);
-                    const float rise = heightField[size_t(sy) * dWidth + sx] * options.heightScale - base;
-                    horizon = std::max(horizon, rise / float(step));
+    std::vector<float> dirXs(static_cast<size_t>(directions)), dirYs(static_cast<size_t>(directions));
+    for (int direction = 0; direction < directions; ++direction) {
+        const float angle = 2.0f * float(M_PI) * direction / directions;
+        dirXs[size_t(direction)] = std::cos(angle);
+        dirYs[size_t(direction)] = std::sin(angle);
+    }
+    parallelRows(dHeight, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y)
+            for (int x = 0; x < dWidth; ++x) {
+                const float base = heightField[size_t(y) * dWidth + x] * options.heightScale;
+                float occlusion = 0.0f;
+                for (int direction = 0; direction < directions; ++direction) {
+                    const float dirX = dirXs[size_t(direction)], dirY = dirYs[size_t(direction)];
+                    float horizon = 0.0f;
+                    for (int step = 1; step <= radius; ++step) {
+                        const int sx = clampIndex(x + int(std::lround(dirX * step)), dWidth);
+                        const int sy = clampIndex(y + int(std::lround(dirY * step)), dHeight);
+                        const float rise = heightField[size_t(sy) * dWidth + sx] * options.heightScale - base;
+                        horizon = std::max(horizon, rise / float(step));
+                    }
+                    occlusion += horizon / std::sqrt(1.0f + horizon * horizon); // sin(atan)
                 }
-                occlusion += horizon / std::sqrt(1.0f + horizon * horizon); // sin(atan)
+                ao[size_t(y) * dWidth + x] = std::clamp(1.0f - options.aoStrength * occlusion / directions, 0.0f, 1.0f);
             }
-            ao[size_t(y) * dWidth + x] = std::clamp(1.0f - options.aoStrength * occlusion / directions, 0.0f, 1.0f);
-        }
+    });
     results.ao = grayscale(ao, dWidth, dHeight)
         .scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     return results;

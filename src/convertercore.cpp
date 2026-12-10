@@ -619,8 +619,8 @@ void mapParameters(const Bgsm::Material& material, Pbr::MaterialDocument* docume
             } else {
                 // Thick objects scatter through a volume; keep Combined mode and transmissive scale.
                 setSubsurface(QStringLiteral("subsurface_mode"), QStringLiteral("Combined"));
-                setSubsurface(QStringLiteral("transmission"),
-                    double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 4.0f)));
+                setSubsurface(QStringLiteral("transmission_weight"),
+                    double(std::clamp(material.translucencyTransmissiveScale, 0.0f, 1.0f)));
                 // The authored subsurface colour is a wavelength tint, which is
                 // exactly what a Custom diffusion profile expresses. A default
                 // white one carries no information, so the stock profile stays.

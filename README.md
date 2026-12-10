@@ -188,7 +188,7 @@ qmake6 PBRMaterialEditor.pro
 mingw32-make -j4
 ```
 
-The executable is written to `bin/Fusion PBRM Editor.exe`. The console
+The executable is written to `bin/PBRM Editor.exe`. The console
 companion builds from `cli/PbrmCli.pro` the same way and lands at
 `bin/pbrm.exe`.
 

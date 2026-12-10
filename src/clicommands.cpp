@@ -7,6 +7,7 @@
 #include "texturearchive.h"
 #include "texturecache.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "texturewriter.h"
 
 #include <QDataStream>
@@ -19,11 +20,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
 #include <QTextStream>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace PbrmCli {
 
@@ -151,6 +158,13 @@ int runValidate(const QStringList& args)
             findings.append({file, true, loadError});
             continue;
         }
+        QString fileTexRoot = textureRoot;
+        if (fileTexRoot.isEmpty()) {
+            const QString normFile = QDir::fromNativeSeparators(QFileInfo(file).absoluteFilePath());
+            const int mIdx = normFile.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+            if (mIdx > 0) fileTexRoot = normFile.left(mIdx) + QStringLiteral("/Textures");
+        }
+        const bool isCompiledPbrm = file.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive);
         if (Pbr::hasLegacySurfaceStateGroups(document))
             findings.append({file, true, QStringLiteral("legacy per-material surface state groups; extract to a definitions JSON and strip them (pbrm extract-states + strip-legacy)")});
         for (const QString& setName : {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")}) {
@@ -168,16 +182,16 @@ int runValidate(const QStringList& args)
             for (auto it = set.constBegin(); it != set.constEnd(); ++it) {
                 const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
                 if (!state.enabled) continue;
-                if (TextureCache::hasChannelSwaps(state.values))
+                if (!isCompiledPbrm && TextureCache::hasChannelSwaps(state.values))
                     findings.append({file, false, setName + QLatin1Char('/') + it.key()
                         + QStringLiteral(": unbaked channel sources; export a packed texture before runtime use")});
                 if (state.path.trimmed().isEmpty()) continue;
-                if (TextureImage::resolvePath(state.path, textureRoot).isEmpty()) {
+                if (TextureImage::resolvePath(state.path, fileTexRoot).isEmpty()) {
                     findings.append({file, true, setName + QLatin1Char('/') + it.key()
                         + QStringLiteral(": texture cannot be resolved: ") + state.path});
                     continue;
                 }
-                const TextureImage::Diagnostics info = TextureImage::inspect(state.path, textureRoot);
+                const TextureImage::Diagnostics info = TextureImage::inspect(state.path, fileTexRoot);
                 if (!info.valid)
                     findings.append({file, true, setName + QLatin1Char('/') + it.key() + QStringLiteral(": ") + info.error});
                 else if (qMax(info.width, info.height) > 1 && info.mipLevels == 1)
@@ -207,15 +221,6 @@ int runMigrate(const QStringList& args)
         if (!document.load(file, &error)) {
             findings.append({file, true, error});
             continue;
-        }
-        // Opt-in: subsurface layout v2 (docs/PBRM-v6.md). Constants only; a slot that samples its map
-        // keeps layout v1 and is reported, never half-converted.
-        if (options.has(QStringLiteral("--subsurface-v2"))
-            && document.textureSet(QStringLiteral("UV0")).contains(QStringLiteral("primarySubsurface"))
-            && document.subsurfaceLayout() != 2) {
-            QString reason;
-            if (!document.upgradeSubsurfaceLayoutV2(&reason))
-                findings.append({file, false, QStringLiteral("subsurface layout v2 skipped: ") + reason});
         }
         const QByteArray current = rawPayload(file);
         const QByteArray next = QJsonDocument(document.toJson()).toJson(QJsonDocument::Compact);
@@ -631,14 +636,14 @@ int runSetSubsurface(const QStringList& args)
         };
         if (hasThinWalled) {
             if (document.thinWalled() != thinWalled) {
-                changes.append(QStringLiteral("thinWalled ")
+                changes.append(QStringLiteral("geometry_thin_walled ")
                     + (document.thinWalled() ? QStringLiteral("true") : QStringLiteral("false"))
                     + QStringLiteral("->") + (thinWalled ? QStringLiteral("true") : QStringLiteral("false")));
                 document.setThinWalled(thinWalled);
             }
-            state.values.remove(QStringLiteral("thinWalled"));
+            state.values.remove(QStringLiteral("geometry_thin_walled"));
             if (thinWalled) {
-                for (const char* legacyKey : {"subsurface_mode", "transmission", "transmissionTint"}) {
+                for (const char* legacyKey : {"subsurface_mode", "transmission_weight", "transmission_color"}) {
                     const QString k = QLatin1String(legacyKey);
                     if (state.values.contains(k)) {
                         state.values.remove(k);
@@ -656,7 +661,7 @@ int runSetSubsurface(const QStringList& args)
                 changes.append(QStringLiteral("subsurface_mode ") + before + QStringLiteral("->") + mode);
             }
         }
-        if (hasTransmission) setNumber(QStringLiteral("transmission"), transmission);
+        if (hasTransmission) setNumber(QStringLiteral("transmission_weight"), transmission);
         if (hasUseBaseColor) {
             setBool(QStringLiteral("subsurface_use_base_color"), useBaseColor);
             if (useBaseColor) setBool(QStringLiteral("subsurface_color_override"), true);
@@ -1227,17 +1232,371 @@ int runExportGraph(const QStringList& args)
     return 0;
 }
 
+int runCompile(const QStringList& args)
+{
+    bool dryRun = false;
+    QString textureRoot;
+    QString outPbrm;
+    QString outTexDir;
+    QString relPrefix;
+    QString inputPath;
+    for (int i = 0; i < args.size(); ++i) {
+        const QString& a = args.at(i);
+        if (a == QLatin1String("--dry-run")) dryRun = true;
+        else if (a == QLatin1String("--texture-root") && i + 1 < args.size()) textureRoot = args.at(++i);
+        else if (a == QLatin1String("--out-pbrm") && i + 1 < args.size()) outPbrm = args.at(++i);
+        else if (a == QLatin1String("--out-textures") && i + 1 < args.size()) outTexDir = args.at(++i);
+        else if (a == QLatin1String("--prefix") && i + 1 < args.size()) relPrefix = args.at(++i);
+        else if (!a.startsWith(QLatin1Char('-')) && inputPath.isEmpty()) inputPath = a;
+    }
+    if (inputPath.isEmpty()) {
+        out() << "usage: pbrm compile [--dry-run] [--texture-root <dir>] [--out-pbrm <path>] [--out-textures <dir>] [--prefix <rel>] <material.pbrmsrc|material.pbrm>\n" << Qt::flush;
+        return 2;
+    }
+    Pbr::MaterialDocument doc;
+    TexturePacker::SourceCompileTarget target;
+    QString err;
+    const bool isSrc = inputPath.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+    if (isSrc) {
+        if (!TexturePacker::loadSourceFile(inputPath, &doc, &target, &err)) {
+            out() << "error: " << err << "\n" << Qt::flush;
+            return 1;
+        }
+    } else if (!doc.load(inputPath, &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
+    }
+    if (textureRoot.isEmpty())
+        textureRoot = QSettings().value(QStringLiteral("Paths/textureRoot")).toString();
+
+    const QFileInfo fi(inputPath);
+    TexturePacker::PackOptions opts;
+    opts.baseName = target.baseName.isEmpty() ? fi.completeBaseName() : target.baseName;
+    opts.outputTextureDir = !outTexDir.isEmpty() ? outTexDir
+        : (!target.outputTextureDir.isEmpty() ? target.outputTextureDir : fi.absolutePath());
+    opts.relativeTexturePrefix = !relPrefix.isEmpty() ? relPrefix : target.relativeTexturePrefix;
+    opts.opaqueBaseColor = doc.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+    opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
+    opts.packIntoNormalBA = target.packIntoNormalBA;
+    opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
+    opts.foldConstantChannels = target.foldConstantChannels;
+    opts.toksvigRoughnessMips = target.toksvigRoughnessMips;
+    opts.previousOutputHashes = target.lastOutputHashes;
+
+    qint64 beforeBytes = 0;
+    const auto inputs = TexturePacker::extractInputsFromDocument(doc, textureRoot, &beforeBytes);
+    const TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+
+    for (const auto& o : plan.outputs) {
+        QStringList ch;
+        for (const auto& a : o.assignments)
+            ch.append(QStringLiteral("%1=%2").arg(a.dstSwizzle.toUpper(), a.paramName));
+        out() << (o.upToDate ? "skip   " : "encode ") << o.fileName << "  [" << TexturePacker::formatLabel(o.format)
+              << " " << o.width << "x" << o.height << "]  " << ch.join(QStringLiteral(", ")) << "\n";
+    }
+    out() << "summary: " << inputs.size() << " input(s) -> " << plan.outputs.size() << " DDS, "
+          << plan.foldedConstants.size() << " folded constant(s), "
+          << QString::number(double(beforeBytes) / (1024.0 * 1024.0), 'f', 2) << " MiB -> "
+          << QString::number(double(plan.afterBytes) / (1024.0 * 1024.0), 'f', 2) << " MiB\n" << Qt::flush;
+    if (dryRun)
+        return 0;
+
+    QStringList removed;
+    int skipped = 0;
+    if (!TexturePacker::executePack(plan, inputs, opts, target.lastCompiledFiles, &removed, &skipped, &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
+    }
+    const QString destPbrm = !outPbrm.isEmpty() ? outPbrm
+        : (!target.outputPbrmPath.isEmpty() ? target.outputPbrmPath : fi.dir().filePath(opts.baseName + QStringLiteral("_v7.pbrm")));
+    if (!TexturePacker::saveCompiledV7(destPbrm, doc, plan, &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
+    }
+    if (isSrc) {
+        target.outputPbrmPath = destPbrm;
+        target.outputTextureDir = opts.outputTextureDir;
+        target.relativeTexturePrefix = opts.relativeTexturePrefix;
+        target.lastCompiledFiles.clear();
+        target.lastOutputHashes.clear();
+        for (const auto& o : plan.outputs) {
+            target.lastCompiledFiles.append(o.fileName);
+            target.lastOutputHashes.insert(o.fileName, o.contentHash);
+        }
+        TexturePacker::saveSourceFile(inputPath, doc, target);
+    }
+    out() << "wrote " << QDir::toNativeSeparators(destPbrm) << " (" << skipped << " skipped, " << removed.size() << " stale removed)\n" << Qt::flush;
+    return 0;
+}
+
+int runDecompile(const QStringList& args)
+{
+    QString textureRoot;
+    QStringList pos;
+    for (int i = 0; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("--texture-root") && i + 1 < args.size())
+            textureRoot = args.at(++i);
+        else if (!args.at(i).startsWith(QLatin1Char('-')))
+            pos.append(args.at(i));
+    }
+    if (pos.size() < 2) {
+        out() << "usage: pbrm decompile [--texture-root <dir>] <material.pbrm> <outDir>\n" << Qt::flush;
+        return 2;
+    }
+    if (textureRoot.isEmpty())
+        textureRoot = QSettings().value(QStringLiteral("Paths/textureRoot")).toString();
+    Pbr::MaterialDocument doc;
+    QString err;
+    if (!doc.load(pos.at(0), &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
+    }
+    QString srcPath;
+    int extracted = 0;
+    const QString baseName = QFileInfo(pos.at(0)).completeBaseName();
+    if (!TexturePacker::decompileToSource(doc, textureRoot, pos.at(1), baseName, &srcPath, &extracted, &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
+    }
+    out() << "decompiled " << extracted << " channel(s) -> " << QDir::toNativeSeparators(srcPath) << "\n" << Qt::flush;
+    return 0;
+}
+
+int runDecompileMod(const QStringList& args)
+{
+    if (args.size() < 2) {
+        out() << "usage: pbrm decompile-mod <mo2ModDir> <sourceDestDir>\n" << Qt::flush;
+        return 2;
+    }
+    const QDir modDir(args.at(0));
+    const QDir destDir(args.at(1));
+    const QString texRoot = modDir.filePath(QStringLiteral("Textures"));
+    const QString matRoot = modDir.filePath(QStringLiteral("Materials"));
+    if (!modDir.exists() || !QDir(matRoot).exists()) {
+        out() << "error: mod folder or Materials subfolder not found: " << args.at(0) << "\n" << Qt::flush;
+        return 1;
+    }
+
+    QStringList pbrmFiles;
+    QDirIterator it(matRoot, {QStringLiteral("*.pbrm")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) pbrmFiles.append(it.next());
+    pbrmFiles.sort(Qt::CaseInsensitive);
+
+    struct ExtractJob {
+        QString srcDds;
+        QString dstPng;
+        QString swiz;
+        int channels = 1;
+    };
+    QHash<QString, ExtractJob> uniqueJobs;
+
+    struct MatRecord {
+        QString pbrmPath;
+        QString srcPath;
+        Pbr::MaterialDocument doc;
+        TexturePacker::SourceCompileTarget target;
+    };
+    QVector<MatRecord> records;
+    records.reserve(pbrmFiles.size());
+
+    auto cleanStem = [](const QString& ddsFileName) {
+        QString s = QFileInfo(ddsFileName).completeBaseName();
+        static const QRegularExpression kSuffix(QStringLiteral("_(BC|N|RMAOS|RMAO|E|SSS|COAT|FX|D|S|M|G|AO|H|TM|SM)$"),
+                                                QRegularExpression::CaseInsensitiveOption);
+        s.remove(kSuffix);
+        return s.isEmpty() ? QFileInfo(ddsFileName).completeBaseName() : s;
+    };
+
+    const QDir texRootDir(texRoot);
+    const QDir matRootDir(matRoot);
+    int loadErrors = 0;
+
+    for (const QString& pbrmPath : pbrmFiles) {
+        Pbr::MaterialDocument doc;
+        QString err;
+        if (!doc.load(pbrmPath, &err)) {
+            out() << "warning: failed to load " << pbrmPath << ": " << err << "\n";
+            ++loadErrors;
+            continue;
+        }
+        const auto inputs = TexturePacker::extractInputsFromDocument(doc, texRoot);
+        Pbr::MaterialDocument unpackedDoc = doc;
+        QString firstRelTexDir;
+
+        for (const auto& in : inputs) {
+            if (in.sourcePath.isEmpty()) continue;
+            QString relToTex = texRootDir.relativeFilePath(in.sourcePath);
+            if (relToTex.startsWith(QStringLiteral("..")))
+                relToTex = QFileInfo(in.sourcePath).fileName();
+            const QFileInfo relFi(relToTex);
+            const QString subDir = (relFi.path() == QLatin1String(".")) ? QString() : relFi.path();
+            if (firstRelTexDir.isEmpty() && !subDir.isEmpty())
+                firstRelTexDir = subDir;
+
+            const QString pngName = QStringLiteral("%1_%2.png").arg(cleanStem(relFi.fileName()), in.paramName);
+            const QString dstRel = subDir.isEmpty() ? pngName : (subDir + QLatin1Char('/') + pngName);
+            const QString dstPng = destDir.filePath(QStringLiteral("Textures/") + dstRel);
+
+            const QString jobKey = dstPng.toLower();
+            if (!uniqueJobs.contains(jobKey))
+                uniqueJobs.insert(jobKey, ExtractJob{in.sourcePath, dstPng, in.sourceSwizzle, in.channels});
+
+            auto wireInput = [&](const QString& slotKey, const QString& swapKey, const QString& overrideKey) {
+                Pbr::TextureSlotState st = unpackedDoc.textureSlot(QStringLiteral("UV0"), slotKey);
+                st.enabled = true;
+                if (!overrideKey.isEmpty())
+                    st.values.insert(overrideKey, false);
+                if (swapKey.isEmpty()) {
+                    st.path = dstPng;
+                } else {
+                    st.path.clear();
+                    st.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), dstPng}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                }
+                unpackedDoc.setTextureSlot(QStringLiteral("UV0"), slotKey, st);
+            };
+
+            if (in.paramName == QLatin1String("base_color")) wireInput(QStringLiteral("primaryBaseColor"), {}, QStringLiteral("base_color_override"));
+            else if (in.paramName == QLatin1String("geometry_opacity")) wireInput(QStringLiteral("primaryBaseColor"), QStringLiteral("swapA"), QStringLiteral("geometry_opacity_override"));
+            else if (in.paramName == QLatin1String("geometry_normal")) wireInput(QStringLiteral("primaryNormal"), {}, QStringLiteral("geometry_normal_override"));
+            else if (in.paramName == QLatin1String("geometry_height")) wireInput(QStringLiteral("primaryNormal"), QStringLiteral("swapB"), QStringLiteral("geometry_height_override"));
+            else if (in.paramName == QLatin1String("curvature")) wireInput(QStringLiteral("primaryNormal"), QStringLiteral("swapA"), {});
+            else if (in.paramName == QLatin1String("specular_roughness")) wireInput(QStringLiteral("primaryRmaos"), QStringLiteral("swapR"), QStringLiteral("specular_roughness_override"));
+            else if (in.paramName == QLatin1String("base_metalness")) wireInput(QStringLiteral("primaryRmaos"), QStringLiteral("swapG"), QStringLiteral("base_metalness_override"));
+            else if (in.paramName == QLatin1String("ambient_occlusion")) wireInput(QStringLiteral("primaryRmaos"), QStringLiteral("swapB"), QStringLiteral("ambient_occlusion_override"));
+            else if (in.paramName == QLatin1String("specular_weight")) wireInput(QStringLiteral("primaryRmaos"), QStringLiteral("swapA"), QStringLiteral("specular_weight_override"));
+            else if (in.paramName == QLatin1String("porosity")) wireInput(QStringLiteral("primaryRmaos"), QStringLiteral("swapA"), QStringLiteral("porosity_override"));
+            else if (in.paramName == QLatin1String("emission_color")) wireInput(QStringLiteral("primaryEmissive"), {}, QStringLiteral("emission_color_override"));
+            else if (in.paramName == QLatin1String("emission_mask")) wireInput(QStringLiteral("primaryEmissive"), QStringLiteral("swapA"), QStringLiteral("emission_mask_override"));
+            else if (in.paramName == QLatin1String("fuzz_weight")) wireInput(QStringLiteral("primarySurfaceEffects"), QStringLiteral("swapR"), QStringLiteral("fuzz_weight_override"));
+            else if (in.paramName == QLatin1String("glints_weight")) wireInput(QStringLiteral("primarySurfaceEffects"), QStringLiteral("swapG"), QStringLiteral("glints_weight_override"));
+            else if (in.paramName == QLatin1String("thin_film_thickness")) wireInput(QStringLiteral("primarySurfaceEffects"), QStringLiteral("swapB"), QStringLiteral("thin_film_thickness_override"));
+            else if (in.paramName == QLatin1String("thin_film_weight")) wireInput(QStringLiteral("primarySurfaceEffects"), QStringLiteral("swapA"), QStringLiteral("thin_film_weight_override"));
+            else if (in.paramName == QLatin1String("geometry_coat_normal")) wireInput(QStringLiteral("primaryCoat"), {}, QStringLiteral("geometry_coat_normal_override"));
+            else if (in.paramName == QLatin1String("coat_roughness")) wireInput(QStringLiteral("primaryCoat"), QStringLiteral("swapB"), QStringLiteral("coat_roughness_override"));
+            else if (in.paramName == QLatin1String("coat_weight")) wireInput(QStringLiteral("primaryCoat"), QStringLiteral("swapA"), QStringLiteral("coat_weight_override"));
+            else if (in.paramName == QLatin1String("subsurface_color")) wireInput(QStringLiteral("primarySubsurface"), {}, QStringLiteral("subsurface_color_override"));
+            else if (in.paramName == QLatin1String("subsurface_weight")) wireInput(QStringLiteral("primarySubsurface"), QStringLiteral("swapA"), QStringLiteral("subsurface_weight_override"));
+            else if (in.paramName == QLatin1String("subsurface_radius")) wireInput(QStringLiteral("primarySubsurfaceParams"), QStringLiteral("swapR"), QStringLiteral("subsurface_radius_override"));
+            else if (in.paramName == QLatin1String("subsurface_thickness")) wireInput(QStringLiteral("primarySubsurfaceParams"), QStringLiteral("swapG"), QStringLiteral("subsurface_thickness_override"));
+            else if (in.paramName == QLatin1String("subsurface_scatter_anisotropy")) wireInput(QStringLiteral("primarySubsurfaceParams"), QStringLiteral("swapB"), QStringLiteral("subsurface_scatter_anisotropy_override"));
+            else if (in.paramName == QLatin1String("retroreflection_weight")) wireInput(QStringLiteral("primaryRetroreflection"), QStringLiteral("swapR"), QStringLiteral("retroreflection_weight_override"));
+        }
+
+        const QString relMat = matRootDir.relativeFilePath(pbrmPath);
+        QString srcRel = relMat;
+        if (srcRel.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive))
+            srcRel.chop(5);
+        srcRel += QStringLiteral(".pbrmsrc");
+
+        TexturePacker::SourceCompileTarget target;
+        target.baseName = QFileInfo(pbrmPath).completeBaseName();
+        target.outputPbrmPath = QDir::toNativeSeparators(pbrmPath);
+        QString relPrefix = firstRelTexDir;
+        relPrefix.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        target.relativeTexturePrefix = relPrefix;
+        target.outputTextureDir = QDir::toNativeSeparators(
+            firstRelTexDir.isEmpty() ? texRoot : texRootDir.filePath(firstRelTexDir));
+
+        records.append({pbrmPath, destDir.filePath(QStringLiteral("Materials/") + srcRel), std::move(unpackedDoc), std::move(target)});
+    }
+
+    // Group unique extraction jobs by source DDS so each DDS is decoded ONCE across CPU threads!
+    QHash<QString, QVector<ExtractJob>> jobsByDds;
+    for (auto jIt = uniqueJobs.cbegin(); jIt != uniqueJobs.cend(); ++jIt)
+        jobsByDds[jIt.value().srcDds].append(jIt.value());
+
+    const QStringList ddsList = jobsByDds.keys();
+    std::atomic<int> nextIdx{0};
+    std::atomic<int> pngsWritten{0};
+    std::atomic<int> pngErrors{0};
+    std::mutex logMutex;
+
+    const int numThreads = std::max(1, std::min(int(std::thread::hardware_concurrency()), 12));
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads);
+    for (int t = 0; t < numThreads; ++t) {
+        workers.emplace_back([&]() {
+            auto chIdx = [](QChar c) {
+                switch (c.toLower().toLatin1()) {
+                case 'r': return 0; case 'g': return 1; case 'b': return 2; case 'a': return 3; default: return 0;
+                }
+            };
+            auto readCh = [](QRgb px, int ch) {
+                return ch == 0 ? qRed(px) : (ch == 1 ? qGreen(px) : (ch == 2 ? qBlue(px) : qAlpha(px)));
+            };
+            while (true) {
+                const int i = nextIdx.fetch_add(1);
+                if (i >= ddsList.size()) break;
+                const QString ddsPath = ddsList.at(i);
+                QString decodeErr;
+                QImage src = TextureImage::load(ddsPath, QString(), &decodeErr);
+                if (src.isNull()) {
+                    ++pngErrors;
+                    std::lock_guard<std::mutex> lk(logMutex);
+                    out() << "warning: decode failed for " << ddsPath << ": " << decodeErr << "\n";
+                    continue;
+                }
+                src = src.convertToFormat(QImage::Format_ARGB32);
+                const auto& jobs = jobsByDds[ddsPath];
+                for (const ExtractJob& job : jobs) {
+                    QFileInfo dstFi(job.dstPng);
+                    if (!dstFi.dir().exists()) dstFi.dir().mkpath(QStringLiteral("."));
+                    QImage outImg(src.width(), src.height(), QImage::Format_ARGB32);
+                    const QString swiz = job.swiz.isEmpty() ? QStringLiteral("rgba") : job.swiz;
+                    const int c0 = chIdx(swiz.at(0));
+                    const int c1 = chIdx(swiz.size() > 1 ? swiz.at(1) : QLatin1Char('g'));
+                    const int c2 = chIdx(swiz.size() > 2 ? swiz.at(2) : QLatin1Char('b'));
+                    for (int y = 0; y < src.height(); ++y) {
+                        const auto* sRow = reinterpret_cast<const QRgb*>(src.constScanLine(y));
+                        auto* dRow = reinterpret_cast<QRgb*>(outImg.scanLine(y));
+                        if (job.channels == 1) {
+                            for (int x = 0; x < src.width(); ++x) {
+                                const int v = readCh(sRow[x], c0);
+                                dRow[x] = qRgba(v, v, v, 255);
+                            }
+                        } else if (job.channels == 2) {
+                            for (int x = 0; x < src.width(); ++x) {
+                                dRow[x] = qRgba(readCh(sRow[x], c0), readCh(sRow[x], c1), 255, 255);
+                            }
+                        } else {
+                            for (int x = 0; x < src.width(); ++x) {
+                                dRow[x] = qRgba(readCh(sRow[x], c0), readCh(sRow[x], c1), readCh(sRow[x], c2), 255);
+                            }
+                        }
+                    }
+                    if (outImg.save(job.dstPng, "PNG", 85)) ++pngsWritten;
+                    else ++pngErrors;
+                }
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+
+    int srcWritten = 0;
+    for (const auto& rec : records) {
+        QString err;
+        if (TexturePacker::saveSourceFile(rec.srcPath, rec.doc, rec.target, &err))
+            ++srcWritten;
+        else
+            out() << "warning: failed to write " << rec.srcPath << ": " << err << "\n";
+    }
+
+    out() << modDir.dirName() << ": " << srcWritten << " .pbrmsrc, " << pngsWritten.load()
+          << " unpacked PNGs (from " << ddsList.size() << " unique DDS), "
+          << (loadErrors + pngErrors.load()) << " error(s)\n" << Qt::flush;
+    return (loadErrors + pngErrors.load()) == 0 ? 0 : 1;
+}
+
 QString helpText()
 {
     return QStringLiteral(
-        "pbrm — Fusion PBRM Editor headless companion\n"
+        "pbrm - PBRM Editor headless companion\n"
         "\n"
         "usage: pbrm <verb> [options] [files or folders...]\n"
         "\n"
         "verbs:\n"
         "  validate            check materials (same findings as the GUI validation)\n"
         "  migrate             re-save materials on the current schema\n"
-        "                      --subsurface-v2: also move constants-only subsurface slots to layout v2 (mapped slots are reported, kept v1)\n"
         "  extract-states      write legacy per-material states to definitions JSON sidecars\n"
         "  strip-legacy        remove legacy surface data (groups, response slots, retired keys)\n"
         "  set-setting         set one setting key across materials\n"
@@ -1245,7 +1604,7 @@ QString helpText()
         "  set-slot            point one texture slot at a given texture (siblings sharing a map)\n"
         "  disable-slot        turn one texture slot off and clear its path (map deleted)\n"
         "  copy-slot           copy one slot (enabled, path, values) from a source material into materials\n"
-        "  set-subsurface      set UV0 primarySubsurface values and root thinWalled (--thin-walled, --weight, --use-base-color, --mode)\n"
+        "  set-subsurface      set UV0 primarySubsurface values and root geometry_thin_walled (--thin-walled, --weight, --use-base-color, --mode)\n"
         "  export-definitions  write the built-in surface state definitions JSON\n"
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"
@@ -1256,6 +1615,9 @@ QString helpText()
         "  material-info       dump parsed .bgsm/.bgem fields (textures, scalars, flags)\n"
         "  bake-ao             bake geometry AO from a reference mesh to an image\n"
         "                      (--list shapes; --shape/--material pick receivers; alpha cards cut out)\n"
+        "  compile             auto-pack a .pbrmsrc or .pbrm into optimal BC4/BC5/BC7 .dds + v7 .pbrm\n"
+        "  decompile           unpack a .pbrm's active channels to lossless PNGs + a .pbrmsrc authoring file\n"
+        "  mcp                 start the Model Context Protocol (MCP) JSON-RPC 2.0 stdio server\n"
         "\n"
         "common options: --json (machine-readable reports), --dry-run (report only),\n"
         "  --texture-root <dir> (explicit source root; editor settings are the fallback)\n");
@@ -1281,6 +1643,9 @@ int runVerb(const QString& verb, const QStringList& args)
     if (verb == QLatin1String("export-graph")) return runExportGraph(args);
     if (verb == QLatin1String("material-info")) return runMaterialInfo(args);
     if (verb == QLatin1String("bake-ao")) return runBakeAo(args);
+    if (verb == QLatin1String("compile")) return runCompile(args);
+    if (verb == QLatin1String("decompile")) return runDecompile(args);
+    if (verb == QLatin1String("decompile-mod")) return runDecompileMod(args);
     out() << helpText() << Qt::flush;
     return verb == QLatin1String("help") || verb == QLatin1String("--help") ? 0 : 2;
 }

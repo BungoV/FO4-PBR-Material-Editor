@@ -311,11 +311,12 @@ envelope or `schemaVersion` bump (materials remain `schemaVersion: 6`).
 
 ### Rule and requirement
 
-- **Scope:** Only keys inside texture-slot `values` objects (under `primaryUv`,
-  `secondaryUv`, `tertiaryUv`, and `resources`) are renamed. Root `thinWalled`,
-  `openPbr`, `requirements`, slot names (`primaryBaseColor`, `primarySubsurface`,
-  etc.), slot wrapper fields (`enabled`, `expanded`, `path`, `values`,
-  `swapR`/`swapG`/`swapB`/`swapA`), and `settings` groups are **not** renamed.
+- **Scope:** Keys inside texture-slot `values` objects (under `primaryUv`,
+  `secondaryUv`, `tertiaryUv`, and `resources`) and root `geometry_thin_walled`
+  use canonical OpenPBR 1.1.1 `snake_case` names and units/ranges. Slot wrapper
+  keys (`primaryBaseColor`, `primarySubsurface`, etc.), wrapper fields
+  (`enabled`, `expanded`, `path`, `values`, `swapR`/`swapG`/`swapB`/`swapA`),
+  and `settings` groups are **not** renamed.
 - **Requirement:** The editor writes the OpenPBR-style names natively and adds
   `"standard.openPbrNames": 1` to root `requirements`. Older runtimes that do
   not support `standard.openPbrNames` v1 fail closed instead of silently reading
@@ -327,20 +328,20 @@ envelope or `schemaVersion` bump (materials remain `schemaVersion: 6`).
   the editor and the runtime operate on the v7 OpenPBR-style names natively; any
   pre-v7 key present inside a v7 file's `values` object is ignored.
 
-### Deliberately non-spec names
+### OpenPBR 1.1.1 unit/range alignment
 
-Seven parameters intentionally use non-OpenPBR names because their stored
-range, unit, or role differs from the OpenPBR Surface specification:
+All OpenPBR parameters use canonical spec names, units, and ranges:
 
-| Slot | Legacy key | v7 key | Why not the OpenPBR spec name |
-| --- | --- | --- | --- |
-| `*BaseColor` | `scale` | `base_color_scale` | Stored range differs from OpenPBR `base_weight` (`[0, 1]`). |
-| `*Clearcoat` | `strength` | `coat_strength` | Separate multiplier that can exceed `1` and scales `coat_weight` (`coverage`), rather than being OpenPBR `coat_weight` (`[0, 1]`). |
-| `*SurfaceEffects` | `filmFallback` (`overrideFilm`) | `thin_film_thickness_norm` (`thin_film_thickness_norm_override`) | Stored in normalized range rather than OpenPBR `thin_film_thickness` (`[0, ∞)` µm). |
-| `*SurfaceEffects` | `iridescenceStrength` | `thin_film_strength` | Strength multiplier scaled by `thin_film_mask`, whose stored range differs from OpenPBR `thin_film_weight` (`[0, 1]`). |
-| `*SubsurfaceParams` | `anisotropy` (`overrideAnisotropy`) | `subsurface_scatter_anisotropy_norm` (`subsurface_scatter_anisotropy_norm_override`) | Stored encoded in `[0, 1]` (`g = 2a − 1`) rather than OpenPBR `subsurface_scatter_anisotropy` (`[−1, 1]`). |
-| `*SubsurfaceParams` | `radius` (`overrideRadius`) | `subsurface_radius_norm` (`subsurface_radius_norm_override`) | Stored normalized in `[0, 1]` (scaled by `subsurface_max_radius`) rather than OpenPBR `subsurface_radius` (length `[0, ∞)`). |
-| `*TransmissionAbsorption` | `absorptionDistance` | `transmission_depth_world` | Stored in world/game units rather than OpenPBR `transmission_depth` scene length units. |
+- `base_weight` (`[0, 1]`, default `1.0`; replaces `base_color_scale`).
+- `coat_weight` (`[0, 1]`, default `1.0` when enabled; `coat_strength` collapsed). `coat_roughness` defaults to `0.0`.
+- `fuzz_weight` (`[0, 1]`, default `0.0`, with `fuzz_weight_override`; `fuzz_mask` collapsed).
+- `thin_film_thickness` (`[0, ∞)` µm, default `0.5` µm, with `thin_film_thickness_override`; replaces `thin_film_thickness_norm`).
+- `thin_film_weight` (`[0, 1]`, default `0.0`, with `thin_film_weight_override`; `thin_film_mask` and `thin_film_strength` collapsed).
+- `subsurface_radius` (`[0, ∞)`, default `1.0`, with `subsurface_radius_override`; replaces `subsurface_radius_norm` + `subsurface_max_radius`).
+- `subsurface_scatter_anisotropy` (`[−1, 1]`, default `0.0`, with `subsurface_scatter_anisotropy_override`; replaces `subsurface_scatter_anisotropy_norm`; texture B encodes `(g + 1) / 2`).
+- `transmission_weight` (`[0, 1]`, default `0.0`) and `transmission_color` (replaces `transmission` / `transmissionTint` in `*Subsurface`).
+- `transmission_depth` (replaces `transmission_depth_world` in `*TransmissionAbsorption`).
+- `geometry_thin_walled` (replaces root `thinWalled` and `*TransmissionAbsorption` `transmission_thin_walled`).
 
 ### Pass-through keys (not renamed)
 

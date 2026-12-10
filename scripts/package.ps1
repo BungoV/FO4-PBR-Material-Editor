@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$executable = Join-Path $projectRoot 'bin\Fusion PBRM Editor.exe'
+$executable = Join-Path $projectRoot 'bin\PBRM Editor.exe'
 $cliExecutable = Join-Path $projectRoot 'bin\pbrm.exe'
 
 if (-not (Test-Path $executable)) {
@@ -31,7 +31,7 @@ Copy-Item -Force (Join-Path $projectRoot 'third_party\tinyexr\LICENSE') (Join-Pa
 Copy-Item -Force (Join-Path $projectRoot 'third_party\bc7enc\LICENSE') (Join-Path $licenseDirectory 'bc7enc-LICENSE.txt')
 
 $deployQt = Join-Path $QtRoot 'bin\windeployqt6.exe'
-& $deployQt --release --no-translations (Join-Path $Destination 'Fusion PBRM Editor.exe')
+& $deployQt --release --no-translations (Join-Path $Destination 'PBRM Editor.exe')
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
 
 # MSYS2's windeployqt currently omits its MinGW and third-party runtime DLLs.

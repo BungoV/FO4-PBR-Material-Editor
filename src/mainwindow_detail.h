@@ -16,6 +16,7 @@
 #include <QJsonValue>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QMenu>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -108,7 +109,8 @@ inline QVector<FieldSpec> coordinateFields(int layer)
         numberField("offsetU", "Offset U", 0.0, -1000.0, 1000.0, 0.01, "Horizontal texture-coordinate offset."),
         numberField("offsetV", "Offset V", 0.0, -1000.0, 1000.0, 0.01, "Vertical texture-coordinate offset."),
         numberField("rotation", "Rotation", 0.0, -360.0, 360.0, 1.0, "Rotation around the UV origin.", 2, "°"),
-        choiceField("address", "Address U / V", "Wrap / Wrap", {"Wrap / Wrap", "Clamp / Clamp", "Mirror / Mirror"}, "Controls sampling outside the zero-to-one UV range.")
+        choiceField("addressU", "Address Mode U", "Wrap", {"Wrap", "Mirror", "Clamp", "Border", "Mirror Once"}, "Controls horizontal (U) sampling outside the zero-to-one UV range."),
+        choiceField("addressV", "Address Mode V", "Wrap", {"Wrap", "Mirror", "Clamp", "Border", "Mirror Once"}, "Controls vertical (V) sampling outside the zero-to-one UV range.")
     };
     return fields;
 }
@@ -124,17 +126,37 @@ inline QStringList materialTemplateNames()
 inline void installDefaultReset(QWidget* editor, const QJsonValue& defaultValue)
 {
     auto* reset = new QAction(editor);
+    reset->setProperty("isDefaultResetAction", true);
     reset->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backspace));
     reset->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    reset->setText(QObject::tr("Reset focused value to default"));
+    reset->setText(QObject::tr("Reset to Default\tCtrl+Backspace"));
     editor->addAction(reset);
     QObject::connect(reset, &QAction::triggered, editor, [editor, defaultValue] {
+        if (!editor->isEnabled()) return;
         if (auto* spin = qobject_cast<QDoubleSpinBox*>(editor)) spin->setValue(defaultValue.toDouble());
         else if (auto* check = qobject_cast<QCheckBox*>(editor)) check->setChecked(defaultValue.toBool());
         else if (auto* combo = qobject_cast<QComboBox*>(editor)) combo->setCurrentText(defaultValue.toString());
         else if (auto* color = qobject_cast<ColorEdit*>(editor)) color->setColor(QColor(defaultValue.toString()));
         else if (auto* line = qobject_cast<QLineEdit*>(editor)) line->setText(defaultValue.toString());
     });
+
+    auto attachMenu = [reset](QWidget* target) {
+        if (!target) return;
+        target->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(target, &QWidget::customContextMenuRequested, target, [target, reset](const QPoint& pos) {
+            if (!target->isEnabled()) return;
+            QMenu menu(target);
+            menu.addAction(reset);
+            menu.exec(target->mapToGlobal(pos));
+        });
+    };
+    attachMenu(editor);
+    if (auto* spin = qobject_cast<QDoubleSpinBox*>(editor)) {
+        attachMenu(spin->findChild<QLineEdit*>());
+    } else if (auto* color = qobject_cast<ColorEdit*>(editor)) {
+        for (QWidget* child : color->findChildren<QWidget*>())
+            attachMenu(child);
+    }
 }
 
 inline void setSettingEditorsEnabled(QWidget* root, const QString& section, const QStringList& keys, bool enabled)

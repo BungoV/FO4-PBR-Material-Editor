@@ -28,6 +28,20 @@ bool hasChannelSwaps(const QJsonObject& values);
 // Array slices never composite (swaps are ignored for landscape arrays).
 QImage packedImage(const Pbr::TextureSlotState& state, const QString& textureRoot, int arraySlice = -1);
 
+// Non-blocking lookup: returns the full-resolution image if cached (isFullRes=true),
+// else a fast lower-mip DDS preview if cached (isFullRes=false), else a null image.
+// Never performs disk decode on the calling thread.
+QImage cachedPackedImage(const Pbr::TextureSlotState& state, const QString& textureRoot,
+    int arraySlice = -1, bool* isFullRes = nullptr);
+
+// Progressive background decode for the 3D viewport:
+// 1. If a mipmapped .dds > 512px is not yet cached, queues a high-priority lower-mip
+//    decode (~1 ms) and invokes onReady() as soon as the fast preview is ready.
+// 2. Queues the full-resolution decode and invokes onReady() again once crisp mip 0
+//    is in cache. Duplicate in-flight requests for the same key are coalesced.
+void requestPackedImage(const Pbr::TextureSlotState& state, const QString& textureRoot, int arraySlice,
+    QObject* receiver, std::function<void()> onReady);
+
 // Returns the cached thumbnail immediately, or a null image when it is not
 // available yet. Never decodes. The state-based overloads reflect channel
 // swaps in the thumbnail.

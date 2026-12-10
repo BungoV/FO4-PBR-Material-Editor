@@ -40,6 +40,21 @@ enum class DdsFormat {
 // BC4 -> R8; every other format maps to itself.
 DdsFormat uncompressedTwin(DdsFormat format);
 
+struct DdsWriteOptions {
+    bool generateMips = true;
+    QString mipFilter = QStringLiteral("Box"); // Box, Nice, Lanczos, Sharpen Soft/Medium/Strong, Blur
+    float mipFilterStrength = 0.5f;
+    bool clampU = false;
+    bool clampV = false;
+    QString encodingQuality = QStringLiteral("Normal"); // Fast, Normal, High
+    bool normalMapMips = false;
+    QImage toksvigNormal;
+    int toksvigRoughnessChannel = 0;
+};
+
+bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
+    const DdsWriteOptions& options, QString* error = nullptr);
+
 bool saveDds(const QImage& image, const QString& filePath, DdsFormat format,
     bool generateMips, QString* error = nullptr,
     const QImage& toksvigNormal = QImage(), bool normalMapMips = false);

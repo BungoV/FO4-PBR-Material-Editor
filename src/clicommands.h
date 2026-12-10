@@ -26,6 +26,9 @@ int runInspect(const QStringList& args);
 int runConvert(const QStringList& args);
 int runMaterialInfo(const QStringList& args);
 int runBakeAo(const QStringList& args);
+int runCompile(const QStringList& args);
+int runDecompile(const QStringList& args);
+int runDecompileMod(const QStringList& args);
 QString helpText();
 
 } // namespace PbrmCli

@@ -20,6 +20,9 @@ public:
     QColor selectedColor() const;
     static QColor choose(const QColor& initial, bool alphaEnabled, QWidget* parent = nullptr);
 
+signals:
+    void colorPreviewed(const QColor& color);
+
 private:
     void applyColor(const QColor& color, bool updateField = true);
     void refreshControls();

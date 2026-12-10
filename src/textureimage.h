@@ -38,6 +38,10 @@ QStringList searchRoots(const QString& textureRoot = {});
 QStringList archivePaths();
 QVector<Resource> enumerate(const QString& textureRoot = {}, QStringList* errors = nullptr);
 QImage load(const QString& authoredPath, const QString& textureRoot = {}, QString* error = nullptr);
+// Fast lower-mip preview loader for loose mipmapped .dds files: seeks directly
+// to the first mip <= maxExtent without reading or decoding mip 0. Returns a
+// null image when no suitable lower mip is available (caller falls back to load).
+QImage loadPreviewMip(const QString& authoredPath, const QString& textureRoot = {}, int maxExtent = 512);
 QImage loadArraySlice(const QString& authoredPath, int slice, const QString& textureRoot = {}, int* sliceCount = nullptr, QString* error = nullptr);
 QVector<QImage> loadCubemapFaces(const QString& authoredPath, const QString& textureRoot = {}, QString* error = nullptr);
 QImage isolateChannel(const QImage& source, const QString& channel);

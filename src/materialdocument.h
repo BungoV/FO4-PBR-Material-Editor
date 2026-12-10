@@ -93,11 +93,6 @@ public:
     static constexpr int SubsurfaceLayoutRequirement = 2;
     static constexpr int ThinWalledRequirement = 1;
     static constexpr int KeyNamesRequirement = 1;
-    int subsurfaceLayout() const;
-    // Constants-only migration v1 -> v2: bakes the v1 profile colour into scatterTint, moves the
-    // constant thickness to primarySubsurfaceParams and switches the layout. A slot that samples
-    // its map (RGB or A) is refused with a reason: the texture repack is not written yet.
-    bool upgradeSubsurfaceLayoutV2(QString* reason = nullptr);
 
 private:
     ShaderMode m_shaderMode = ShaderMode::StandardSurface;

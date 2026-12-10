@@ -14,7 +14,7 @@
       "path": "textures\\pbr\\golden_layer_base.dds",
       "values": {
         "base_color_tint": "#D8E4FF",
-        "base_color_scale": 1.0,
+        "base_weight": 1.0,
         "base_layer_blend": "Masked Replace"
       }
     },

@@ -3,6 +3,20 @@
         <file>style.qss</file>
         <file>check.svg</file>
         <file>check.xpm</file>
+        <file>chevron_down.xpm</file>
+        <file>chevron_down_disabled.xpm</file>
+        <file>chevron_right.xpm</file>
         <file alias="app-icon.png">icons/pbr-material-editor-icon-256.png</file>
+        <file>shaders/vk/brdf_lut.comp.spv</file>
+        <file>shaders/vk/prefilter_env.comp.spv</file>
+        <file>shaders/vk/grid_line.vert.spv</file>
+        <file>shaders/vk/grid_line.frag.spv</file>
+        <file>shaders/vk/background.vert.spv</file>
+        <file>shaders/vk/background.frag.spv</file>
+        <file>shaders/vk/shadow.vert.spv</file>
+        <file>shaders/vk/pbr_mesh.vert.spv</file>
+        <file>shaders/vk/pbr_mesh.frag.spv</file>
+        <file>shaders/vk/post_bloom.comp.spv</file>
+        <file>shaders/vk/pathtrace_rq.comp.spv</file>
     </qresource>
 </RCC>

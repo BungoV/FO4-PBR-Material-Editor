@@ -2434,7 +2434,7 @@ void NodeInspector::showNode(const NodeGraph::Graph* graph, const QString& nodeI
             auto* row = new QWidget(m_body);
             auto* layout = new QHBoxLayout(row);
             layout->setContentsMargins(0, 0, 0, 0);
-            layout->setSpacing(5);
+            layout->setSpacing(6);
             auto* edit = new QLineEdit(current.toString(), row);
             auto* browse = new QPushButton(tr("â€¦"), row);
             browse->setFixedWidth(28);

@@ -2,6 +2,7 @@
 
 #include "materialdocument.h"
 #include "previewmesh.h"
+#include "vkpreviewrenderer.h"
 
 #include <QColor>
 #include <QFrame>
@@ -9,11 +10,8 @@
 #include <QImage>
 #include <QElapsedTimer>
 #include <QMatrix4x4>
-#include <QOpenGLBuffer>
-#include <QOpenGLWidget>
-#include <QOpenGLFramebufferObject>
-#include <QOpenGLFunctions_3_3_Core>
 #include <QStringList>
+#include <QWidget>
 
 #include <memory>
 #include <vector>
@@ -33,9 +31,6 @@ class QToolButton;
 class QSplitter;
 class QTimer;
 class QVBoxLayout;
-class QOpenGLShaderProgram;
-class QOpenGLTexture;
-class QOpenGLVertexArrayObject;
 class ColorEdit;
 
 class TexturePreviewCanvas final : public QWidget {
@@ -45,15 +40,26 @@ public:
     void showTexture(const QString& name, const QImage& image, const QColor& color, const QString& channel, const QString& error = {});
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
 private:
+    QRectF fittedBaseRect() const;
     QString m_name;
     QString m_channel = QStringLiteral("RGBA");
     QColor m_color = QColor(112, 137, 113);
     QImage m_image;
+    QImage m_isolated;
     QString m_error;
+    double m_zoom = 1.0;
+    QPointF m_pan;
+    bool m_panning = false;
+    QPointF m_lastMouse;
 };
 
-class PbrPreviewGL final : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
+class PbrPreviewGL final : public QWidget {
     Q_OBJECT
 public:
     enum class Shape { Plane, Cube, Sphere, Custom };
@@ -96,13 +102,14 @@ public:
 
     explicit PbrPreviewGL(QWidget* parent = nullptr);
     ~PbrPreviewGL() override;
-    // QOpenGLWidget's 640x480 default hint would let the canvas drive the
+    // Explicit sizeHint keeps the Vulkan preview viewport from driving the
     // main splitter wider whenever the settings box (previously the widest
     // child) is collapsed; the canvas has no natural size — it fills.
     QSize sizeHint() const override { return {300, 300}; }
     bool rendererReady() const;
     void setMaterial(const Pbr::MaterialDocument& document, const QString& textureRoot);
     void setShape(Shape shape);
+    void setSyncTextureLoading(bool sync) { m_syncTextureLoading = sync; }
     void setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, bool twoSided);
     bool loadCustomMesh(const QString& path, QString* error = nullptr);
     const PreviewMesh& mesh() const { return m_mesh; }
@@ -158,6 +165,7 @@ public:
     void setFlatTiling(int repeats);
     int flatTiling() const { return m_flatTiling; }
     void setTraceDenoise(bool enabled);
+    void setPathTraceSettings(int maxBounces, int maxSamples, float fireflyClamp);
     void setGroundEnabled(bool enabled);
     void setGridEnabled(bool enabled);
     void setFreeCamera(bool enabled);
@@ -212,9 +220,7 @@ signals:
     void maskPainted(const QPointF& uv);
 
 protected:
-    void initializeGL() override;
-    void resizeGL(int width, int height) override;
-    void paintGL() override;
+    void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -232,7 +238,6 @@ private:
         QString pbrmPath;
         QVector<int> submeshes;
         QImage baseImage, normalImage, rmaosImage, emissiveImage;
-        std::unique_ptr<QOpenGLTexture> baseTexture, normalTexture, rmaosTexture, emissiveTexture;
         bool hasBase = false, hasNormal = false, hasRmaos = false, hasEmissive = false;
         bool overrideBaseColor = true, overrideOpacity = true, overrideNormal = true;
         bool overrideEmissiveColor = true, overrideEmissiveMask = true;
@@ -250,27 +255,14 @@ private:
         QString error;
     };
     CompanionMaterial makeCompanionMaterial(const QString& pbrmPath) const;
-    void uploadCompanionTextures();
-    void applyCompanionUniforms(const CompanionMaterial& companion);
 
-    void uploadTextures();
-    void uploadMesh();
-    void uploadTexture(std::unique_ptr<QOpenGLTexture>& texture, const QImage& image, const QColor& fallback);
-    void createEnvironmentCubemap();
-    void createBrdfLut();
-    void renderShadowMap();
     QMatrix4x4 viewMatrix() const;
     QMatrix4x4 projectionMatrix() const;
     QVector3D keyDirection() const;
-    void applyCommonUniforms(QOpenGLShaderProgram& program);
     QVector3D cameraEye() const;
 
-    // Viewport aids ported from the ClaudeNifskope build: ground grid with
-    // axis directions, top-right navigation gizmo, Shift+F free camera.
-    void buildGridGeometry();
-    void drawGrid();
-    void drawMaskHighlight();
-    void drawViewportOverlays();
+    // Viewport aids: navigation gizmo, Shift+F free camera, overlays.
+    void drawViewportOverlays(QPainter& painter);
     void drawMaskPaintOverlay(QPainter& painter);
     static QImage tintedMask(const QImage& mask);
     void navGizmoLayout(QPointF& center, float& radius, float& ballRadius) const;
@@ -279,47 +271,29 @@ private:
     void drawNavGizmo(QPainter& painter);
     void freeCameraTick();
 
-    std::unique_ptr<QOpenGLShaderProgram> m_program;
-    std::unique_ptr<QOpenGLShaderProgram> m_backgroundProgram;
-    std::unique_ptr<QOpenGLShaderProgram> m_environmentPrefilterProgram;
-    std::unique_ptr<QOpenGLShaderProgram> m_brdfIntegrationProgram;
-    std::unique_ptr<QOpenGLShaderProgram> m_shadowProgram;
-    std::unique_ptr<QOpenGLVertexArrayObject> m_vao;
-    std::unique_ptr<QOpenGLVertexArrayObject> m_groundVao;
-    std::unique_ptr<QOpenGLShaderProgram> m_lineProgram;
-    std::unique_ptr<QOpenGLShaderProgram> m_bloomProgram;      // bright pass + separable blur
-    std::unique_ptr<QOpenGLShaderProgram> m_compositeProgram;  // scene + bloom
-    std::unique_ptr<QOpenGLFramebufferObject> m_sceneFbo;      // resolved scene when any post pass is on
-    std::unique_ptr<QOpenGLFramebufferObject> m_bloomFboA, m_bloomFboB; // half-res ping-pong
-    std::unique_ptr<QOpenGLShaderProgram> m_ssaoProgram;
-    std::unique_ptr<QOpenGLFramebufferObject> m_ssaoFboA, m_ssaoFboB;  // half-res AO + blur ping-pong
-    GLuint m_sceneDepthTexture = 0; // sampleable D24S8 attached to m_sceneFbo for SSAO
-    // Path-traced reference mode: mesh BVH in texture buffers, progressive
-    // 1 spp/frame accumulation in float ping-pong targets, tonemap at present.
-    std::unique_ptr<QOpenGLShaderProgram> m_traceProgram, m_presentProgram, m_denoiseProgram;
-    std::unique_ptr<QOpenGLFramebufferObject> m_accumFboA, m_accumFboB;
-    std::unique_ptr<QOpenGLFramebufferObject> m_denoiseFboA, m_denoiseFboB;
-    GLuint m_auxTextureA = 0, m_auxTextureB = 0;       // first-hit normal+distance, paired with the accum FBOs
-    GLuint m_albedoTextureA = 0, m_albedoTextureB = 0; // first-hit albedo: the denoiser filters radiance/albedo so texture detail survives
+    bool ensureVulkanReady();
+    QImage renderVulkanImage(int pixelWidth, int pixelHeight, bool forScreenshot = false);
+    void scheduleAsyncMaterialRefresh();
+
+    std::unique_ptr<VkPreviewRenderer> m_vkRenderer;
+    bool m_asyncReloadScheduled = false;
+    bool m_vulkanInitScheduled = false;
+    bool m_vkMeshDirty = true;
+    bool m_vkEnvDirty = true;
     bool m_traceDenoise = true;
-    GLuint m_bvhNodesBuffer = 0, m_bvhNodesTexture = 0;         // 2 RGBA32F texels per node
-    GLuint m_bvhTrianglesBuffer = 0, m_bvhTrianglesTexture = 0; // 8 RGBA32F texels per triangle
-    int m_bvhNodeCount = 0, m_bvhTriangleCount = 0;
+    int m_traceBounces = 4;
+    int m_traceMaxSamples = 512;
+    float m_traceFireflyClamp = 20.0f;
     bool m_bvhDirty = true;
     bool m_pathTraced = false;
     bool m_flatView = false;
     int m_flatTiling = 1;
     Shape m_shapeBeforeFlat = Shape::Sphere; // restored when leaving the flat view
+    bool m_syncTextureLoading = false;
     int m_accumSamples = 0;
     int m_traceFrame = 0;
     int m_materialGeneration = 0;
     QByteArray m_traceStateHash;
-    void uploadTraceBvh();
-    void renderPathTraced(int pixelWidth, int pixelHeight);
-    void uploadSourceComparisonTextures();
-    std::unique_ptr<QOpenGLVertexArrayObject> m_gridVao;
-    QOpenGLBuffer m_gridBuffer{QOpenGLBuffer::VertexBuffer};
-    int m_gridVertexCount = 0;
     bool m_trianglePicking = false;
     bool m_maskPaint = false;
     bool m_painting = false;          // LMB held with the brush armed
@@ -327,44 +301,18 @@ private:
     QPointF m_brushCursor{-1, -1};    // widget space, for the ring
     QImage m_maskOverlay;
     QVector<quint32> m_highlightTriangles;
-    std::unique_ptr<QOpenGLVertexArrayObject> m_highlightVao;
-    QOpenGLBuffer m_highlightIndexBuffer{QOpenGLBuffer::IndexBuffer};
-    int m_highlightIndexCount = 0;
     bool m_highlightDirty = false;
-    QOpenGLBuffer m_vertexBuffer{QOpenGLBuffer::VertexBuffer};
-    QOpenGLBuffer m_indexBuffer{QOpenGLBuffer::IndexBuffer};
-    QOpenGLBuffer m_groundVertexBuffer{QOpenGLBuffer::VertexBuffer};
-    QOpenGLBuffer m_groundIndexBuffer{QOpenGLBuffer::IndexBuffer};
-    std::unique_ptr<QOpenGLTexture> m_baseTexture;
-    std::unique_ptr<QOpenGLTexture> m_normalTexture;
-    std::unique_ptr<QOpenGLTexture> m_heightTexture;
-    std::unique_ptr<QOpenGLTexture> m_rmaosTexture;
-    std::unique_ptr<QOpenGLTexture> m_emissiveTexture;
-    std::unique_ptr<QOpenGLTexture> m_environmentTexture;
-    std::unique_ptr<QOpenGLTexture> m_prefilteredEnvironmentTexture;
-    std::unique_ptr<QOpenGLTexture> m_brdfLutTexture;
-    std::unique_ptr<QOpenGLTexture> m_fuzzLtcTexture; // 32x32 Zeltner sheen LTC fit (a_inv, b_inv, R)
-    std::unique_ptr<QOpenGLTexture> m_secondaryBaseTexture, m_secondaryNormalTexture, m_secondaryRmaosTexture;
-    std::unique_ptr<QOpenGLTexture> m_secondaryEmissiveTexture, m_layerCoverageTexture;
-    std::unique_ptr<QOpenGLTexture> m_tertiaryBaseTexture, m_tertiaryNormalTexture, m_tertiaryRmaosTexture;
-    std::unique_ptr<QOpenGLTexture> m_tertiaryEmissiveTexture, m_tertiaryCoverageTexture;
-    std::unique_ptr<QOpenGLTexture> m_gradientTexture;
-    std::unique_ptr<QOpenGLTexture> m_specialTextureArray;
-    std::unique_ptr<QOpenGLFramebufferObject> m_msaaFbo;
     int m_msaaSamples = 4;
-    int m_msaaRequested = 0; // guard against per-frame recreation when the driver clamps samples
-    std::unique_ptr<QOpenGLTexture> m_interiorTexture;
     QVector<QImage> m_interiorFaces;
     bool m_interiorEnabled = false;
     float m_interiorRoomsU = 1, m_interiorRoomsV = 1, m_interiorDepth = 1, m_interiorBrightness = 1;
     float m_interiorEmissive = 0;
     QVector2D m_interiorWindowMask{1, 0};
-    GLuint m_shadowFramebuffer = 0;
-    GLuint m_shadowDepthTexture = 0;
-    QMatrix4x4 m_shadowMatrix;
     QVector<QImage> m_environmentFaces;
     EnvironmentLight m_cachedEnvironmentLight;
-    float m_prefilteredEnvironmentMaxLod = 0;
+    QString m_environmentPath;
+    QString m_environmentTextureRoot;
+    bool m_environmentLoaded = false;
     bool m_environmentDirty = false;
     QImage m_baseImage, m_normalImage, m_heightImage, m_rmaosImage, m_emissiveImage;
     QImage m_secondaryBaseImage, m_secondaryNormalImage, m_secondaryRmaosImage, m_secondaryEmissiveImage, m_layerCoverageImage;
@@ -472,11 +420,9 @@ private:
     DebugView m_debugView = DebugView::Shaded;
     DebugView m_debugViewLeft = DebugView::Shaded; // left half of the split view
     // Converter source maps: diffuse, spec/reflectance, normal, lighting, glow.
-    std::unique_ptr<QOpenGLTexture> m_sourceTextures[5];
     QImage m_sourceImages[5];
     NativeMaterial m_nativeMaterial;
     bool m_sourceDirty = false;
-    std::unique_ptr<QOpenGLTexture> m_nodeOutputTexture;
     QImage m_nodeOutputImage;
     bool m_nodeOutputDirty = false;
     float m_debugSplit = 0.0f; // 0 = the map fills the view; else shaded left of the divider
@@ -573,7 +519,7 @@ private:
 class MaterialPreviewWidget final : public QFrame {
     Q_OBJECT
 public:
-    explicit MaterialPreviewWidget(QWidget* parent = nullptr, bool converterMode = false);
+    explicit MaterialPreviewWidget(QWidget* parent = nullptr, bool converterMode = false, const QString& initialTextureRoot = QString());
     void setTextureRoot(const QString& textureRoot);
     // Drives the render-mode combo from outside (the converter selects a graph
     // node and wants its output on the surface).
@@ -645,6 +591,7 @@ private:
     QWidget* m_viewportToolbar = nullptr;
     bool eventFilter(QObject* watched, QEvent* event) override; // keeps the overlay in the corner
     QToolButton* m_overlayDimension = nullptr;
+    QToolButton* m_overlayTile = nullptr;
     QComboBox* m_overlayChannel = nullptr;
     QComboBox* m_overlayChannelLeft = nullptr;
     SplitPicker m_splitPickerMode = SplitPicker::Views;
@@ -666,6 +613,8 @@ private:
     void captureManualLight();
     void restoreManualLight();
     QColor temperatureColor(int kelvin) const;
+    void previewSlotInput(const QString& descriptor);
+    void refreshCustomViewPickerEntries();
 
     QLabel* m_title = nullptr;
     QStackedWidget* m_stack = nullptr;
@@ -733,6 +682,9 @@ private:
     DragNumericEdit* m_ssaoStrength = nullptr;
     QCheckBox* m_pathTrace = nullptr;
     QCheckBox* m_traceDenoise = nullptr;
+    DragNumericEdit* m_traceBouncesEdit = nullptr;
+    DragNumericEdit* m_traceMaxSamplesEdit = nullptr;
+    DragNumericEdit* m_traceFireflyEdit = nullptr;
     QCheckBox* m_flatView = nullptr;
     QCheckBox* m_flatTiling = nullptr;
     QCheckBox* m_compare = nullptr;

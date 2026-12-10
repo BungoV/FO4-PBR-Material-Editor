@@ -16,6 +16,8 @@ class QDragEnterEvent;
 class QDropEvent;
 class QCompleter;
 class QFileSystemWatcher;
+class QFrame;
+class QHBoxLayout;
 class QLineEdit;
 class QTimer;
 class QListWidget;
@@ -23,7 +25,9 @@ class QListWidgetItem;
 class QMenu;
 class QStackedWidget;
 class QSplitter;
+class QTabBar;
 class QToolButton;
+class QTreeWidget;
 class QUndoStack;
 class QVBoxLayout;
 class ConvertWorkspace;
@@ -33,7 +37,8 @@ class MainWindow final : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, bool deferInitialWorkspace = false);
+    void ensureWorkspaceBuilt();
     bool openFile(const QString& fileName);
     void restoreLastSession();
     // Opens straight into the converter. Used by --converter so UI changes
@@ -77,6 +82,9 @@ private:
     int validationSeverity() const;
     void setAdvancedInterface(bool enabled);
     void setCurrentTextureCardsExpanded(bool expanded);
+    QWidget* ensurePageMaterialized(const QString& title);
+    void ensureAllPagesMaterialized();
+    void applyReadOnlyToPage(const QString& name, QWidget* page);
     void showPage(const QString& title);
     void filterCurrentPage(const QString& text);
     void refreshSearchIndex();
@@ -84,10 +92,15 @@ private:
 
     PageLayout createPage(const QString& title, const QString& description);
     QWidget* createOverviewPage();
+    QWidget* createHeaderPage();
     QWidget* createMaterialInfoPage();
     QWidget* createOverridesPage();
     QWidget* createUvPage(const QString& uvSet);
+    void showHotspotsDialog();
+    QWidget* createCompiledMapsPage();
     QWidget* createUvMappingPage();
+    QWidget* createMaterialPage();
+    QWidget* createGeometryGroupPage();
     QWidget* createShadingPage();
     QWidget* createGeometryPage();
     QWidget* createDynamicNormalsPage();
@@ -104,6 +117,9 @@ private:
     void showEditorSettings();
     void showPathRepairTool();
     void showBatchOperations();
+    void showCompileDialog();
+    void quickRecompile();
+    void decompileToSourceDialog();
 
     TextureSlotWidget* addTextureSlot(QVBoxLayout* layout, const QString& uvSet, const TextureSlotSpec& spec);
     void addGroupTitle(QVBoxLayout* layout, const QString& title);
@@ -124,6 +140,17 @@ private:
     bool saveDocument();
     bool saveDocumentAs();
     bool maybeSave();
+    bool maybeSaveTab(int index);
+    bool isCompiledReadOnly() const;
+    void syncActiveTabToList();
+    void switchToTab(int index);
+    void closeTab(int index);
+    void refreshTabBar();
+    void rebuildMaterialBrowser();
+    void updateBrowserWatcher();
+    void saveOpenTabsSession() const;
+    int findOpenTab(const QString& fileName) const;
+    ConvertWorkspace* ensureConvertWorkspace();
     void updateWindowTitle();
     void updateTextureWatcher();
     void handleWatchedTextureChanged(const QString& absolutePath);
@@ -136,12 +163,30 @@ private:
     void saveCurrentAsTemplate();
     void assignCompanionTextures(const QString& uvSet, const QString& sourceKey, const QString& absolutePath);
 
+    struct OpenTab {
+        Pbr::MaterialDocument document;
+        QString currentPage = QStringLiteral("Primary UV Textures");
+    };
+    QVector<OpenTab> m_tabs;
+    int m_activeTab = 0;
     Pbr::MaterialDocument m_document;
-    QComboBox* m_shaderCombo = nullptr;
+    QTabBar* m_documentTabs = nullptr;
+    QToolButton* m_newTabButton = nullptr;
+    QPushButton* m_compileButton = nullptr;
+    QFrame* m_compiledBanner = nullptr;
     QLineEdit* m_search = nullptr;
     QCompleter* m_searchCompleter = nullptr;
     QListWidget* m_navigation = nullptr;
+    QFrame* m_navBar = nullptr;
+    QHBoxLayout* m_navBarLayout = nullptr;
+    QMap<QString, QToolButton*> m_navButtons;
     QStackedWidget* m_pages = nullptr;
+    QTreeWidget* m_materialBrowser = nullptr;
+    QLineEdit* m_browserFilter = nullptr;
+    QLabel* m_browserRootLabel = nullptr;
+    QString m_browserRoot;
+    QFileSystemWatcher* m_browserWatcher = nullptr;
+    QTimer* m_browserReloadTimer = nullptr;
     MaterialPreviewWidget* m_preview = nullptr;
     QSplitter* m_splitter = nullptr;
     QStackedWidget* m_workspaceStack = nullptr;
@@ -150,6 +195,8 @@ private:
     QWidget* m_workspaceModeSeparator = nullptr;
     bool m_converterAvailable = false;
     QMap<QString, QWidget*> m_pageByName;
+    QMap<QString, std::function<QWidget*()>> m_pageFactories;
+    bool m_searchIndexDirty = true;
     QMap<QString, QPair<QString, QString>> m_searchTargets;
     QString m_currentPage;
     QString m_recentDirectory;

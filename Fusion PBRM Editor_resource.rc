@@ -1,6 +1,6 @@
 #include <windows.h>
 
-IDI_ICON1	ICON	"E:/Projects/FusionShaders/wt-pbrmed-openpbr1/resources/icons/pbr-material-editor.ico"
+IDI_ICON1	ICON	"E:/Projects/FusionShaders/PBRMaterialEditorQt/resources/icons/pbr-material-editor.ico"
 
 VS_VERSION_INFO VERSIONINFO
 	FILEVERSION 0,0,0,0

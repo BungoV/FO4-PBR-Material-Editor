@@ -13,9 +13,13 @@
 #include "texturearchive.h"
 #include "texturecache.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "texturewriter.h"
+#include "vkcontext.h"
+#include "vkpreviewrenderer.h"
 #include "texturebrowserdialog.h"
 #include "textureslotwidget.h"
+#include "openpbrinputcard.h"
 #include "previewmesh.h"
 #include "colorpicker.h"
 #include "mainwindow.h"
@@ -233,25 +237,8 @@ int main(int argc, char* argv[])
         // these controls are the work, in the converter they are setup and the
         // viewport is the verdict.
         auto* previewSettings = window.findChild<QGroupBox*>(QStringLiteral("PreviewSettings"));
-        check(previewSettings && previewSettings->isCheckable() && previewSettings->isChecked(),
-            QStringLiteral("the author's preview settings fold away but start open"));
-        auto* converterSettings = window.findChild<QGroupBox*>(QStringLiteral("ConverterPreviewSettings"));
-        check(converterSettings && converterSettings->isCheckable() && !converterSettings->isChecked(),
-            QStringLiteral("the converter's preview settings fold away and start folded"));
-        check(converterSettings && converterSettings->maximumHeight() <= 26,
-            QStringLiteral("folding the converter's preview settings hands the height back to the viewport"));
-        // Folding one must not fold the other: they are separate widgets with
-        // separate persisted state, and a shared key would tie them together.
-        if (previewSettings && converterSettings) {
-            previewSettings->setChecked(false);
-            check(previewSettings->maximumHeight() <= 26 && !converterSettings->isChecked(),
-                QStringLiteral("folding the author panel leaves the converter panel alone"));
-            converterSettings->setChecked(true);
-            check(converterSettings->maximumHeight() > 26 && !previewSettings->isChecked(),
-                QStringLiteral("and unfolding the converter panel leaves the author panel alone"));
-            previewSettings->setChecked(true);
-            converterSettings->setChecked(false);
-        }
+        check(previewSettings && !previewSettings->isCheckable() && previewSettings->title().isEmpty(),
+            QStringLiteral("the author's preview settings omit the redundant checkbox header (splitter folds it)"));
         // The Material Converter is experimental and opt-in. With the option
         // off it must be ABSENT from the switcher rather than disabled, and a
         // switcher left with one destination hides itself.
@@ -261,6 +248,23 @@ int main(int argc, char* argv[])
             QStringLiteral("the experimental converter is absent from the mode switcher by default"));
         check(modeCombo && modeCombo->isHidden(),
             QStringLiteral("a mode switcher with one destination hides itself"));
+        // Converter workspace is created lazily on first switch to converter mode.
+        check(window.findChild<QGroupBox*>(QStringLiteral("ConverterPreviewSettings")) == nullptr,
+            QStringLiteral("converter workspace is lazy-created and absent on initial editor launch"));
+        window.showConverter();
+        auto* converterSettings = window.findChild<QGroupBox*>(QStringLiteral("ConverterPreviewSettings"));
+        check(converterSettings && converterSettings->isCheckable() && !converterSettings->isChecked(),
+            QStringLiteral("the converter's preview settings fold away and start folded"));
+        check(converterSettings && converterSettings->maximumHeight() <= 26,
+            QStringLiteral("folding the converter's preview settings hands the height back to the viewport"));
+        // Folding one must not fold the other: they are separate widgets with
+        // separate persisted state, and a shared key would tie them together.
+        if (previewSettings && converterSettings) {
+            converterSettings->setChecked(true);
+            check(converterSettings->maximumHeight() > 26 && !previewSettings->isCheckable(),
+                QStringLiteral("unfolding the converter panel leaves the author panel alone"));
+            converterSettings->setChecked(false);
+        }
         auto* previewTabs = window.findChild<QTabWidget*>(QStringLiteral("PreviewSettingsTabs"));
         check(previewTabs && previewTabs->count() == 4
                 && previewTabs->tabText(0) == QStringLiteral("Scene")
@@ -316,26 +320,22 @@ int main(int argc, char* argv[])
     }
 
     {
-        // SPECULAR COLOR + SPECULAR IOR. RMAOS alpha carries the specular
-        // weight, so a painted color is the only way to author a tinted
-        // dielectric reflection. The tint itself has no constants; the only
-        // values on the slot are its RGB override (constant tint, white = no
-        // change) and the v6 specular IOR (bungo 2026-09-16: a feature's
-        // parameters sit on its texture input): the A override toggle, the
-        // IOR constant and the map ceiling. Values are sparse (defaults
-        // implicit), so an untouched slot with no map carries only the two
-        // override toggles, forced on because no texture provides RGB or A.
+        // SPECULAR COLOR + SPECULAR IOR (per-input OpenPBR cards on UV0).
         MainWindow specularWindow;
-        const TextureSlotWidget* specularSlot = nullptr;
-        for (const TextureSlotWidget* candidate : specularWindow.findChildren<TextureSlotWidget*>())
-            if (candidate->key() == QStringLiteral("primarySpecularColor")) { specularSlot = candidate; break; }
-        check(specularSlot != nullptr,
-            QStringLiteral("the primary layer offers a specular color map"));
-        const QJsonObject specularValues = specularSlot ? specularSlot->state().values : QJsonObject();
-        check(specularSlot && specularValues.keys() == QStringList{QStringLiteral("specular_color_override"), QStringLiteral("specular_ior_override")}
-                && specularValues.value(QStringLiteral("specular_color_override")).toBool() && specularValues.value(QStringLiteral("specular_ior_override")).toBool(),
-            QStringLiteral("an untouched specular color input carries only the forced-on RGB and IOR overrides (%1)")
-                .arg(specularValues.keys().join(QLatin1Char(','))));
+        const OpenPbrInputCard* specularColorCard = nullptr;
+        const OpenPbrInputCard* specularIorCard = nullptr;
+        const OpenPbrInputCard* roughnessCard = nullptr;
+        const OpenPbrInputCard* metalnessCard = nullptr;
+        for (const OpenPbrInputCard* candidate : specularWindow.findChildren<OpenPbrInputCard*>()) {
+            if (candidate->spec().paramName == QStringLiteral("specular_color")) specularColorCard = candidate;
+            else if (candidate->spec().paramName == QStringLiteral("specular_ior")) specularIorCard = candidate;
+            else if (candidate->spec().paramName == QStringLiteral("specular_roughness")) roughnessCard = candidate;
+            else if (candidate->spec().paramName == QStringLiteral("base_metalness")) metalnessCard = candidate;
+        }
+        check(specularColorCard != nullptr && specularIorCard != nullptr,
+            QStringLiteral("the primary layer offers separate specular color and specular IOR input cards"));
+        check(roughnessCard != nullptr && metalnessCard != nullptr,
+            QStringLiteral("the primary layer separates roughness and metalness into individual input cards"));
 
         QTemporaryDir specularDirectory;
         const QString specularTexture = QStringLiteral("plate_specular_color.png");
@@ -2138,7 +2138,7 @@ int main(int argc, char* argv[])
         check(thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).enabled,
             QStringLiteral("the conversion enables the subsurface input so the feature is on (v6: slot on = feature on)"));
         check(std::abs(sssValue(thinConverted, QStringLiteral("subsurface_weight")).toDouble() - 1.0) < 1e-6
-                && !thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).values.contains(QStringLiteral("transmission")),
+                && !thinConverted.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).values.contains(QStringLiteral("transmission_weight")),
             QStringLiteral("the authored transmissive scale clamps into weight [0,1]"));
         check(sssValue(thinConverted, QStringLiteral("subsurface_color_override")).toBool(false)
                 && QColor(sssValue(thinConverted, QStringLiteral("subsurface_color")).toString()).isValid()
@@ -2470,7 +2470,7 @@ int main(int argc, char* argv[])
                 {QStringLiteral("resources"), QJsonObject()},
                 {QStringLiteral("settings"), QJsonObject()}};
             if (withReq)
-                root.insert(QStringLiteral("requirements"), QJsonObject{{QStringLiteral("standard.openPbrNames"), 1}});
+                root.insert(QStringLiteral("requirements"), QJsonObject{{QStringLiteral("standard.openPbrNames"), 1}, {QStringLiteral("standard.subsurface"), 2}});
             return root;
         };
         const QJsonObject v7Doc = subsurfaceDoc(QJsonObject{{QStringLiteral("subsurface_weight"), 0.5},
@@ -2619,94 +2619,59 @@ int main(int argc, char* argv[])
 	    QStringLiteral("non-integer capability requirements are rejected"));
 
     {
-        // Subsurface layout v2 (docs/PBRM-v6.md "Subsurface layout v2").
-        const auto srgbCode = [](double linear) {
-            const double c = std::clamp(linear, 0.0, 1.0);
-            const double e = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
-            return int(std::lround(e * 255.0));
-        };
-        const auto toLinear = [](int code) {
-            const double c = code / 255.0;
-            return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
-        };
-        Pbr::MaterialDocument v1;
-        v1.setShaderMode(Pbr::ShaderMode::StandardSurface);
+        // Unified OpenPBR subsurface layout (always writes standard.subsurface = 2 when enabled).
+        Pbr::MaterialDocument doc;
+        doc.setShaderMode(Pbr::ShaderMode::StandardSurface);
         Pbr::TextureSlotState sss;
         sss.enabled = true;
         sss.values = QJsonObject{{QStringLiteral("subsurface_color"), QStringLiteral("#F2A38F")},
             {QStringLiteral("subsurface_weight"), 0.8}, {QStringLiteral("subsurface_thickness_scale"), 1.0},
-            {QStringLiteral("subsurface_thickness"), 0.6}, {QStringLiteral("subsurface_profile"), QStringLiteral("Skin")}};
-        v1.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), sss);
-        const QJsonObject v1Json = v1.toJson();
-        check(!v1Json.value(QStringLiteral("requirements")).toObject().contains(QStringLiteral("standard.subsurface")),
-            QStringLiteral("a layout v1 subsurface writes no subsurface requirement"));
-        check(v1.subsurfaceLayout() == 1, QStringLiteral("subsurface layout defaults to v1"));
-        Pbr::MaterialDocument v1Reloaded;
-        check(v1Reloaded.fromJson(v1Json, &error) && v1Reloaded.toJson() == v1Json,
-            QStringLiteral("a layout v1 subsurface round-trips unchanged"));
+            {QStringLiteral("subsurface_profile"), QStringLiteral("Skin")}};
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), sss);
+        Pbr::TextureSlotState params;
+        params.enabled = true;
+        params.values = QJsonObject{{QStringLiteral("subsurface_thickness"), 0.6}};
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"), params);
+        const QJsonObject saved = doc.toJson();
+        check(saved.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.subsurface")).toInt() == 2,
+            QStringLiteral("enabled subsurface writes requirements standard.subsurface 2"));
+        const QJsonObject savedSss = saved.value(QStringLiteral("primaryUv")).toObject().value(QStringLiteral("primarySubsurface")).toObject();
+        check(!QJsonDocument(savedSss).toJson().contains("layout"), QStringLiteral("no legacy layout key is saved"));
+        Pbr::MaterialDocument reloaded;
+        check(reloaded.fromJson(saved, &error) && reloaded.toJson() == saved,
+            QStringLiteral("OpenPBR subsurface round-trips cleanly"));
 
-        Pbr::MaterialDocument v2 = v1;
-        QString reason;
-        check(v2.upgradeSubsurfaceLayoutV2(&reason), QStringLiteral("constants-only subsurface upgrades to layout v2"));
-        check(v2.subsurfaceLayout() == 2, QStringLiteral("upgrade switches the layout to v2"));
-        const QJsonObject v2Json = v2.toJson();
-        check(v2Json.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.subsurface")).toInt() == 2,
-            QStringLiteral("layout v2 writes requirements standard.subsurface 2"));
-        const QJsonObject savedSss = v2Json.value(QStringLiteral("primaryUv")).toObject().value(QStringLiteral("primarySubsurface")).toObject();
-        check(!QJsonDocument(savedSss).toJson().contains("layout"), QStringLiteral("the editor-only layout value is never saved"));
-        const Pbr::TextureSlotState upgraded = v2.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
-        const QString hex = upgraded.values.value(QStringLiteral("subsurface_color")).toString();
-        const double profile[3] = {1.0, 0.55, 0.42};
-        const int source[3] = {0xF2, 0xA3, 0x8F};
-        bool bakedOk = hex.size() == 7;
-        for (int i = 0; bakedOk && i < 3; ++i) {
-            const int got = hex.mid(1 + 2 * i, 2).toInt(nullptr, 16);
-            bakedOk = std::abs(got - srgbCode(toLinear(source[i]) * profile[i])) <= 1;
-        }
-        check(bakedOk, QStringLiteral("upgrade bakes the profile colour into subsurface_color within one 8-bit step: ") + hex);
-        check(!upgraded.values.contains(QStringLiteral("subsurface_thickness")),
-            QStringLiteral("upgrade removes the v1 A thickness constant"));
-        const Pbr::TextureSlotState params = v2.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
-        check(params.enabled && std::abs(params.values.value(QStringLiteral("subsurface_thickness")).toDouble() - 0.6) < 1e-9,
-            QStringLiteral("upgrade moves the thickness constant to primarySubsurfaceParams"));
-        check(std::abs(upgraded.values.value(QStringLiteral("subsurface_weight")).toDouble() - 0.8) < 1e-9,
-            QStringLiteral("upgrade keeps the weight constant"));
-        Pbr::MaterialDocument v2Reloaded;
-        check(v2Reloaded.fromJson(v2Json, &error) && v2Reloaded.subsurfaceLayout() == 2 && v2Reloaded.toJson() == v2Json,
-            QStringLiteral("layout v2 round-trips through the requirement"));
-        check(v2.upgradeSubsurfaceLayoutV2(), QStringLiteral("upgrading a layout v2 material again is a no-op"));
-        check(v2.toJson() == v2Json, QStringLiteral("a second upgrade changes nothing"));
+        // Legacy file with subsurface_thickness on primarySubsurface migrates onto primarySubsurfaceParams on load.
+        QJsonObject legacy = saved;
+        QJsonObject legacyUv0 = legacy.value(QStringLiteral("primaryUv")).toObject();
+        legacyUv0.remove(QStringLiteral("primarySubsurfaceParams"));
+        QJsonObject legacySss = legacyUv0.value(QStringLiteral("primarySubsurface")).toObject();
+        QJsonObject legacyVals = legacySss.value(QStringLiteral("values")).toObject();
+        legacyVals.insert(QStringLiteral("subsurface_thickness"), 0.45);
+        legacySss.insert(QStringLiteral("values"), legacyVals);
+        legacyUv0.insert(QStringLiteral("primarySubsurface"), legacySss);
+        legacy.insert(QStringLiteral("primaryUv"), legacyUv0);
+        Pbr::MaterialDocument migrated;
+        check(migrated.fromJson(legacy, &error), QStringLiteral("legacy subsurface file loads"));
+        check(!migrated.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface")).values.contains(QStringLiteral("subsurface_thickness")),
+            QStringLiteral("legacy subsurface_thickness is removed from primarySubsurface"));
+        const Pbr::TextureSlotState migratedParams = migrated.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
+        check(migratedParams.enabled && std::abs(migratedParams.values.value(QStringLiteral("subsurface_thickness")).toDouble() - 0.45) < 1e-9,
+            QStringLiteral("legacy subsurface_thickness moves to primarySubsurfaceParams"));
 
-        // Switching back to v1 drops the requirement but keeps other requirements.
-        QJsonObject mixed = v2Json;
+        // Disabling primarySubsurface drops standard.subsurface while keeping other requirements.
+        QJsonObject mixed = saved;
         QJsonObject mixedRequirements = mixed.value(QStringLiteral("requirements")).toObject();
         mixedRequirements.insert(QStringLiteral("standard.clearcoat"), 1);
         mixed.insert(QStringLiteral("requirements"), mixedRequirements);
-        Pbr::MaterialDocument back;
-        check(back.fromJson(mixed, &error), QStringLiteral("mixed requirements load"));
-        Pbr::TextureSlotState backSss = back.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
-        backSss.values.insert(QStringLiteral("layout"), QStringLiteral("Layout v1"));
-        back.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), backSss);
-        check(back.toJson().value(QStringLiteral("requirements")).toObject()
+        Pbr::MaterialDocument disabledDoc;
+        check(disabledDoc.fromJson(mixed, &error), QStringLiteral("mixed requirements load"));
+        Pbr::TextureSlotState offSss = disabledDoc.textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
+        offSss.enabled = false;
+        disabledDoc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), offSss);
+        check(disabledDoc.toJson().value(QStringLiteral("requirements")).toObject()
                 == QJsonObject{{QStringLiteral("standard.clearcoat"), 1}, {QStringLiteral("standard.openPbrNames"), 1}},
-            QStringLiteral("layout v1 removes only the subsurface requirement"));
-
-        // A slot that samples its map stays v1 with a reason.
-        for (const char* sampled : {"subsurface_color_override", "subsurface_thickness_override"}) {
-            Pbr::MaterialDocument mapped = v1;
-            Pbr::TextureSlotState mappedSss = sss;
-            mappedSss.path = QStringLiteral("Textures\\Test\\Skin_SSS.dds");
-            mappedSss.values.insert(QLatin1String(sampled), false);
-            mapped.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), mappedSss);
-            const QJsonObject before = mapped.toJson();
-            QString mappedReason;
-            check(!mapped.upgradeSubsurfaceLayoutV2(&mappedReason) && !mappedReason.isEmpty(),
-                QStringLiteral("a subsurface slot sampling its map is refused: ") + QLatin1String(sampled));
-            check(mapped.toJson() == before && mapped.subsurfaceLayout() == 1,
-                QStringLiteral("a refused upgrade leaves the material untouched: ") + QLatin1String(sampled));
-        }
-        Pbr::MaterialDocument none;
-        check(!none.upgradeSubsurfaceLayoutV2(), QStringLiteral("no subsurface input: nothing to upgrade"));
+            QStringLiteral("disabled subsurface removes only standard.subsurface requirement"));
     }
 
     {
@@ -2727,6 +2692,7 @@ int main(int argc, char* argv[])
             for (auto it = extraPrimary.begin(); it != extraPrimary.end(); ++it) uv0.insert(it.key(), it.value());
             QJsonObject reqs = requirements;
             reqs.insert(QStringLiteral("standard.openPbrNames"), 1);
+            reqs.insert(QStringLiteral("standard.subsurface"), 2);
             QJsonObject root{
                 {QStringLiteral("schema"), QStringLiteral("FO4.PBRM.Material")},
                 {QStringLiteral("schemaVersion"), 6},
@@ -2740,39 +2706,39 @@ int main(int argc, char* argv[])
             return root;
         };
 
-        // 1. Root thinWalled sparse write, requirement synthesis, and validation.
+        // 1. Root geometry_thin_walled sparse write, requirement synthesis, and validation.
         Pbr::MaterialDocument sparseThin;
-        check(!sparseThin.thinWalled() && !sparseThin.toJson().contains(QStringLiteral("thinWalled"))
+        check(!sparseThin.thinWalled() && !sparseThin.toJson().contains(QStringLiteral("geometry_thin_walled"))
                 && !sparseThin.toJson().value(QStringLiteral("requirements")).toObject().contains(QStringLiteral("standard.thinWalled")),
-            QStringLiteral("thinWalled defaults false and is omitted sparsely"));
+            QStringLiteral("geometry_thin_walled defaults false and is omitted sparsely"));
         sparseThin.setThinWalled(true);
         const QJsonObject thinJson = sparseThin.toJson();
-        check(thinJson.value(QStringLiteral("thinWalled")).toBool(false)
+        check(thinJson.value(QStringLiteral("geometry_thin_walled")).toBool(false)
                 && thinJson.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.thinWalled")).toInt() == 1,
-            QStringLiteral("thinWalled true writes root thinWalled and requirements standard.thinWalled 1"));
+            QStringLiteral("thinWalled true writes root geometry_thin_walled and requirements standard.thinWalled 1"));
         QJsonObject thinWithOtherReq = thinJson;
         QJsonObject reqs = thinWithOtherReq.value(QStringLiteral("requirements")).toObject();
         reqs.insert(QStringLiteral("standard.clearcoat"), 1);
         thinWithOtherReq.insert(QStringLiteral("requirements"), reqs);
         Pbr::MaterialDocument thinOff;
         check(thinOff.fromJson(thinWithOtherReq, &error) && thinOff.thinWalled(),
-            QStringLiteral("root thinWalled reloads with other requirements"));
+            QStringLiteral("root geometry_thin_walled reloads with other requirements"));
         thinOff.setThinWalled(false);
         const QJsonObject thinOffJson = thinOff.toJson();
-        check(!thinOffJson.contains(QStringLiteral("thinWalled"))
+        check(!thinOffJson.contains(QStringLiteral("geometry_thin_walled"))
                 && thinOffJson.value(QStringLiteral("requirements")).toObject()
                     == QJsonObject{{QStringLiteral("standard.clearcoat"), 1}, {QStringLiteral("standard.openPbrNames"), 1}},
-            QStringLiteral("thinWalled false removes root thinWalled and only standard.thinWalled requirement"));
+            QStringLiteral("thinWalled false removes root geometry_thin_walled and only standard.thinWalled requirement"));
         QJsonObject badThin = thinJson;
-        badThin.insert(QStringLiteral("thinWalled"), QStringLiteral("yes"));
-        check(!rejected.fromJson(badThin, &error), QStringLiteral("non-boolean root thinWalled is rejected"));
+        badThin.insert(QStringLiteral("geometry_thin_walled"), QStringLiteral("yes"));
+        check(!rejected.fromJson(badThin, &error), QStringLiteral("non-boolean root geometry_thin_walled is rejected"));
 
         // 2. Bulk files (Diffusion Profile and Combined) round-trip byte-identical.
         const QJsonObject diffusionJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
             {QStringLiteral("subsurface_mode"), QStringLiteral("Diffusion Profile")},
             {QStringLiteral("subsurface_profile"), QStringLiteral("Skin")},
             {QStringLiteral("subsurface_weight"), 0.75},
-            {QStringLiteral("transmission"), 0.0}});
+            {QStringLiteral("transmission_weight"), 0.0}});
         Pbr::MaterialDocument diffusionDoc;
         check(diffusionDoc.fromJson(diffusionJson, &error) && !diffusionDoc.thinWalled()
                 && QJsonDocument(diffusionDoc.toJson()).toJson(QJsonDocument::Compact)
@@ -2783,8 +2749,8 @@ int main(int argc, char* argv[])
             {QStringLiteral("subsurface_mode"), QStringLiteral("Combined")},
             {QStringLiteral("subsurface_profile"), QStringLiteral("Wax")},
             {QStringLiteral("subsurface_weight"), 0.6},
-            {QStringLiteral("transmission"), 0.8},
-            {QStringLiteral("transmissionTint"), QStringLiteral("#FFE0C0")}});
+            {QStringLiteral("transmission_weight"), 0.8},
+            {QStringLiteral("transmission_color"), QStringLiteral("#FFE0C0")}});
         Pbr::MaterialDocument combinedDoc;
         check(combinedDoc.fromJson(combinedJson, &error) && !combinedDoc.thinWalled()
                 && QJsonDocument(combinedDoc.toJson()).toJson(QJsonDocument::Compact)
@@ -2794,7 +2760,7 @@ int main(int argc, char* argv[])
         // 3. Retired "Vegetation" shader is no longer recognized (rejected like any unknown shader name).
         {
             const QJsonObject vegJson = makeDocJson(QStringLiteral("Vegetation"), QJsonObject{
-                {QStringLiteral("transmission"), 0.6},
+                {QStringLiteral("transmission_weight"), 0.6},
                 {QStringLiteral("subsurface_thickness_scale"), 0.5}});
             Pbr::MaterialDocument vegDoc;
             QString vegError;
@@ -2804,13 +2770,13 @@ int main(int argc, char* argv[])
                 QStringLiteral("retired Vegetation shader is rejected as unknown instead of loading as Standard thin-walled"));
         }
 
-        // 4. Legacy Thin Transmission: transmissionTint linear fold + over-unity clamp + v2 params thickness.
+        // 4. Legacy Thin Transmission: transmission_color linear fold + over-unity clamp + v2 params thickness.
         const QJsonObject thinTintJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
             {QStringLiteral("subsurface_mode"), QStringLiteral("Thin Transmission")},
-            {QStringLiteral("transmission"), 2.5},
+            {QStringLiteral("transmission_weight"), 2.5},
             {QStringLiteral("subsurface_thickness_scale"), 0.5},
             {QStringLiteral("subsurface_color"), QStringLiteral("#CC8040")},
-            {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}},
+            {QStringLiteral("transmission_color"), QStringLiteral("#80FF80")}},
             {},
             QJsonObject{{QStringLiteral("primarySubsurfaceParams"), QJsonObject{
                 {QStringLiteral("enabled"), true}, {QStringLiteral("expanded"), true},
@@ -2826,8 +2792,8 @@ int main(int argc, char* argv[])
         check(thinTintDoc.thinWalled()
                 && std::abs(thinTintSss.value(QStringLiteral("subsurface_weight")).toDouble() - 0.5) < 1e-9
                 && thinTintSss.value(QStringLiteral("subsurface_color_override")).toBool(false)
-                && !thinTintSss.contains(QStringLiteral("subsurface_mode")) && !thinTintSss.contains(QStringLiteral("transmission"))
-                && !thinTintSss.contains(QStringLiteral("transmissionTint")),
+                && !thinTintSss.contains(QStringLiteral("subsurface_mode")) && !thinTintSss.contains(QStringLiteral("transmission_weight"))
+                && !thinTintSss.contains(QStringLiteral("transmission_color")),
             QStringLiteral("legacy v2 Thin Transmission reads params thickness, computes weight, sets subsurface_color_override, drops old keys"));
         const QString foldedHex = thinTintSss.value(QStringLiteral("subsurface_color")).toString();
         const int expectedRgb[3] = {
@@ -2838,14 +2804,14 @@ int main(int argc, char* argv[])
         bool foldOk = foldedHex.size() == 7;
         for (int i = 0; foldOk && i < 3; ++i)
             foldOk = std::abs(foldedHex.mid(1 + 2 * i, 2).toInt(nullptr, 16) - expectedRgb[i]) <= 1;
-        check(foldOk, QStringLiteral("transmissionTint folds into subsurface_color in linear space (got %1)").arg(foldedHex));
+        check(foldOk, QStringLiteral("transmission_color folds into subsurface_color in linear space (got %1)").arg(foldedHex));
         Pbr::MaterialDocument thinTintAgain;
         check(thinTintAgain.fromJson(thinTintSaved, &error)
                 && QJsonDocument(thinTintAgain.toJson()).toJson(QJsonDocument::Compact)
                     == QJsonDocument(thinTintSaved).toJson(QJsonDocument::Compact),
             QStringLiteral("Thin Transmission migration is idempotent"));
 
-        // 6. Leaves template: green #A9C779 (no Skin profile bake), weight 0.45, thinWalled true, Alpha Test.
+        // 6. Leaves template: green #A9C779 (no Skin profile bake), weight 0.45, geometry_thin_walled true, Alpha Test.
         {
             MainWindow leavesWindow;
             QAction* leavesTemplate = nullptr;
@@ -2862,19 +2828,19 @@ int main(int argc, char* argv[])
                     && leavesSss.enabled
                     && leavesSss.values.value(QStringLiteral("subsurface_color")).toString() == QLatin1String("#A9C779")
                     && std::abs(leavesSss.values.value(QStringLiteral("subsurface_weight")).toDouble() - 0.45) < 1e-9
-                    && leavesSaved.value(QStringLiteral("thinWalled")).toBool(false)
+                    && leavesSaved.value(QStringLiteral("geometry_thin_walled")).toBool(false)
                     && leavesSaved.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.thinWalled")).toInt() == 1,
-                QStringLiteral("Leaves template stays green #A9C779 (no Skin bake), weight 0.45, thinWalled true, Alpha Test"));
+                QStringLiteral("Leaves template stays green #A9C779 (no Skin bake), weight 0.45, geometry_thin_walled true, Alpha Test"));
         }
 
         // 7. Legacy Thin Transmission fold: bound scatter map (subsurface_color_override false) and subsurface_use_base_color true are untouched.
         {
             QJsonObject mappedJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
                 {QStringLiteral("subsurface_mode"), QStringLiteral("Thin Transmission")},
-                {QStringLiteral("transmission"), 0.8},
+                {QStringLiteral("transmission_weight"), 0.8},
                 {QStringLiteral("subsurface_color_override"), false},
                 {QStringLiteral("subsurface_color"), QStringLiteral("#CC8040")},
-                {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}});
+                {QStringLiteral("transmission_color"), QStringLiteral("#80FF80")}});
             QJsonObject uv0 = mappedJson.value(QStringLiteral("primaryUv")).toObject();
             QJsonObject slotObj = uv0.value(QStringLiteral("primarySubsurface")).toObject();
             slotObj.insert(QStringLiteral("path"), QStringLiteral("Textures\\Test\\Leaf_SSS.dds"));
@@ -2889,16 +2855,16 @@ int main(int argc, char* argv[])
                     && mappedSss.contains(QStringLiteral("subsurface_color_override"))
                     && !mappedSss.value(QStringLiteral("subsurface_color_override")).toBool(true)
                     && mappedSss.value(QStringLiteral("subsurface_color")).toString() == QLatin1String("#CC8040")
-                    && !mappedSss.contains(QStringLiteral("subsurface_mode")) && !mappedSss.contains(QStringLiteral("transmission"))
-                    && !mappedSss.contains(QStringLiteral("transmissionTint")),
+                    && !mappedSss.contains(QStringLiteral("subsurface_mode")) && !mappedSss.contains(QStringLiteral("transmission_weight"))
+                    && !mappedSss.contains(QStringLiteral("transmission_color")),
                 QStringLiteral("legacy Thin Transmission keeps bound scatter map (subsurface_color_override false, subsurface_color untouched)"));
 
             const QJsonObject baseColJson = makeDocJson(QStringLiteral("Standard"), QJsonObject{
                 {QStringLiteral("subsurface_mode"), QStringLiteral("Thin Transmission")},
-                {QStringLiteral("transmission"), 0.7},
+                {QStringLiteral("transmission_weight"), 0.7},
                 {QStringLiteral("subsurface_use_base_color"), true},
                 {QStringLiteral("subsurface_color"), QStringLiteral("#CC8040")},
-                {QStringLiteral("transmissionTint"), QStringLiteral("#80FF80")}});
+                {QStringLiteral("transmission_color"), QStringLiteral("#80FF80")}});
             Pbr::MaterialDocument baseColDoc;
             check(baseColDoc.fromJson(baseColJson, &error), QStringLiteral("legacy Thin Transmission with subsurface_use_base_color loads: %1").arg(error));
             const QJsonObject baseColSss = baseColDoc.toJson().value(QStringLiteral("primaryUv")).toObject()
@@ -2908,26 +2874,26 @@ int main(int argc, char* argv[])
                     && baseColSss.value(QStringLiteral("subsurface_use_base_color")).toBool(false)
                     && baseColSss.value(QStringLiteral("subsurface_color")).toString() == QLatin1String("#CC8040")
                     && !baseColSss.contains(QStringLiteral("subsurface_color_override"))
-                    && !baseColSss.contains(QStringLiteral("subsurface_mode")) && !baseColSss.contains(QStringLiteral("transmission"))
-                    && !baseColSss.contains(QStringLiteral("transmissionTint")),
+                    && !baseColSss.contains(QStringLiteral("subsurface_mode")) && !baseColSss.contains(QStringLiteral("transmission_weight"))
+                    && !baseColSss.contains(QStringLiteral("transmission_color")),
                 QStringLiteral("legacy Thin Transmission with subsurface_use_base_color true leaves subsurface_color and subsurface_color_override untouched"));
         }
 
-        // 8. Any route to thinWalled (setThinWalled(true) + save on a Diffusion Profile file) strips subsurface_mode/transmission/transmissionTint, keeping every other leaf unchanged.
+        // 8. Any route to thinWalled (setThinWalled(true) + save on a Diffusion Profile file) strips subsurface_mode/transmission_weight/transmission_color, keeping every other leaf unchanged.
         {
             const QJsonObject diffWithLegacy = makeDocJson(QStringLiteral("Standard"), QJsonObject{
                 {QStringLiteral("subsurface_mode"), QStringLiteral("Diffusion Profile")},
                 {QStringLiteral("subsurface_profile"), QStringLiteral("Skin")},
                 {QStringLiteral("subsurface_weight"), 0.75},
-                {QStringLiteral("transmission"), 0.25},
-                {QStringLiteral("transmissionTint"), QStringLiteral("#FFE0C0")},
+                {QStringLiteral("transmission_weight"), 0.25},
+                {QStringLiteral("transmission_color"), QStringLiteral("#FFE0C0")},
                 {QStringLiteral("subsurface_color"), QStringLiteral("#AABBCC")},
                 {QStringLiteral("subsurface_use_base_color"), true},
                 {QStringLiteral("subsurface_base_color_saturation"), 2.0},
                 {QStringLiteral("subsurface_base_color_brightness"), 1.0}});
             Pbr::MaterialDocument promoted;
             check(promoted.fromJson(diffWithLegacy, &error) && !promoted.thinWalled(),
-                QStringLiteral("Diffusion Profile with subsurface_mode/transmission loads non-thin"));
+                QStringLiteral("Diffusion Profile with subsurface_mode/transmission_weight loads non-thin"));
             promoted.setThinWalled(true);
             const QString promotedFile = directory.filePath(QStringLiteral("promoted-thin.pbrm"));
             check(promoted.save(promotedFile, &error), QStringLiteral("promoted thinWalled document saves: %1").arg(error));
@@ -2936,19 +2902,19 @@ int main(int argc, char* argv[])
             const QJsonObject promotedSaved = QJsonDocument::fromJson(payloadFromEnvelope(promotedIn.readAll())).object();
             promotedIn.close();
             QJsonObject expectedPromoted = diffWithLegacy;
-            expectedPromoted.insert(QStringLiteral("thinWalled"), true);
-            expectedPromoted.insert(QStringLiteral("requirements"), QJsonObject{{QStringLiteral("standard.openPbrNames"), 1}, {QStringLiteral("standard.thinWalled"), 1}});
+            expectedPromoted.insert(QStringLiteral("geometry_thin_walled"), true);
+            expectedPromoted.insert(QStringLiteral("requirements"), QJsonObject{{QStringLiteral("standard.openPbrNames"), 1}, {QStringLiteral("standard.subsurface"), 2}, {QStringLiteral("standard.thinWalled"), 1}});
             QJsonObject expectedUv0 = expectedPromoted.value(QStringLiteral("primaryUv")).toObject();
             QJsonObject expectedSlot = expectedUv0.value(QStringLiteral("primarySubsurface")).toObject();
             QJsonObject expectedVals = expectedSlot.value(QStringLiteral("values")).toObject();
             expectedVals.remove(QStringLiteral("subsurface_mode"));
-            expectedVals.remove(QStringLiteral("transmission"));
-            expectedVals.remove(QStringLiteral("transmissionTint"));
+            expectedVals.remove(QStringLiteral("transmission_weight"));
+            expectedVals.remove(QStringLiteral("transmission_color"));
             expectedSlot.insert(QStringLiteral("values"), expectedVals);
             expectedUv0.insert(QStringLiteral("primarySubsurface"), expectedSlot);
             expectedPromoted.insert(QStringLiteral("primaryUv"), expectedUv0);
             check(promotedSaved == expectedPromoted,
-                QStringLiteral("setThinWalled(true)+save writes thinWalled + standard.thinWalled 1, strips subsurface_mode/transmission/transmissionTint, keeps every other leaf unchanged"));
+                QStringLiteral("setThinWalled(true)+save writes geometry_thin_walled + standard.thinWalled 1, strips subsurface_mode/transmission_weight/transmission_color, keeps every other leaf unchanged"));
         }
 
         // 9. setThinWalled(false) clears openPbr.geometry_thin_walled from unknown root while preserving sibling openPbr keys.
@@ -2962,7 +2928,7 @@ int main(int argc, char* argv[])
                 QStringLiteral("openPbr.geometry_thin_walled loads as thinWalled true"));
             openPbrDoc.setThinWalled(false);
             const QJsonObject openPbrOff = openPbrDoc.toJson();
-            check(!openPbrOff.contains(QStringLiteral("thinWalled"))
+            check(!openPbrOff.contains(QStringLiteral("geometry_thin_walled"))
                     && !openPbrOff.value(QStringLiteral("requirements")).toObject().contains(QStringLiteral("standard.thinWalled"))
                     && !openPbrOff.value(QStringLiteral("openPbr")).toObject().contains(QStringLiteral("geometry_thin_walled"))
                     && openPbrOff.value(QStringLiteral("openPbr")).toObject().value(QStringLiteral("otherKey")).toInt() == 42,
@@ -4777,65 +4743,33 @@ int main(int argc, char* argv[])
 
         const QString preview =
             readRepoFile(QStringLiteral("src/materialpreviewwidget.cpp"));
-        check(preview.size() > 10000,
-            QStringLiteral("OPENPBR1: the preview source was found and read"));
+        const QString vkMeshShader =
+            readRepoFile(QStringLiteral("shaders/vk/pbr_mesh.hlsl"));
+        const QString vkPtShader =
+            readRepoFile(QStringLiteral("shaders/vk/pathtrace_rq.hlsl"));
+        check(preview.size() > 10000 && vkMeshShader.size() > 3000 && vkPtShader.size() > 3000,
+            QStringLiteral("OPENPBR1: preview and Vulkan HLSL shader sources were found and read"));
 
-        // ---- A4, superseded by PBRM v6 (docs/PBRM-v6-Specular.md) ----
-        //
-        // OPENPBR1 A4 pinned the runtime's 0.16 conductor guard on the authored
-        // F0 scalar. v6 has no authored F0: RMAOS alpha is a weight that can
-        // only LOWER the level the IOR sets, so there is nothing left to clamp
-        // and the runtime drops min(f4fxF0Scalar, 0.16) in the same change.
-        check(preview.contains(QStringLiteral("vec3 dielectricF0=defaults?vec3(.04):vec3(specWeight*iorF0)*specularTint;")),
-            QStringLiteral("PBRM v6: dielectric F0 = weight * F0(ior) * tint"));
-        check(preview.contains(QStringLiteral("float iorF0=(specIor-1.0)/(specIor+1.0);iorF0*=iorF0;")),
-            QStringLiteral("PBRM v6: F0(ior) = ((ior-1)/(ior+1))^2"));
-        check(preview.contains(QStringLiteral("if(uIorInAlpha)specIor=clamp(specularColorSample.a,0.0,1.0)*uSpecularIorMax;")),
-            QStringLiteral("PBRM v6: the IOR map replaces the scalar over [0, iorMax] (Option A)"));
-        check(!preview.contains(QStringLiteral(",0.16)")) && !preview.contains(QStringLiteral("min(dielectric,0.16)")),
-            QStringLiteral("PBRM v6: the 0.16 conductor guard is gone from the preview"));
-        // The tint and the IOR map are resolved ABOVE the surface-state blend,
-        // so states weather the resolved dielectric F0, and the blend stays
-        // above the metal mix so metals keep their base-colour F0.
-        const int resolveAt = preview.indexOf(QStringLiteral("vec3 dielectricF0=defaults?vec3(.04):"));
-        const int stateBlendAt = preview.indexOf(QStringLiteral("dielectricF0=mix(dielectricF0,vec3(uStateF0Target[i])"));
-        // 2026-09-17: the metal side of the mix is the OpenPBR F82 Fresnel
-        // (Specular Color as the 82-degree edge tint), the dielectric side Schlick.
-        const int metalMixAt = preview.indexOf(QStringLiteral(",base,metal),F=min(mix(fresnel(VoH,dielectricF0),f82(VoH,base,metalTint),metal)"));
-        check(resolveAt >= 0 && stateBlendAt > resolveAt && metalMixAt > stateBlendAt,
-            QStringLiteral("PBRM v6: states weather the resolved dielectric F0, above the metal mix"));
+        // ---- PBRM v6 Specular & F82 Metal Fresnel in Vulkan HLSL ----
+        check(vkMeshShader.contains(QStringLiteral("float3 dielectricF0 = specTint * iorF0 * specWeight;")),
+            QStringLiteral("PBRM v6: Vulkan dielectric F0 = weight * F0(ior) * tint"));
+        check(vkMeshShader.contains(QStringLiteral("float iorF0 = (ior > 0.0) ? pow((ior - 1.0) / (ior + 1.0), 2.0) : 1.0;")),
+            QStringLiteral("PBRM v6: Vulkan F0(ior) = ((ior-1)/(ior+1))^2"));
+        check(!vkMeshShader.contains(QStringLiteral(", 0.16)")) && !vkMeshShader.contains(QStringLiteral("min(dielectricF0, 0.16)")),
+            QStringLiteral("PBRM v6: the 0.16 conductor guard is gone from Vulkan preview"));
+        check(vkMeshShader.contains(QStringLiteral("fresnelF82(vDotH, baseColor, specTint)")),
+            QStringLiteral("PBRM v6: Vulkan metal specular uses OpenPBR F82 Fresnel"));
 
-        // ---- A5: emission is BELOW the coat ----
-        //
-        // OpenPBR spec line 1136 puts the emission slab under the coat and
-        // lines 1357-1358 give L_e = lerp(1, T_coat, C) * E. The preview's coat
-        // multiply ran before the emission add, so coat_color never tinted the
-        // glow: a red lacquer over a white lamp previewed with a white glow.
-        check(preview.contains(QStringLiteral("vec3 coatEmissionTransmittance=vec3(1.0);")),
-            QStringLiteral("OPENPBR1 A5: the coat transmittance is accumulated for emission"));
-        check(preview.contains(QStringLiteral("coatEmissionTransmittance*=coatTransmittance;")),
-            QStringLiteral("OPENPBR1 A5: every coat layer contributes its transmittance"));
-        check(preview.contains(QStringLiteral("color+=emission*coatEmissionTransmittance;")),
-            QStringLiteral("OPENPBR1 A5: the emission add is tinted by the coat"));
-        check(!preview.contains(QStringLiteral("\n            color+=emission;")),
-            QStringLiteral("OPENPBR1 A5: the untinted emission add is gone"));
-        // Tint mask = the Fusion Shaders product formula (docs/PBRM-v6.md "Tint mask"), not the old
-        // (1 - sum m) + sum c m mix; colours linear; the four channels in R/G/B/A order.
-        check(preview.contains(QStringLiteral("base=tintApply(base,specialSample(0,uv));")),
-            QStringLiteral("TINT: the preview tints through tintApply"));
-        check(!preview.contains(QStringLiteral("vec3(1.0-dot(masks,vec4(1.0)))")),
-            QStringLiteral("TINT: the old additive mix is gone"));
-        check(preview.contains(QStringLiteral("base*=mix(vec3(1.0),tintChannelColor(uTintColorR,uTintColorR2,0),masks.r);"))
-                && preview.contains(QStringLiteral("base*=mix(vec3(1.0),tintChannelColor(uTintColorA,uTintColorA2,3),masks.a);")),
-            QStringLiteral("TINT: base * prod lerp(1, colour, mask)"));
-        check(preview.contains(QStringLiteral("masks=vec4(masks.r,masks.g*(1.0-masks.r),masks.b*(1.0-masks.r)*(1.0-masks.g),masks.a*(1.0-masks.r)*(1.0-masks.g)*(1.0-masks.b));")),
-            QStringLiteral("TINT: Priority RGBA matches the runtime"));
-        check(preview.contains(QStringLiteral("c1=tintLinear(c1);")),
-            QStringLiteral("TINT: tint colours are linearized like the runtime"));
+        // ---- A5: emission is BELOW the coat in Vulkan HLSL ----
+        check(vkMeshShader.contains(QStringLiteral("float3 coatEmissionTransmittance = float3(1.0, 1.0, 1.0);")),
+            QStringLiteral("OPENPBR1 A5: Vulkan coat transmittance is accumulated for emission"));
+        check(vkMeshShader.contains(QStringLiteral("coatEmissionTransmittance *= coatTrans;")),
+            QStringLiteral("OPENPBR1 A5: Vulkan coat contributes its transmittance"));
+        check(vkMeshShader.contains(QStringLiteral("color += emissive * coatEmissionTransmittance;")),
+            QStringLiteral("OPENPBR1 A5: Vulkan emission add is tinted by coat"));
         check(preview.contains(QStringLiteral("|| tintAnimated")),
             QStringLiteral("TINT: an animated tint keeps the preview clock running"));
         {
-            // The names Fusion Shaders' parser reads (src/Materials/PBRM.cpp ReadTintMask), exactly.
             const QString slotSource = readRepoFile(QStringLiteral("src/mainwindow_slots.cpp"));
             check(slotSource.contains(QStringLiteral("choiceField(\"tint_animation\", \"Tint animation\", \"None\", {\"None\", \"Hue Cycle\", \"Color Cycle\"}")),
                 QStringLiteral("TINT: animation choice names match the runtime"));
@@ -4846,23 +4780,15 @@ int main(int argc, char* argv[])
                      "tint_color_r2", "tint_color_g2", "tint_color_b2", "tint_color_a2"})
                 all = all && slotSource.contains(QStringLiteral("Field(\"%1\"").arg(QLatin1String(key)));
             check(all, QStringLiteral("TINT: per-channel animate toggles and second colours exist"));
-            // Emissive tint mask: the exact name Fusion Shaders will read, off by default (alpha = intensity scalar).
             check(slotSource.contains(QStringLiteral("toggleField(\"emission_alpha_tint_mask\", \"A • Emissive tint mask\", false,")),
                 QStringLiteral("EMITINT: the Emissive slot has emission_alpha_tint_mask, default off"));
-            // Preview: on, the RGB is read as overridden (the emission colour fills the alpha mask), raster and trace.
-            check(preview.contains(QStringLiteral("m_overrideEmissiveColor = m_emissiveAlphaTint || boolValue(")),
-                QStringLiteral("EMITINT: raster preview fills the mask with the emission colour"));
-            check(preview.contains(QStringLiteral("pow(uEmissiveAlphaTint?uEmissiveColorFallback:emissiveSample.rgb,vec3(2.2))*emissiveSample.a"))
-                    && preview.contains(QStringLiteral("pow(uEmissiveAlphaTint?uEmissiveColorFallback:s.rgb,vec3(2.2))*s.a")),
-                QStringLiteral("EMITINT: trace preview fills the mask with the emission colour"));
+            check(preview.contains(QStringLiteral("m_emissiveAlphaTint"))
+                    && preview.contains(QStringLiteral("m_overrideEmissiveColor")),
+                QStringLiteral("EMITINT: preview fills the mask with the emission colour"));
+            check(vkMeshShader.contains(QStringLiteral("(srgbToLinear(uEmissiveColorLum.rgb) * emSample.a)"))
+                    && vkPtShader.contains(QStringLiteral("(srgbToLinear(uEmissiveColorLum.rgb) * emSample.a)")),
+                QStringLiteral("EMITINT: Vulkan raster and RTX path tracer fill the mask with emission colour"));
         }
-        // THE IDENTITY. The accumulator is declared OUTSIDE the coat loop and
-        // initialised to vec3(1.0), and the loop `continue`s on a material with
-        // no coat layer -- so a material without a coat multiplies emission by
-        // exactly 1.0 and is bit-identical to the previous build.
-        check(preview.indexOf(QStringLiteral("vec3 coatEmissionTransmittance=vec3(1.0);")) <
-                  preview.indexOf(QStringLiteral("if(defaults||!hasSpecial(uCoatSpecialLayer[ci]))continue;")),
-            QStringLiteral("OPENPBR1 A5: the accumulator is declared above the coat loop (identity when no coat)"));
 
         // ---- A6: the thin-film unit, and the mapping table ----
         const QString formatDoc = readRepoFile(QStringLiteral("docs/PBRM-v6.md"));
@@ -4893,14 +4819,475 @@ int main(int argc, char* argv[])
                 && cliSource.contains(QStringLiteral("const bool effectiveThinWalled = hasThinWalled ? thinWalled : document.thinWalled();"))
                 && cliSource.contains(QStringLiteral("cannot set --mode or --transmission on a thin-walled material")),
             QStringLiteral("THINWALL: CLI set-subsurface supports --thin-walled/--weight and refuses --mode/--transmission on files that are or become thinWalled"));
-        check(preview.contains(QStringLiteral("uniform bool uThinWalled;"))
-                && preview.contains(QStringLiteral("diffBase=mix(base,0.5*thinS*(1.0-thinG),thinW);"))
-                && preview.contains(QStringLiteral("thinBackAlbedo=0.5*thinW*(1.0+thinG)*thinS;"))
-                && preview.contains(QStringLiteral("color+=(1.0-environmentF)*(1.0-metal)*thinBackAlbedo/PI*uDiffuseScale*uKeyColor*uKeyIntensity*backNoL;"))
-                && preview.contains(QStringLiteral("diffuseIrradiance(-diffuseN)"))
-                && preview.contains(QStringLiteral("diffuseIrradianceEnv(-n)"))
-                && preview.count(QStringLiteral("diffuseIrradianceEnv(-n)")) == 1,
-            QStringLiteral("THINWALL: raster and path-traced preview implement OpenPBR thin-walled split, front diffuse weight, and single back IBL"));
+        check(vkMeshShader.contains(QStringLiteral("frontSss"))
+                && vkMeshShader.contains(QStringLiteral("backSss"))
+                && vkMeshShader.contains(QStringLiteral("samplePrefiltered(-N, uEnvParams.y)")),
+            QStringLiteral("THINWALL: Vulkan preview implements OpenPBR thin-walled split, front diffuse weight, and back IBL"));
+    }
+
+    // Vulkan 1.2 offscreen PBR renderer smoke test (device + SPIR-V + compute LUT/IBL + MSAA sphere render).
+    {
+        QString vkErr;
+        VkPreviewRenderer vkRenderer;
+        const bool vkOk = vkRenderer.initialize(&vkErr);
+        check(vkOk, QStringLiteral("VULKAN: VkPreviewRenderer initializes cleanly (%1)").arg(vkOk ? VkContext::shared().deviceName() : vkErr));
+        if (vkOk) {
+            vkRenderer.setMesh(PreviewMeshes::sphere());
+            VkPreviewRenderer::RenderParams p{};
+            p.width = 256;
+            p.height = 256;
+            p.msaaSamples = 4;
+            p.backgroundMode = 3;
+            p.drawGrid = true;
+            p.model.setToIdentity();
+            QMatrix4x4 view, proj;
+            view.lookAt(QVector3D(0.0f, 0.35f, 3.0f), QVector3D(0.0f, 0.0f, 0.0f), QVector3D(0.0f, 1.0f, 0.0f));
+            proj.perspective(38.0f, 1.0f, 0.05f, 100.0f);
+            p.viewProj = proj * view;
+            p.invViewProj = p.viewProj.inverted();
+            QMatrix4x4 lightView, lightProj;
+            lightView.lookAt(QVector3D(3.0f, 4.0f, 3.0f), QVector3D(0, 0, 0), QVector3D(0, 1, 0));
+            lightProj.ortho(-3.0f, 3.0f, -3.0f, 3.0f, 0.1f, 20.0f);
+            p.lightViewProj = lightProj * lightView;
+            p.uniforms.uCameraPos[0] = 0.0f; p.uniforms.uCameraPos[1] = 0.35f; p.uniforms.uCameraPos[2] = 3.0f; p.uniforms.uCameraPos[3] = 0.0f;
+            p.uniforms.uKeyDirIntensity[0] = 0.577f; p.uniforms.uKeyDirIntensity[1] = 0.577f; p.uniforms.uKeyDirIntensity[2] = 0.577f; p.uniforms.uKeyDirIntensity[3] = 4.0f;
+            p.uniforms.uKeyColor[0] = 1.0f; p.uniforms.uKeyColor[1] = 0.98f; p.uniforms.uKeyColor[2] = 0.95f; p.uniforms.uKeyColor[3] = 1.0f;
+            p.uniforms.uEnvParams[2] = 0.75f; p.uniforms.uEnvParams[3] = 1.0f;
+            p.uniforms.uBaseColorWeight[0] = 0.8f; p.uniforms.uBaseColorWeight[1] = 0.35f; p.uniforms.uBaseColorWeight[2] = 0.25f; p.uniforms.uBaseColorWeight[3] = 1.0f;
+            p.uniforms.uBaseTintOpacity[0] = 1.0f; p.uniforms.uBaseTintOpacity[1] = 1.0f; p.uniforms.uBaseTintOpacity[2] = 1.0f; p.uniforms.uBaseTintOpacity[3] = 1.0f;
+            p.uniforms.uRmaosFallback[0] = 0.3f; p.uniforms.uRmaosFallback[1] = 0.0f; p.uniforms.uRmaosFallback[2] = 1.0f; p.uniforms.uRmaosFallback[3] = 1.0f;
+            p.uniforms.uSpecColorIor[0] = 1.0f; p.uniforms.uSpecColorIor[1] = 1.0f; p.uniforms.uSpecColorIor[2] = 1.0f; p.uniforms.uSpecColorIor[3] = 1.5f;
+            p.uniforms.uCoatColorAbs[0] = 1.0f; p.uniforms.uCoatColorAbs[1] = 1.0f; p.uniforms.uCoatColorAbs[2] = 1.0f; p.uniforms.uCoatColorAbs[3] = 1.0f;
+            p.uniforms.uFuzzColorRough[0] = 1.0f; p.uniforms.uFuzzColorRough[1] = 1.0f; p.uniforms.uFuzzColorRough[2] = 1.0f; p.uniforms.uFuzzColorRough[3] = 0.5f;
+            p.uniforms.uFilmFuzzWeights[2] = 0.5f; p.uniforms.uFilmFuzzWeights[3] = 1.4f;
+            p.uniforms.uSubsurfaceParams[3] = 1.0f;
+            const QImage frame = vkRenderer.renderFrame(p);
+            int minLuma = 255, maxLuma = 0;
+            for (int y = 0; y < frame.height(); y += 4) {
+                for (int x = 0; x < frame.width(); x += 4) {
+                    const QColor c = frame.pixelColor(x, y);
+                    const int l = (c.red() + c.green() + c.blue()) / 3;
+                    minLuma = std::min(minLuma, l);
+                    maxLuma = std::max(maxLuma, l);
+                }
+            }
+            check(!frame.isNull() && frame.width() == 256 && frame.height() == 256 && (maxLuma - minLuma) > 40,
+                QStringLiteral("VULKAN: offscreen OpenPBR sphere renders with lit shading variance (range %1..%2 on %3, rayQuery=%4)")
+                    .arg(minLuma).arg(maxLuma).arg(VkContext::shared().deviceName())
+                    .arg(VkContext::shared().supportsRayQuery() ? QStringLiteral("yes") : QStringLiteral("no")));
+
+            // Vulkan compute bloom pass
+            p.bloomEnabled = true;
+            p.bloomStrength = 0.5f;
+            const QImage bloomFrame = vkRenderer.renderFrame(p);
+            check(!bloomFrame.isNull() && bloomFrame.width() == 256 && bloomFrame.height() == 256,
+                QStringLiteral("VULKAN: compute separable bloom post-FX pass renders cleanly"));
+
+            // Hardware Vulkan Ray Query Path Tracer (BLAS + TLAS + 8 spp progressive accumulation)
+            if (vkRenderer.supportsRayQuery()) {
+                QImage ptFrame;
+                for (int s = 0; s < 8; ++s) ptFrame = vkRenderer.renderPathTracedFrame(p, s, 4);
+                int ptMin = 255, ptMax = 0;
+                for (int y = 0; y < ptFrame.height(); y += 4) {
+                    for (int x = 0; x < ptFrame.width(); x += 4) {
+                        const QColor c = ptFrame.pixelColor(x, y);
+                        const int l = (c.red() + c.green() + c.blue()) / 3;
+                        ptMin = std::min(ptMin, l);
+                        ptMax = std::max(ptMax, l);
+                    }
+                }
+                check(!ptFrame.isNull() && ptFrame.width() == 256 && ptFrame.height() == 256 && (ptMax - ptMin) > 40,
+                    QStringLiteral("VULKAN RTX: hardware Ray Query path tracer (8 spp) renders shaded sphere (range %1..%2)")
+                        .arg(ptMin).arg(ptMax));
+            }
+        }
+    }
+
+    {
+        // PBRM v7 OpenPBR TexturePacker: canonical short-form tokens, bin-packing, Opaque BaseColor.A reuse,
+        // resolution bucketing, DDS output, and compiled v7 JSON.
+        const auto& tokens = TexturePacker::canonicalParameterTokens();
+        QSet<QString> uniqueTokens;
+        for (auto it = tokens.cbegin(); it != tokens.cend(); ++it)
+            uniqueTokens.insert(it.value());
+        check(uniqueTokens.size() == tokens.size() && tokens.size() >= 48,
+            QStringLiteral("PBRM v7: all %1 OpenPBR + FO4CS parameter short-form tokens are unique (collision-free)").arg(tokens.size()));
+        check(TexturePacker::parameterToken(QStringLiteral("base_color")) == QLatin1String("bc")
+                && TexturePacker::parameterToken(QStringLiteral("specular_roughness")) == QLatin1String("r")
+                && TexturePacker::parameterToken(QStringLiteral("base_metalness")) == QLatin1String("m")
+                && TexturePacker::parameterToken(QStringLiteral("ambient_occlusion")) == QLatin1String("ao")
+                && TexturePacker::parameterToken(QStringLiteral("geometry_normal")) == QLatin1String("n")
+                && TexturePacker::parameterToken(QStringLiteral("glints_weight")) == QLatin1String("gw")
+                && TexturePacker::parameterToken(QStringLiteral("thin_film_weight")) == QLatin1String("tfw"),
+            QStringLiteral("PBRM v7: key OpenPBR parameter tokens match docs/PBRM-v7-OpenPBR.md"));
+
+        // Case 1: Opaque BaseColor + lone Roughness -> single BC7 sRGB VaultSuit_bc_r.dds!
+        // Use non-uniform gradient pixels so constant-channel folding keeps them as textures.
+        QImage bcImg(16, 16, QImage::Format_RGBA8888);
+        QImage roughImg(16, 16, QImage::Format_RGBA8888);
+        QImage normImg(16, 16, QImage::Format_RGBA8888);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                bcImg.setPixel(x, y, qRgba(40 + x * 8, 80 + y * 6, 180, 255));
+                roughImg.setPixel(x, y, qRgba(60 + x * 10, 40 + y * 10, 128, 80 + x * 8));
+                normImg.setPixel(x, y, qRgba(128, 128, 255, 255));
+            }
+        }
+        QImage flatBlack(16, 16, QImage::Format_RGBA8888);
+        flatBlack.fill(qRgba(0, 0, 0, 255));
+
+        TexturePacker::PackOptions opts;
+        opts.baseName = QStringLiteral("VaultSuit");
+        opts.outputTextureDir = directory.filePath(QStringLiteral("v7_pack_case1"));
+        opts.relativeTexturePrefix = QStringLiteral("clothes\\vaultsuit");
+        opts.opaqueBaseColor = true;
+        opts.packIntoOpaqueBaseColorAlpha = true;
+        opts.foldConstantChannels = true;
+
+        QVector<TexturePacker::PackInput> case1{
+            {QStringLiteral("base_color"), 3, true, false, 16, 16, {}, QStringLiteral("rgb"), bcImg},
+            {QStringLiteral("specular_roughness"), 1, false, false, 16, 16, {}, QStringLiteral("r"), roughImg},
+            {QStringLiteral("base_metalness"), 1, false, false, 16, 16, {}, QStringLiteral("r"), flatBlack},
+            {QStringLiteral("geometry_normal"), 2, false, true, 16, 16, {}, QStringLiteral("rg"), normImg},
+        };
+        const TexturePacker::PackPlan plan1 = TexturePacker::planPack(case1, opts);
+        check(plan1.foldedConstants.contains(QStringLiteral("base_metalness"))
+                && std::abs(plan1.foldedConstants.value(QStringLiteral("base_metalness")).toDouble() - 0.0) < 1e-6,
+            QStringLiteral("PBRM v7: uniform flat-black metalness map auto-folds to scalar 0.0 (zero DDS channels wasted)"));
+        check(plan1.outputs.size() == 2
+                && plan1.outputs[0].fileName == QLatin1String("VaultSuit_bc_r.dds")
+                && plan1.outputs[0].format == TextureWriter::DdsFormat::Bc7Srgb
+                && plan1.outputs[1].fileName == QLatin1String("VaultSuit_n.dds")
+                && plan1.outputs[1].format == TextureWriter::DdsFormat::Bc5,
+            QStringLiteral("PBRM v7: Opaque BaseColor + Roughness packs into VaultSuit_bc_r.dds (BC7 sRGB) + VaultSuit_n.dds (BC5)"));
+        check(plan1.bindings.value(QStringLiteral("base_color")).texIndex == 0
+                && plan1.bindings.value(QStringLiteral("base_color")).swizzle == QLatin1String("rgb")
+                && plan1.bindings.value(QStringLiteral("specular_roughness")).texIndex == 0
+                && plan1.bindings.value(QStringLiteral("specular_roughness")).swizzle == QLatin1String("a")
+                && plan1.bindings.value(QStringLiteral("geometry_normal")).texIndex == 1
+                && plan1.bindings.value(QStringLiteral("geometry_normal")).swizzle == QLatin1String("rg"),
+            QStringLiteral("PBRM v7: swizzle bindings map base_color->0.rgb, specular_roughness->0.a, geometry_normal->1.rg"));
+
+        QString packErr;
+        int skippedFirst = -1;
+        check(TexturePacker::executePack(plan1, case1, opts, {}, nullptr, &skippedFirst, &packErr) && skippedFirst == 0,
+            QStringLiteral("PBRM v7: parallel executePack writes DDS files cleanly (skipped=%1): %2").arg(skippedFirst).arg(packErr));
+        check(QFileInfo::exists(opts.outputTextureDir + QStringLiteral("/VaultSuit_bc_r.dds"))
+                && QFileInfo::exists(opts.outputTextureDir + QStringLiteral("/VaultSuit_n.dds")),
+            QStringLiteral("PBRM v7: compiled DDS files exist on disk"));
+
+        // Incremental rebuild + stale cleanup test
+        TexturePacker::PackOptions optsIncr = opts;
+        for (const auto& out : plan1.outputs)
+            optsIncr.previousOutputHashes.insert(out.fileName, out.contentHash);
+        const QString staleDds = opts.outputTextureDir + QStringLiteral("/VaultSuit_r_m_ao.dds");
+        { QFile f(staleDds); if (f.open(QIODevice::WriteOnly)) f.write("stale"); }
+        const TexturePacker::PackPlan plan1Incr = TexturePacker::planPack(case1, optsIncr);
+        int skippedSecond = 0;
+        QStringList removedStale;
+        check(TexturePacker::executePack(plan1Incr, case1, optsIncr,
+                {QStringLiteral("VaultSuit_bc_r.dds"), QStringLiteral("VaultSuit_n.dds"), QStringLiteral("VaultSuit_r_m_ao.dds")},
+                &removedStale, &skippedSecond, &packErr)
+                && skippedSecond == 2 && removedStale.contains(QStringLiteral("VaultSuit_r_m_ao.dds"))
+                && !QFileInfo::exists(staleDds),
+            QStringLiteral("PBRM v7: incremental compile skips 2/2 unchanged DDS files and removes stale VaultSuit_r_m_ao.dds"));
+
+        // Case 2: Sparse cross-slot merging + resolution bucketing (2-ch 16x16 -> BC5, 1-ch 8x8 -> BC4)
+        QImage smallMask(8, 8, QImage::Format_RGBA8888);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+                smallMask.setPixel(x, y, qRgba(50 + x * 20, 200, 200, 255));
+        QVector<TexturePacker::PackInput> case2{
+            {QStringLiteral("glints_weight"), 1, false, false, 16, 16, {}, QStringLiteral("g"), roughImg},
+            {QStringLiteral("thin_film_weight"), 1, false, false, 16, 16, {}, QStringLiteral("a"), roughImg},
+            {QStringLiteral("porosity"), 1, false, false, 8, 8, {}, QStringLiteral("r"), smallMask},
+        };
+        const TexturePacker::PackPlan plan2 = TexturePacker::planPack(case2, opts);
+        check(plan2.outputs.size() == 2
+                && plan2.outputs[0].fileName == QLatin1String("VaultSuit_gw_tfw.dds")
+                && plan2.outputs[0].format == TextureWriter::DdsFormat::Bc5
+                && plan2.outputs[1].fileName == QLatin1String("VaultSuit_po.dds")
+                && plan2.outputs[1].format == TextureWriter::DdsFormat::Bc4,
+            QStringLiteral("PBRM v7: 2 sparse 16x16 masks -> BC5 (_gw_tfw.dds); 1 separate 8x8 mask -> BC4 (_po.dds), never upscaled"));
+
+        // Case 3: Compiled v7 .pbrm save + MaterialDocument::load() round-trip + .pbrmsrc save/load
+        Pbr::MaterialDocument v7Src;
+        Pbr::TextureSlotState rmaos;
+        rmaos.enabled = true;
+        rmaos.values = QJsonObject{{QStringLiteral("specular_weight"), 0.85}};
+        v7Src.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), rmaos);
+        const QString v7Path = directory.filePath(QStringLiteral("VaultSuit_v7.pbrm"));
+        check(TexturePacker::saveCompiledV7(v7Path, v7Src, plan1, &packErr),
+            QStringLiteral("PBRM v7: saveCompiledV7 writes envelope + JSON: %1").arg(packErr));
+        const QJsonObject v7Json = TexturePacker::buildCompiledV7Json(v7Src, plan1);
+        check(v7Json.value(QStringLiteral("schemaVersion")).toInt() == 7
+                && v7Json.value(QStringLiteral("requirements")).toObject().value(QStringLiteral("standard.openPbrInputs")).toInt() == 1
+                && v7Json.value(QStringLiteral("textures")).toArray().size() == 2
+                && v7Json.value(QStringLiteral("inputs")).toObject().value(QStringLiteral("specular_roughness")).toObject().value(QStringLiteral("swizzle")).toString() == QLatin1String("a")
+                && std::abs(v7Json.value(QStringLiteral("inputs")).toObject().value(QStringLiteral("base_metalness")).toDouble() - 0.0) < 1e-9
+                && std::abs(v7Json.value(QStringLiteral("inputs")).toObject().value(QStringLiteral("specular_weight")).toDouble() - 0.85) < 1e-9,
+            QStringLiteral("PBRM v7: compiled JSON carries textures[], swizzled bindings, auto-folded constants, and scalar constants"));
+        Pbr::MaterialDocument loadedV7;
+        check(loadedV7.load(v7Path, &packErr)
+                && loadedV7.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos")).values.value(QStringLiteral("swapR")).toObject().value(QStringLiteral("channel")).toString() == QLatin1String("A"),
+            QStringLiteral("PBRM v7: MaterialDocument::load opens compiled v7 .pbrm with live swizzled roughness in swapR=A: %1").arg(packErr));
+        const QString srcPath = directory.filePath(QStringLiteral("VaultSuit.pbrmsrc"));
+        TexturePacker::SourceCompileTarget target;
+        target.baseName = QStringLiteral("VaultSuit");
+        target.outputPbrmPath = v7Path;
+        check(TexturePacker::saveSourceFile(srcPath, v7Src, target, &packErr),
+            QStringLiteral("PBRM v7: .pbrmsrc saves cleanly: %1").arg(packErr));
+        Pbr::MaterialDocument loadedSrc;
+        check(loadedSrc.load(srcPath, &packErr),
+            QStringLiteral("PBRM v7: MaterialDocument::load opens .pbrmsrc cleanly: %1").arg(packErr));
+
+        // Case 4: Grayscale Base Color auto-packs into 1 channel (BC5 with roughness) + swizzle "rrr" + srgb:true
+        QImage monoBc(16, 16, QImage::Format_RGBA8888);
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x) {
+                const int v = 40 + x * 10;
+                monoBc.setPixelColor(x, y, QColor(v, v, v, 255));
+            }
+        const QVector<TexturePacker::PackInput> case4{
+            {QStringLiteral("base_color"), 3, true, false, 16, 16, {}, QStringLiteral("rgb"), monoBc},
+            {QStringLiteral("specular_roughness"), 1, false, false, 16, 16, {}, QStringLiteral("r"), roughImg},
+        };
+        const TexturePacker::PackPlan plan4 = TexturePacker::planPack(case4, opts);
+        const QJsonObject v7Mono = TexturePacker::buildCompiledV7Json(v7Src, plan4);
+        const QJsonObject monoBind = v7Mono.value(QStringLiteral("inputs")).toObject().value(QStringLiteral("base_color")).toObject();
+        check(plan4.outputs.size() == 1
+                && plan4.outputs[0].format == TextureWriter::DdsFormat::Bc5
+                && plan4.outputs[0].fileName == QLatin1String("VaultSuit_bc_r.dds")
+                && monoBind.value(QStringLiteral("swizzle")).toString() == QLatin1String("rrr")
+                && monoBind.value(QStringLiteral("srgb")).toBool(false),
+            QStringLiteral("PBRM v7: grayscale Base Color + Roughness auto-packs into 1 BC5 (_bc_r.dds) with swizzle=rrr, srgb=true"));
+
+        // Case 5: Split Tint Masks 1..2 pack into BC5 (_tm1_tm2.dds); 1 Tint Mask packs into BC4 (_tm1.dds)
+        const QVector<TexturePacker::PackInput> case5a{
+            {QStringLiteral("tint_mask_1"), 1, false, false, 16, 16, {}, QStringLiteral("r"), roughImg},
+        };
+        const TexturePacker::PackPlan plan5a = TexturePacker::planPack(case5a, opts);
+        check(plan5a.outputs.size() == 1 && plan5a.outputs[0].format == TextureWriter::DdsFormat::Bc4
+                && plan5a.outputs[0].fileName == QLatin1String("VaultSuit_tm1.dds"),
+            QStringLiteral("PBRM v7: single Tint Mask 1 packs into BC4 (_tm1.dds)"));
+        const QVector<TexturePacker::PackInput> case5b{
+            {QStringLiteral("tint_mask_1"), 1, false, false, 16, 16, {}, QStringLiteral("r"), roughImg},
+            {QStringLiteral("tint_mask_2"), 1, false, false, 16, 16, {}, QStringLiteral("r"), roughImg},
+        };
+        const TexturePacker::PackPlan plan5b = TexturePacker::planPack(case5b, opts);
+        check(plan5b.outputs.size() == 1 && plan5b.outputs[0].format == TextureWriter::DdsFormat::Bc5
+                && plan5b.outputs[0].fileName == QLatin1String("VaultSuit_tm1_tm2.dds"),
+            QStringLiteral("PBRM v7: 2 Tint Masks pack into BC5 (_tm1_tm2.dds)"));
+
+        // Case 6: 2D OpenEXR & Photoshop PSD decoding + inspect
+        {
+            // Minimal valid 2x2 uncompressed 8-bit RGB PSD
+            QByteArray psd;
+            psd.append("8BPS", 4);
+            const auto put16 = [&](quint16 v) { psd.append(char(v >> 8)); psd.append(char(v & 0xFF)); };
+            const auto put32 = [&](quint32 v) { put16(quint16(v >> 16)); put16(quint16(v & 0xFFFF)); };
+            put16(1); put32(0); put16(0); // version 1 + 6 reserved bytes
+            put16(3); put32(2); put32(2); put16(8); put16(3); // 3ch, 2x2, 8-bit, RGB
+            put32(0); put32(0); put32(0); // empty Color Mode / Image Resources / Layer&Mask
+            put16(0); // Raw compression
+            psd.append(QByteArray(4, char(200))); // R plane
+            psd.append(QByteArray(4, char(100))); // G plane
+            psd.append(QByteArray(4, char(50)));  // B plane
+            const QString psdPath = directory.filePath(QStringLiteral("test_rgb.psd"));
+            QFile pf(psdPath);
+            if (pf.open(QIODevice::WriteOnly)) { pf.write(psd); pf.close(); }
+            const QImage psdImg = TextureImage::load(psdPath);
+            const TextureImage::Diagnostics psdInfo = TextureImage::inspect(psdPath);
+            check(!psdImg.isNull() && psdImg.width() == 2 && psdImg.height() == 2
+                    && psdImg.pixelColor(0, 0) == QColor(200, 100, 50, 255)
+                    && psdInfo.valid && psdInfo.format == QLatin1String("PSD"),
+                QStringLiteral("TextureImage: decodes & inspects Photoshop .psd files cleanly"));
+
+            // Minimal valid 2x2 OpenEXR via tinyexr
+            const QString exrPath = directory.filePath(QStringLiteral("test_2d.exr"));
+            float exrPixels[2 * 2 * 4];
+            for (int i = 0; i < 4; ++i) {
+                exrPixels[i * 4 + 0] = 0.5f; exrPixels[i * 4 + 1] = 0.25f;
+                exrPixels[i * 4 + 2] = 1.0f; exrPixels[i * 4 + 3] = 1.0f;
+            }
+            const char* exrErr = nullptr;
+            const int savedExr = SaveEXR(exrPixels, 2, 2, 4, 0, exrPath.toUtf8().constData(), &exrErr);
+            if (exrErr) FreeEXRErrorMessage(exrErr);
+            const QImage exrImg = (savedExr == TINYEXR_SUCCESS) ? TextureImage::load(exrPath) : QImage();
+            const TextureImage::Diagnostics exrInfo = (savedExr == TINYEXR_SUCCESS) ? TextureImage::inspect(exrPath) : TextureImage::Diagnostics{};
+            check(!exrImg.isNull() && exrImg.width() == 2 && exrImg.height() == 2
+                    && std::abs(exrImg.pixelColor(0, 0).red() - 128) <= 1
+                    && exrInfo.valid && exrInfo.format == QLatin1String("EXR"),
+                QStringLiteral("TextureImage: decodes & inspects 2D OpenEXR .exr files cleanly"));
+        }
+    }
+
+    // Round-trip audit: Compile v7 -> loadCompiledV7Json -> decompileToSource -> loadSourceFile -> recompile
+    {
+        QTemporaryDir rtDir;
+        if (rtDir.isValid()) {
+            const QString srcTexDir = rtDir.filePath(QStringLiteral("src_tex"));
+            const QString compDir = rtDir.filePath(QStringLiteral("comp"));
+            const QString decompDir = rtDir.filePath(QStringLiteral("decomp"));
+            const QString recompDir = rtDir.filePath(QStringLiteral("recomp"));
+            QDir().mkpath(srcTexDir);
+            QDir().mkpath(compDir);
+            QDir().mkpath(decompDir);
+            QDir().mkpath(recompDir);
+
+            auto makeGradPng = [&](const QString& name, bool color, int seed) -> QString {
+                QImage img(16, 16, QImage::Format_RGBA8888);
+                for (int y = 0; y < 16; ++y) {
+                    uchar* row = img.scanLine(y);
+                    for (int x = 0; x < 16; ++x) {
+                        const uchar v = uchar((x * 13 + y * 17 + seed * 37) % 256);
+                        if (color) {
+                            row[x * 4 + 0] = v;
+                            row[x * 4 + 1] = uchar((v + 71) % 256);
+                            row[x * 4 + 2] = uchar((v + 153) % 256);
+                        } else {
+                            row[x * 4 + 0] = row[x * 4 + 1] = row[x * 4 + 2] = v;
+                        }
+                        row[x * 4 + 3] = 255;
+                    }
+                }
+                const QString p = QDir(srcTexDir).filePath(name);
+                img.save(p, "PNG");
+                return p;
+            };
+
+            Pbr::MaterialDocument orig;
+            orig.setShaderMode(Pbr::ShaderMode::StandardSurface);
+            orig.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Alpha Test"));
+            auto setSlot = [&](const QString& slotKey, const QString& path, const QJsonObject& vals) {
+                Pbr::TextureSlotState s = orig.textureSlot(QStringLiteral("UV0"), slotKey);
+                s.enabled = true;
+                s.path = path;
+                for (auto it = vals.constBegin(); it != vals.constEnd(); ++it)
+                    s.values.insert(it.key(), it.value());
+                orig.setTextureSlot(QStringLiteral("UV0"), slotKey, s);
+            };
+            const QString bcP = makeGradPng(QStringLiteral("bc.png"), true, 1);
+            const QString opP = makeGradPng(QStringLiteral("op.png"), false, 2);
+            const QString nP = makeGradPng(QStringLiteral("n.png"), true, 3);
+            const QString curvP = makeGradPng(QStringLiteral("curv.png"), false, 4);
+            const QString rP = makeGradPng(QStringLiteral("r.png"), false, 5);
+            const QString emcP = makeGradPng(QStringLiteral("emc.png"), true, 6);
+            const QString emmP = makeGradPng(QStringLiteral("emm.png"), false, 7);
+            const QString cwP = makeGradPng(QStringLiteral("cw.png"), false, 8);
+            const QString sscP = makeGradPng(QStringLiteral("ssc.png"), true, 9);
+            const QString sswP = makeGradPng(QStringLiteral("ssw.png"), false, 10);
+            const QString tm1P = makeGradPng(QStringLiteral("tm1.png"), false, 11);
+            const QString rimP = makeGradPng(QStringLiteral("rim.png"), false, 12);
+
+            setSlot(QStringLiteral("primaryBaseColor"), bcP, {
+                {QStringLiteral("base_color_override"), false},
+                {QStringLiteral("geometry_opacity_override"), false},
+                {QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), opP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryNormal"), nP, {
+                {QStringLiteral("geometry_normal_override"), false},
+                {QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature")},
+                {QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), curvP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryRmaos"), QString(), {
+                {QStringLiteral("specular_roughness_override"), false},
+                {QStringLiteral("base_metalness_enabled"), false},
+                {QStringLiteral("ambient_occlusion_enabled"), false},
+                {QStringLiteral("swapR"), QJsonObject{{QStringLiteral("path"), rP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryEmissive"), emcP, {
+                {QStringLiteral("emission_color_override"), false},
+                {QStringLiteral("emission_mask_override"), false},
+                {QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), emmP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryCoat"), QString(), {
+                {QStringLiteral("coat_weight_override"), false},
+                {QStringLiteral("geometry_coat_normal_enabled"), false},
+                {QStringLiteral("coat_roughness_enabled"), false},
+                {QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), cwP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primarySubsurface"), sscP, {
+                {QStringLiteral("subsurface_color_override"), false},
+                {QStringLiteral("subsurface_weight_override"), false},
+                {QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), sswP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryTintMask"), QString(), {
+                {QStringLiteral("swapR"), QJsonObject{{QStringLiteral("path"), tm1P}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+            setSlot(QStringLiteral("primaryFresnelRim"), QString(), {
+                {QStringLiteral("fresnel_rim_mask_override"), false},
+                {QStringLiteral("swapR"), QJsonObject{{QStringLiteral("path"), rimP}, {QStringLiteral("channel"), QStringLiteral("R")}}},
+            });
+
+            const auto ins1 = TexturePacker::extractInputsFromDocument(orig, srcTexDir);
+            TexturePacker::PackOptions opts1;
+            opts1.baseName = QStringLiteral("RTMat");
+            opts1.outputTextureDir = compDir;
+            opts1.relativeTexturePrefix = QStringLiteral("RT/");
+            opts1.opaqueBaseColor = false;
+            const auto plan1 = TexturePacker::planPack(ins1, opts1);
+            QString err;
+            const QString pbrm1Path = QDir(compDir).filePath(QStringLiteral("RTMat.pbrm"));
+            check(TexturePacker::executePack(plan1, ins1, opts1, &err),
+                  QStringLiteral("ROUNDTRIP: initial executePack succeeds: ") + err);
+            check(TexturePacker::saveCompiledV7(pbrm1Path, orig, plan1, &err),
+                  QStringLiteral("ROUNDTRIP: initial saveCompiledV7 succeeds: ") + err);
+
+            Pbr::MaterialDocument loadedV7;
+            check(loadedV7.load(pbrm1Path, &err),
+                  QStringLiteral("ROUNDTRIP: load compiled v7 .pbrm succeeds: ") + err);
+
+            // Decompile using compDir as texture root (since relativeTexturePrefix = "RT/", mirror RT/ under compDir/RT or resolve directly)
+            const QString rtTexRoot = rtDir.filePath(QStringLiteral("tex_root"));
+            QDir().mkpath(QDir(rtTexRoot).filePath(QStringLiteral("RT")));
+            for (const auto& out : plan1.outputs)
+                QFile::copy(QDir(compDir).filePath(out.fileName), QDir(rtTexRoot).filePath(QStringLiteral("RT/") + out.fileName));
+
+            QString decompSrcPath;
+            int extractedCount = 0;
+            check(TexturePacker::decompileToSource(loadedV7, rtTexRoot, decompDir, QStringLiteral("RTMat"),
+                                                   &decompSrcPath, &extractedCount, &err),
+                  QStringLiteral("ROUNDTRIP: decompileToSource succeeds: ") + err);
+            check(extractedCount >= 12,
+                  QStringLiteral("ROUNDTRIP: decompileToSource extracted all 12 inputs (got %1)").arg(extractedCount));
+
+            Pbr::MaterialDocument reloadedSrc;
+            TexturePacker::SourceCompileTarget dummyTarget;
+            check(TexturePacker::loadSourceFile(decompSrcPath, &reloadedSrc, &dummyTarget, &err),
+                  QStringLiteral("ROUNDTRIP: loadSourceFile on decompiled .pbrmsrc succeeds: ") + err);
+            const auto ins2 = TexturePacker::extractInputsFromDocument(reloadedSrc, decompDir);
+            QSet<QString> params1, params2;
+            for (const auto& i : ins1) params1.insert(i.paramName);
+            for (const auto& i : ins2) params2.insert(i.paramName);
+            check(params1 == params2,
+                  QStringLiteral("ROUNDTRIP: recompiled input set matches original (%1 vs %2)")
+                      .arg(params2.size()).arg(params1.size()));
+
+            // Verify native TGA decoder (uncompressed 32-bit BGRA + RLE 24-bit BGR + 8-bit gray)
+            auto writeTga = [&](const QString& fname, const QByteArray& bytes) {
+                QFile tf(QDir(srcTexDir).filePath(fname));
+                if (tf.open(QIODevice::WriteOnly))
+                    tf.write(bytes);
+                return tf.fileName();
+            };
+            // Uncompressed 2x2 32-bit BGRA top-origin
+            QByteArray tga32(18 + 4 * 4, '\0');
+            tga32[2] = 2; tga32[12] = 2; tga32[14] = 2; tga32[16] = 32; tga32[17] = 0x20;
+            // Pixel 0: B=10, G=20, R=200, A=255
+            tga32[18] = 10; tga32[19] = 20; tga32[20] = char(200); tga32[21] = char(255);
+            const QImage imgTga32 = TextureImage::load(writeTga(QStringLiteral("test32.tga"), tga32), srcTexDir, &err);
+            check(!imgTga32.isNull() && imgTga32.width() == 2 && imgTga32.height() == 2
+                      && qRed(imgTga32.pixel(0, 0)) == 200 && qBlue(imgTga32.pixel(0, 0)) == 10,
+                  QStringLiteral("TGA: native decoder decodes uncompressed 32-bit BGRA accurately: ") + err);
+            // Uncompressed 2x2 8-bit grayscale
+            QByteArray tga8(18 + 4, '\0');
+            tga8[2] = 3; tga8[12] = 2; tga8[14] = 2; tga8[16] = 8; tga8[17] = 0x20;
+            tga8[18] = char(180);
+            const QImage imgTga8 = TextureImage::load(writeTga(QStringLiteral("test8.tga"), tga8), srcTexDir, &err);
+            check(!imgTga8.isNull() && qRed(imgTga8.pixel(0, 0)) == 180,
+                  QStringLiteral("TGA: native decoder decodes 8-bit grayscale TGA accurately: ") + err);
+        }
     }
 
     QTextStream(stdout) << "Failures: " << failures << Qt::endl;

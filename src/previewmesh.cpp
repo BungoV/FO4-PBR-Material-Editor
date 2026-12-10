@@ -69,8 +69,8 @@ void addQuad(PreviewMesh& mesh, const QVector3D& a, const QVector3D& b, const QV
     const QVector3D& d, const QVector3D& normal)
 {
     const quint32 first = static_cast<quint32>(mesh.vertices.size());
-    mesh.vertices << vertex(a, normal, {0, 0}) << vertex(b, normal, {1, 0})
-                  << vertex(c, normal, {1, 1}) << vertex(d, normal, {0, 1});
+    mesh.vertices << vertex(a, normal, {0, 1}) << vertex(b, normal, {1, 1})
+                  << vertex(c, normal, {1, 0}) << vertex(d, normal, {0, 0});
     mesh.indices << first << first + 1 << first + 2 << first << first + 2 << first + 3;
 }
 
@@ -120,7 +120,7 @@ PreviewMesh planeGrid(PlaneOrientation orientation, int subdivisions)
             } else if (orientation == PlaneOrientation::YZ) {
                 p = QVector3D(0.0f, 2.0f * v - 1.0f, 1.0f - 2.0f * u); n = QVector3D(1, 0, 0);
             }
-            mesh.vertices.push_back(vertex(p, n, QVector2D(u, v)));
+            mesh.vertices.push_back(vertex(p, n, QVector2D(u, 1.0f - v)));
         }
     }
     for (int y = 0; y < subdivisions; ++y) for (int x = 0; x < subdivisions; ++x) {
@@ -159,7 +159,7 @@ PreviewMesh sphere(int segments, int rings)
             const float u = float(x) / float(segments);
             const float theta = u * 2.0f * Pi;
             QVector3D n(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta));
-            PreviewVertex out = vertex(n, n, {u, 1.0f - v});
+            PreviewVertex out = vertex(n, n, {u, v});
             out.tangent = QVector4D(-std::sin(theta), 0, std::cos(theta), 1);
             mesh.vertices.push_back(out);
         }

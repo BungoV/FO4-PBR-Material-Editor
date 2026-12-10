@@ -14,7 +14,7 @@
       "path": "textures\\pbr\\golden_base.dds",
       "values": {
         "base_color_tint": "#FFFFFF",
-        "base_color_scale": 1.0,
+        "base_weight": 1.0,
         "base_layer_blend": "Base"
       }
     }

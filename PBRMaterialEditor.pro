@@ -1,7 +1,7 @@
-QT += core gui widgets opengl openglwidgets
+QT += core gui widgets
 CONFIG += c++20 release
 TEMPLATE = app
-TARGET = "Fusion PBRM Editor"
+TARGET = "PBRM Editor"
 DESTDIR = bin
 OBJECTS_DIR = build/obj
 MOC_DIR = build/moc
@@ -27,15 +27,23 @@ SOURCES += \
     src/textureimage.cpp \
     src/upscaler.cpp \
     src/texturewriter.cpp \
+    src/texturepacker.cpp \
     src/previewenvironmentsettings.cpp \
     src/tinyexr_impl.cpp \
     src/texturebrowserdialog.cpp \
     src/colorpicker.cpp \
+    src/colorrampwidget.cpp \
+    src/hotspotdocument.cpp \
+    src/hotspoteditorwidget.cpp \
     src/disclosureicon.cpp \
     src/dragnumericedit.cpp \
+    src/proximityscrollbar.cpp \
     src/wheelfocusguard.cpp \
     src/textureslotwidget.cpp \
+    src/openpbrinputcard.cpp \
     src/previewmesh.cpp \
+    src/vkcontext.cpp \
+    src/vkpreviewrenderer.cpp \
     src/materialpreviewwidget.cpp \
     src/mainwindow.cpp \
     src/mainwindow_pages.cpp \
@@ -59,14 +67,22 @@ HEADERS += \
     src/textureimage.h \
     src/upscaler.h \
     src/texturewriter.h \
+    src/texturepacker.h \
     src/previewenvironmentsettings.h \
     src/texturebrowserdialog.h \
     src/colorpicker.h \
+    src/colorrampwidget.h \
+    src/hotspotdocument.h \
+    src/hotspoteditorwidget.h \
     src/disclosureicon.h \
     src/dragnumericedit.h \
+    src/proximityscrollbar.h \
     src/wheelfocusguard.h \
     src/textureslotwidget.h \
+    src/openpbrinputcard.h \
     src/previewmesh.h \
+    src/vkcontext.h \
+    src/vkpreviewrenderer.h \
     src/materialpreviewwidget.h \
     src/mainwindow.h \
     src/mainwindow_detail.h
@@ -102,7 +118,8 @@ harden {
 
 RESOURCES += resources/resources.qrc
 RC_ICONS = resources/icons/pbr-material-editor.ico
-LIBS += -lz
+LIBS += -lz -lvulkan-1
+win32: LIBS += -lgdi32
 INCLUDEPATH += third_party/tinyexr
 
 SOURCES += third_party/detex/decompress-bptc.c third_party/detex/bits.c third_party/detex/bptc-tables.c

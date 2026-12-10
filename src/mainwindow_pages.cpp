@@ -1,14 +1,18 @@
 #include "mainwindow.h"
 
 #include "colorpicker.h"
+#include "colorrampwidget.h"
+#include "hotspoteditorwidget.h"
 #include "disclosureicon.h"
 #include "dragnumericedit.h"
 #include "materialpreviewwidget.h"
+#include "openpbrinputcard.h"
 #include "previewenvironmentsettings.h"
 #include "texturearchive.h"
 #include "texturebrowserdialog.h"
 #include "texturecache.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "wheelfocusguard.h"
 
 #include <QAction>
@@ -20,6 +24,7 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
@@ -31,16 +36,19 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMenuBar>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
+#include <QUrl>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QStatusBar>
@@ -65,7 +73,7 @@ MainWindow::PageLayout MainWindow::createPage(const QString& title, const QStrin
     auto* host = new QWidget(scroll);
     auto* content = new QVBoxLayout(host);
     content->setContentsMargins(5, 5, 5, 9);
-    content->setSpacing(4);
+    content->setSpacing(6);
     auto* intro = new QFrame(host);
     intro->setObjectName(QStringLiteral("Card"));
     intro->setProperty("searchText", title + QStringLiteral(" ") + description);
@@ -91,6 +99,112 @@ QWidget* MainWindow::createOverviewPage()
     tabs->addTab(createValidationPage(), tr("Validation"));
     tabs->addTab(createMaterialInfoPage(), tr("Material"));
     tabs->addTab(createOverridesPage(), tr("Authored Overrides"));
+    return tabs;
+}
+
+QWidget* MainWindow::createHeaderPage()
+{
+    const Pbr::ShaderMode mode = m_document.shaderMode();
+    const bool all = mode == Pbr::ShaderMode::AllFeatures;
+    auto* tabs = new QTabWidget(m_pages);
+    tabs->setObjectName(QStringLiteral("HeaderTabs"));
+
+    auto page = createPage(tr("Material Header"), tr("Top-level shader family and render-pass flags written into the material header."));
+    auto* shaderCard = new QFrame(page.page);
+    shaderCard->setObjectName(QStringLiteral("Card"));
+    shaderCard->setProperty("searchText", tr("header shader family surface mode standard hair eye glass water landscape"));
+    auto* shaderForm = new QFormLayout(shaderCard);
+    shaderForm->setContentsMargins(10, 8, 10, 8);
+    shaderForm->setSpacing(6);
+    auto* shaderCombo = new QComboBox(shaderCard);
+    shaderCombo->addItems(Pbr::shaderModeNames());
+    const int curIdx = shaderCombo->findText(Pbr::shaderModeName(m_document.shaderMode()));
+    if (curIdx >= 0) shaderCombo->setCurrentIndex(curIdx);
+    connect(shaderCombo, &QComboBox::currentTextChanged, this, [this](const QString& text) {
+        const auto nextMode = Pbr::shaderModeFromName(text);
+        if (nextMode == m_document.shaderMode()) return;
+        applyDocumentChange(tr("Change Shader Family"), [this, nextMode] { m_document.setShaderMode(nextMode); });
+        rebuildWorkspace(m_currentPage);
+    });
+    shaderForm->addRow(tr("Shader family"), shaderCombo);
+    page.content->addWidget(shaderCard);
+
+    QFrame* renderCard = addSettingsCard(page.content, QStringLiteral("Advanced/Rendering"), tr("Render pass flags"), {
+        toggleField("receiveShadows", "Receive shadows", true, "Allows scene shadows to darken this material."),
+        toggleField("castShadows", "Cast shadows", true, "Includes geometry using this material in shadow maps."),
+        toggleField("receiveFog", "Receive fog", true, "Blends world distance and atmospheric fog over this material."),
+        toggleField("receiveDecals", "Receive decals", true, "Allows projected decals (bullet holes, blood, scorch marks) on this surface."),
+        toggleField("editorOnly", "Editor only", false, "Visible in editors and Creation Kit, skipped at runtime in-game (markers, triggers, helper geometry)."),
+        toggleField("nonOccluder", "Non-occluder", false, "Prevents this mesh from acting as an occlusion blocker in-game (windows, grates, chain-link fences, foliage).")
+    });
+    if (auto* form = renderCard ? renderCard->findChild<QFormLayout*>() : nullptr) {
+        const FieldSpec twoSidedField = toggleField("twoSided", "Two sided",
+            m_document.thinWalled() || m_document.shaderMode() == Pbr::ShaderMode::HairSurface,
+            "Renders both sides of thin geometry.");
+        auto* lbl = new QLabel(twoSidedField.label, renderCard);
+        lbl->setObjectName(QStringLiteral("Muted"));
+        lbl->setToolTip(twoSidedField.tooltip);
+        form->insertRow(0, lbl, createSettingEditor(QStringLiteral("Shading/Core"), twoSidedField));
+
+        const FieldSpec depthTestField = toggleField("depthTest", "Depth test", true,
+            "Rejects fragments hidden by existing scene depth.");
+        auto* dtLbl = new QLabel(depthTestField.label, renderCard);
+        dtLbl->setObjectName(QStringLiteral("Muted"));
+        dtLbl->setToolTip(depthTestField.tooltip);
+        form->addRow(dtLbl, createSettingEditor(QStringLiteral("Transparency/Depth"), depthTestField));
+
+        const FieldSpec depthWriteField = toggleField("depthWrite", "Depth write", true,
+            "Writes accepted pixels to the depth buffer.");
+        auto* dwLbl = new QLabel(depthWriteField.label, renderCard);
+        dwLbl->setObjectName(QStringLiteral("Muted"));
+        dwLbl->setToolTip(depthWriteField.tooltip);
+        form->addRow(dwLbl, createSettingEditor(QStringLiteral("Transparency/Depth"), depthWriteField));
+    }
+    if (mode == Pbr::ShaderMode::StandardSurface || all) {
+        addSettingsCard(page.content, QStringLiteral("SurfaceResponse"), tr("Surface response"), {
+            numberField("adhesion", "Adhesion", 1.0, 0.0, 1.0, 0.005, "Where runtime states (rain, dust, frost, blood) can settle: 1 = ordinary surface, 0 = sheds everything."),
+            choiceField("shelterChannel", "Shelter vertex channel", "None", {"None", "Red", "Green", "Blue", "Alpha"}, "Vertex-color channel painted 1 where geometry shelters the surface (under awnings, inside collars).")
+        });
+    }
+    page.content->addStretch();
+    tabs->addTab(page.page, tr("General"));
+    if (mode != Pbr::ShaderMode::LandscapeSurface)
+        tabs->addTab(createUvMappingPage(), tr("UV Mapping"));
+    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::LandscapeSurface || all)
+        tabs->addTab(createDecalsPage(), tr("Decals"));
+    return tabs;
+}
+
+QWidget* MainWindow::createMaterialPage()
+{
+    const Pbr::ShaderMode mode = m_document.shaderMode();
+    const bool all = mode == Pbr::ShaderMode::AllFeatures;
+    const bool hasCustomShading = mode == Pbr::ShaderMode::GlassSurface || mode == Pbr::ShaderMode::WaterSurface
+        || mode == Pbr::ShaderMode::UnlitEffect || all;
+    const bool hasDistortion = mode == Pbr::ShaderMode::GlassSurface || mode == Pbr::ShaderMode::WaterSurface
+        || mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect
+        || mode == Pbr::ShaderMode::PhysicallyLitEffect || all;
+    auto* tabs = new QTabWidget(m_pages);
+    tabs->setObjectName(QStringLiteral("MaterialTabs"));
+    if (hasCustomShading)
+        tabs->addTab(createShadingPage(), tr("Shading"));
+    if (hasDistortion)
+        tabs->addTab(createTransparencyPage(), tr("Transparency"));
+    return tabs;
+}
+
+QWidget* MainWindow::createGeometryGroupPage()
+{
+    const Pbr::ShaderMode mode = m_document.shaderMode();
+    const bool all = mode == Pbr::ShaderMode::AllFeatures;
+    auto* tabs = new QTabWidget(m_pages);
+    tabs->setObjectName(QStringLiteral("GeometryTabs"));
+    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::LandscapeSurface || all)
+        tabs->addTab(createGeometryPage(), tr("Height & Parallax"));
+    if (mode == Pbr::ShaderMode::StandardSurface || all)
+        tabs->addTab(createDecalsPage(), tr("Decals"));
+    if (mode == Pbr::ShaderMode::StandardSurface || all)
+        tabs->addTab(createDynamicNormalsPage(), tr("Dynamic Normals"));
     return tabs;
 }
 
@@ -159,7 +273,7 @@ QWidget* MainWindow::createOverridesPage()
         general.append(tr("Shader: %1").arg(Pbr::shaderModeName(m_document.shaderMode())));
     if (m_document.secondaryUvEnabled()) general.append(tr("Secondary UV: enabled"));
     if (m_document.tertiaryUvEnabled()) general.append(tr("Tertiary UV: enabled"));
-    if (m_document.thinWalled()) general.append(tr("Thin-walled: enabled"));
+    if (m_document.thinWalled()) general.append(tr("Geometry thin-walled: enabled"));
     if (!general.isEmpty()) addInfoCard(page.content, tr("Material"), general.join(QStringLiteral("\n")));
 
     const auto addTextureOverrides = [this, &page](const QString& title, const QJsonObject& set) {
@@ -226,14 +340,31 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                   : tr("Base material layer. Texture sockets live here; feature pages contain only algorithms and behavior."));
     const bool layerEnabled = tertiary ? m_document.tertiaryUvEnabled() : m_document.secondaryUvEnabled();
     if (secondary && !layerEnabled)
-        addInfoCard(page.content, tr("%1 UV is inactive").arg(layerName), tr("You can author this layer while it is disabled. Check %1 UV in the navigation to include it in the material.").arg(layerName), true);
+        addInfoCard(page.content, tr("%1 UV is inactive").arg(layerName), tr("You can author this layer while it is disabled. Toggle %1 UV on above to include it in the material.").arg(layerName), true);
     page.content->removeWidget(page.header);
     delete page.header;
     auto* bulkActions = new QFrame(page.page);
     bulkActions->setObjectName(QStringLiteral("Card"));
     bulkActions->setProperty("searchText", tr("copy paste reset UV layer texture overrides expand collapse all"));
     auto* bulkRow = new QHBoxLayout(bulkActions);
-    bulkRow->setContentsMargins(8, 5, 8, 5);
+    bulkRow->setContentsMargins(8, 5, 5, 5);
+    if (secondary) {
+        auto* layerToggle = new QToolButton(bulkActions);
+        layerToggle->setObjectName(QStringLiteral("InputToggle"));
+        layerToggle->setCheckable(true);
+        layerToggle->setChecked(layerEnabled);
+        layerToggle->setFixedSize(26, 26);
+        layerToggle->setToolTip(tr("Enable or disable %1 UV layer.").arg(layerName));
+        connect(layerToggle, &QToolButton::toggled, this, [this, tertiary, layerName, pageTitle](bool checked) {
+            applyDocumentChange(tr("Toggle %1 UV").arg(layerName), [this, tertiary, checked] {
+                if (tertiary) m_document.setTertiaryUvEnabled(checked);
+                else m_document.setSecondaryUvEnabled(checked);
+            });
+            updateWindowTitle();
+            QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
+        });
+        bulkRow->addWidget(layerToggle);
+    }
     auto* bulkLabel = new QLabel(pageTitle, bulkActions);
     bulkLabel->setObjectName(QStringLiteral("SectionTitle"));
     auto* uvBadge = new QLabel(tertiary ? tr("UV2") : (secondary ? tr("UV1") : tr("UV0")), bulkActions);
@@ -241,6 +372,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     uvBadge->setToolTip(tertiary ? tr("Independent third layer; its mesh coordinate source is chosen in UV Mapping.")
         : (secondary ? tr("TEXCOORD1") : tr("TEXCOORD0")));
     auto* enabledOnly = new QCheckBox(tr("Enabled only"), bulkActions);
+    enabledOnly->setProperty("inspectOnly", true);
     enabledOnly->setToolTip(tr("Hide disabled texture inputs without deleting their settings."));
     auto* bulkMenuButton = new QToolButton(bulkActions);
     bulkMenuButton->setText(QStringLiteral("⋯"));
@@ -253,6 +385,9 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     auto* expandAll = bulkMenu->addAction(tr("Expand All"));
     auto* collapseAll = bulkMenu->addAction(tr("Collapse All"));
     bulkMenu->addSeparator();
+    bulkMenu->addAction(tr("Compile / Auto-Pack to v7 .pbrm…"), this, &MainWindow::showCompileDialog);
+    bulkMenu->addAction(tr("Decompile / Unpack to .pbrmsrc…"), this, &MainWindow::decompileToSourceDialog);
+    bulkMenu->addSeparator();
     bulkMenu->addAction(tr("Copy Layer"), this, [this, uvSet] { copyUvLayer(uvSet); });
     bulkMenu->addAction(tr("Paste Layer"), this, [this, uvSet] { pasteUvLayer(uvSet); });
     bulkMenu->addAction(tr("Reset Layer"), this, [this, uvSet] { resetUvLayer(uvSet); });
@@ -263,18 +398,930 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     bulkRow->addWidget(enabledOnly);
     bulkRow->addWidget(bulkMenuButton);
     page.content->insertWidget(0, bulkActions);
+
+    // Live Source 2-style compiled v7 output summary strip on UV0 (metadata-only, <0.1 ms).
+    if (!secondary) {
+        qint64 beforeBytes = 0;
+        const auto packInputs = TexturePacker::extractInputsFromDocument(m_document, m_textureRoot, &beforeBytes);
+        if (!packInputs.isEmpty()) {
+            TexturePacker::PackOptions previewOpts;
+            const QFileInfo fi(m_document.fileName());
+            previewOpts.baseName = fi.completeBaseName().isEmpty() ? QStringLiteral("Material") : fi.completeBaseName();
+            previewOpts.opaqueBaseColor = m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+            previewOpts.foldConstantChannels = false;
+            const TexturePacker::PackPlan plan = TexturePacker::planPack(packInputs, previewOpts);
+            if (!plan.outputs.isEmpty()) {
+                auto* packStrip = new QFrame(page.page);
+                packStrip->setObjectName(QStringLiteral("Card"));
+                auto* stripRow = new QHBoxLayout(packStrip);
+                stripRow->setContentsMargins(8, 4, 5, 4);
+                stripRow->setSpacing(6);
+                QStringList parts;
+                for (const auto& o : plan.outputs)
+                    parts.append(QStringLiteral("%1 (%2)").arg(o.fileName, TexturePacker::formatLabel(o.format)));
+                const double afterMib = double(plan.afterBytes) / (1024.0 * 1024.0);
+                auto* stripLabel = new QLabel(
+                    tr("Compiled v7: %1 - %2 MiB").arg(parts.join(QStringLiteral(" - "))).arg(afterMib, 0, 'f', 1),
+                    packStrip);
+                stripLabel->setObjectName(QStringLiteral("Muted"));
+                stripLabel->setWordWrap(true);
+                stripRow->addWidget(stripLabel, 1);
+                page.content->insertWidget(1, packStrip);
+            }
+        }
+    }
     bulkActions->setContextMenuPolicy(Qt::CustomContextMenu);
     bulkActions->setToolTip(tr("Right-click for Copy Layer, Paste Layer, and Reset Layer."));
     connect(bulkActions, &QWidget::customContextMenuRequested, this, [this, bulkActions, uvSet](const QPoint& position) {
         QMenu menu(bulkActions);
         menu.addAction(tr("Copy Layer"), this, [this, uvSet] { copyUvLayer(uvSet); });
-        menu.addAction(tr("Paste Layer"), this, [this, uvSet] { pasteUvLayer(uvSet); });
+        auto* pasteAct = menu.addAction(tr("Paste Layer"), this, [this, uvSet] { pasteUvLayer(uvSet); });
+        pasteAct->setEnabled(!isCompiledReadOnly());
         menu.addSeparator();
-        menu.addAction(tr("Reset Layer"), this, [this, uvSet] { resetUvLayer(uvSet); });
+        auto* resetAct = menu.addAction(tr("Reset Layer"), this, [this, uvSet] { resetUvLayer(uvSet); });
+        resetAct->setEnabled(!isCompiledReadOnly());
         menu.exec(bulkActions->mapToGlobal(position));
     });
 
     // Coordinate transforms and controller binding live on the dedicated UV Mapping page.
+    // On Primary, Secondary, and Tertiary UV (Standard / AllFeatures), render Valve Source 2-style 1-card-per-input OpenPBR cards!
+    const bool usePerInputOpenPbr = (m_document.shaderMode() == Pbr::ShaderMode::StandardSurface || m_document.shaderMode() == Pbr::ShaderMode::AllFeatures);
+    if (usePerInputOpenPbr) {
+        const QString prefix = tertiary ? QStringLiteral("tertiary") : (secondary ? QStringLiteral("secondary") : QStringLiteral("primary"));
+        const auto sk = [&](const char* suffix) { return prefix + QString::fromLatin1(suffix); };
+        const bool isSrcFile = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+        QVector<OpenPbrInputSpec> allSpecs{
+            // Base
+            {QStringLiteral("base_color"), tr("Base Color"), tr("sRGB albedo color"), QStringLiteral("BC"), QColor(74, 126, 179),
+                sk("BaseColor"), {}, QStringLiteral("base_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), !secondary},
+            {QStringLiteral("geometry_opacity"), tr("Geometry Opacity"), tr("Linear opacity / alpha mask [0..1]"), QStringLiteral("OP"), QColor(108, 128, 140),
+                sk("BaseColor"), QStringLiteral("swapA"), QStringLiteral("geometry_opacity_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("base_metalness"), tr("Base Metalness"), tr("Linear scalar [0..1]"), QStringLiteral("M"), QColor(115, 130, 148),
+                sk("Rmaos"), QStringLiteral("swapG"), QStringLiteral("base_metalness_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), !secondary},
+            {QStringLiteral("base_weight"), tr("Base Weight"), tr("Linear diffuse / base scale [0..1]"), QStringLiteral("BW"), QColor(78, 118, 162),
+                sk("BaseExtras"), QStringLiteral("swapR"), QStringLiteral("base_weight_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("base_diffuse_roughness"), tr("Diffuse Roughness"), tr("Linear Oren-Nayar diffuse roughness [0..1]"), QStringLiteral("DR"), QColor(88, 124, 144),
+                sk("BaseExtras"), QStringLiteral("swapG"), QStringLiteral("base_diffuse_roughness_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Specular
+            {QStringLiteral("specular_roughness"), tr("Specular Roughness"), tr("Linear microsurface roughness [0..1]"), QStringLiteral("R"), QColor(96, 142, 118),
+                sk("Rmaos"), QStringLiteral("swapR"), QStringLiteral("specular_roughness_override"), false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), !secondary},
+            {QStringLiteral("specular_weight"), tr("Specular Weight"), tr("Linear dielectric specular scale [0..1]"), QStringLiteral("SW"), QColor(102, 132, 152),
+                sk("Rmaos"), QStringLiteral("swapA"), QStringLiteral("specular_weight_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("specular_color"), tr("Specular Color"), tr("sRGB dielectric Fresnel tint"), QStringLiteral("SC"), QColor(120, 136, 168),
+                sk("SpecularColor"), {}, QStringLiteral("specular_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("specular_ior"), tr("Specular IOR"), tr("Linear index of refraction [1.0..3.0]"), QStringLiteral("SI"), QColor(114, 130, 162),
+                sk("SpecularColor"), QStringLiteral("swapA"), QStringLiteral("specular_ior_override"), false, false, 1.5, 1.0, 3.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Geometry & Surface
+            {QStringLiteral("geometry_normal"), tr("Geometry Normal"), tr("Tangent-space RG normal"), QStringLiteral("N"), QColor(112, 108, 186),
+                sk("Normal"), {}, QStringLiteral("geometry_normal_override"), true, true, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#8080FF"), !secondary},
+            {QStringLiteral("ambient_occlusion"), tr("Ambient Occlusion"), tr("Linear indirect occlusion [0..1]"), QStringLiteral("AO"), QColor(96, 118, 104),
+                sk("Rmaos"), QStringLiteral("swapB"), QStringLiteral("ambient_occlusion_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), !secondary},
+            {QStringLiteral("geometry_height"), tr("Geometry Height"), tr("Linear height / parallax [0..1]"), QStringLiteral("H"), QColor(124, 118, 146),
+                sk("Normal"), QStringLiteral("swapB"), QStringLiteral("geometry_height_override"), false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("curvature"), tr("Curvature"), tr("Linear signed curvature [0..1]"), QStringLiteral("CV"), QColor(120, 116, 132),
+                sk("Normal"), QStringLiteral("swapA"), {}, false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("porosity"), tr("Porosity"), tr("Linear fluid absorption [0..1]"), QStringLiteral("PO"), QColor(108, 122, 134),
+                sk("Rmaos"), QStringLiteral("swapA"), QStringLiteral("porosity_override"), false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Coat
+            {QStringLiteral("coat_weight"), tr("Coat Weight"), tr("Linear clearcoat weight [0..1]"), QStringLiteral("CW"), QColor(92, 138, 168),
+                sk("Coat"), QStringLiteral("swapA"), QStringLiteral("coat_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("coat_color"), tr("Coat Color"), tr("sRGB clearcoat absorption tint"), QStringLiteral("CC"), QColor(96, 142, 174),
+                sk("CoatColor"), {}, QStringLiteral("coat_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("coat_roughness"), tr("Coat Roughness"), tr("Linear clearcoat roughness [0..1]"), QStringLiteral("CR"), QColor(92, 132, 152),
+                sk("Coat"), QStringLiteral("swapB"), QStringLiteral("coat_roughness_override"), false, false, 0.1, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("coat_roughness_anisotropy"), tr("Coat Anisotropy"), tr("Linear clearcoat roughness anisotropy [0..1]"), QStringLiteral("CA"), QColor(90, 128, 156),
+                sk("CoatParams"), QStringLiteral("swapB"), QStringLiteral("coat_roughness_anisotropy_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("coat_ior"), tr("Coat IOR"), tr("Linear clearcoat index of refraction [1.0..3.0]"), QStringLiteral("CI"), QColor(88, 126, 158),
+                sk("CoatParams"), QStringLiteral("swapR"), QStringLiteral("coat_ior_override"), false, false, 1.6, 1.0, 3.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("coat_darkening"), tr("Coat Darkening"), tr("Linear clearcoat internal reflection darkening [0..1]"), QStringLiteral("CD"), QColor(84, 120, 148),
+                sk("CoatParams"), QStringLiteral("swapG"), QStringLiteral("coat_darkening_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("geometry_coat_normal"), tr("Geometry Coat Normal"), tr("Tangent-space RG coat normal"), QStringLiteral("CN"), QColor(112, 112, 178),
+                sk("Coat"), {}, QStringLiteral("geometry_coat_normal_override"), true, true, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#8080FF"), false},
+            // Transmission
+            {QStringLiteral("transmission_weight"), tr("Transmission Weight"), tr("Linear glass / dielectric refraction weight [0..1]"), QStringLiteral("TW"), QColor(86, 152, 172),
+                sk("Transmission"), QStringLiteral("swapA"), QStringLiteral("transmission_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("transmission_color"), tr("Transmission Color"), tr("sRGB transmitted / Beer-Lambert tint color"), QStringLiteral("TC"), QColor(92, 158, 178),
+                sk("Transmission"), {}, QStringLiteral("transmission_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("transmission_depth"), tr("Transmission Depth"), tr("Linear absorption distance (0 = thin tint)"), QStringLiteral("TD"), QColor(82, 144, 166),
+                sk("TransmissionParams"), QStringLiteral("swapR"), QStringLiteral("transmission_depth_override"), false, false, 0.0, 0.0, 100.0, 0.01, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("transmission_scatter"), tr("Transmission Scatter"), tr("sRGB volumetric interior scatter color"), QStringLiteral("TS"), QColor(84, 140, 162),
+                sk("TransmissionScatter"), {}, QStringLiteral("transmission_scatter_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#000000"), false},
+            {QStringLiteral("transmission_scatter_anisotropy"), tr("Transmission Scatter Anisotropy"), tr("Linear scatter phase anisotropy [-1..1]"), QStringLiteral("TSA"), QColor(78, 134, 156),
+                sk("TransmissionParams"), QStringLiteral("swapG"), QStringLiteral("transmission_scatter_anisotropy_override"), false, false, 0.0, -1.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Emission
+            {QStringLiteral("emission_color"), tr("Emission Color"), tr("sRGB emitted color"), QStringLiteral("EC"), QColor(196, 128, 66),
+                sk("Emissive"), {}, QStringLiteral("emission_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#000000"), false},
+            {QStringLiteral("emission_luminance"), tr("Emission Luminance"), tr("Linear emitted intensity (nits / scale)"), QStringLiteral("EL"), QColor(192, 124, 64),
+                sk("EmissiveParams"), QStringLiteral("swapR"), QStringLiteral("emission_luminance_override"), false, false, 100.0, 0.0, 10000.0, 1.0, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("emission_mask"), tr("Emission Mask"), tr("Linear emission mask [0..1]"), QStringLiteral("EM"), QColor(186, 118, 62),
+                sk("Emissive"), QStringLiteral("swapA"), QStringLiteral("emission_mask_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Subsurface
+            {QStringLiteral("subsurface_color"), tr("Subsurface Color"), tr("sRGB subsurface scatter color"), QStringLiteral("SSC"), QColor(188, 96, 92),
+                sk("Subsurface"), {}, QStringLiteral("subsurface_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("subsurface_weight"), tr("Subsurface Weight"), tr("Linear subsurface blend [0..1]"), QStringLiteral("SSW"), QColor(178, 88, 86),
+                sk("Subsurface"), QStringLiteral("swapA"), QStringLiteral("subsurface_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("subsurface_scale"), tr("Subsurface Radius Scale"), tr("Linear scatter radius multiplier"), QStringLiteral("SSS"), QColor(172, 86, 92),
+                sk("SubsurfaceParams"), QStringLiteral("swapA"), QStringLiteral("subsurface_scale_override"), false, false, 1.0, 0.0, 100.0, 0.01, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("subsurface_radius"), tr("Subsurface Radius"), tr("Linear mean free path"), QStringLiteral("SSR"), QColor(168, 86, 98),
+                sk("SubsurfaceParams"), QStringLiteral("swapR"), QStringLiteral("subsurface_radius_override"), false, false, 1.0, 0.0, 100.0, 0.01, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("subsurface_thickness"), tr("Subsurface Thickness"), tr("Linear normalized thickness [0..1]"), QStringLiteral("SST"), QColor(164, 84, 96),
+                sk("SubsurfaceParams"), QStringLiteral("swapG"), QStringLiteral("subsurface_thickness_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("subsurface_scatter_anisotropy"), tr("Subsurface Scatter Anisotropy"), tr("Scatter anisotropy [-1..1]"), QStringLiteral("SSA"), QColor(158, 82, 96),
+                sk("SubsurfaceParams"), QStringLiteral("swapB"), QStringLiteral("subsurface_scatter_anisotropy_override"), false, false, 0.0, -1.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Surface Effects
+            {QStringLiteral("fuzz_weight"), tr("Fuzz Weight"), tr("Linear sheen / fuzz weight [0..1]"), QStringLiteral("FW"), QColor(148, 114, 152),
+                sk("SurfaceEffects"), QStringLiteral("swapR"), QStringLiteral("fuzz_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("fuzz_color"), tr("Fuzz Color"), tr("sRGB sheen / fuzz tint color"), QStringLiteral("FC"), QColor(154, 120, 158),
+                sk("FuzzColor"), {}, QStringLiteral("fuzz_color_override"), true, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("fuzz_roughness"), tr("Fuzz Roughness"), tr("Linear sheen / fuzz roughness [0..1]"), QStringLiteral("FR"), QColor(142, 108, 146),
+                sk("FuzzColor"), QStringLiteral("swapA"), QStringLiteral("fuzz_roughness_override"), false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("glints_weight"), tr("Glints Weight"), tr("Linear micro-glints weight [0..1]"), QStringLiteral("GW"), QColor(162, 134, 92),
+                sk("SurfaceEffects"), QStringLiteral("swapG"), QStringLiteral("glints_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("thin_film_thickness"), tr("Thin Film Thickness"), tr("Linear film thickness (um)"), QStringLiteral("TFT"), QColor(94, 146, 156),
+                sk("SurfaceEffects"), QStringLiteral("swapB"), QStringLiteral("thin_film_thickness_override"), false, false, 0.5, 0.0, 3.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("thin_film_weight"), tr("Thin Film Weight"), tr("Linear iridescence weight [0..1]"), QStringLiteral("TFW"), QColor(88, 138, 152),
+                sk("SurfaceEffects"), QStringLiteral("swapA"), QStringLiteral("thin_film_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("thin_film_ior"), tr("Thin Film IOR"), tr("Linear iridescence film IOR [1.0..3.0]"), QStringLiteral("TFI"), QColor(84, 132, 148),
+                sk("ThinFilmParams"), QStringLiteral("swapR"), QStringLiteral("thin_film_ior_override"), false, false, 1.4, 1.0, 3.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("retroreflection_weight"), tr("Retroreflection Weight"), tr("Linear retroreflection weight [0..1]"), QStringLiteral("RRW"), QColor(156, 146, 94),
+                sk("Retroreflection"), QStringLiteral("swapR"), QStringLiteral("retroreflection_weight_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("retroreflection_roughness"), tr("Retroreflection Roughness"), tr("Linear retroreflection lobe roughness [0..1]"), QStringLiteral("RRR"), QColor(148, 138, 88),
+                sk("Retroreflection"), QStringLiteral("swapG"), QStringLiteral("retroreflection_roughness_override"), false, false, 0.25, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Anisotropy & Extra Normals
+            {QStringLiteral("specular_roughness_anisotropy"), tr("Specular Anisotropy"), tr("Linear anisotropy strength [0..1]"), QStringLiteral("AN"), QColor(106, 138, 158),
+                sk("Anisotropy"), QStringLiteral("swapR"), QStringLiteral("specular_roughness_anisotropy_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("geometry_tangent"), tr("Geometry Tangent"), tr("Linear tangent rotation [0..1]"), QStringLiteral("GT"), QColor(100, 130, 152),
+                sk("Anisotropy"), QStringLiteral("swapG"), QStringLiteral("geometry_tangent_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("bent_normal"), tr("Bent Normal"), tr("Tangent-space RG bent normal"), QStringLiteral("BN"), QColor(108, 108, 174),
+                sk("BentNormal"), {}, {}, true, true, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#8080FF"), false},
+            {QStringLiteral("detail_normal"), tr("Detail Normal"), tr("Tangent-space RG detail normal"), QStringLiteral("DN"), QColor(118, 114, 182),
+                sk("DetailNormal"), {}, {}, true, true, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#8080FF"), false},
+            {QStringLiteral("detail_normal_mask"), tr("Detail Normal Mask"), tr("Linear detail normal blend mask [0..1]"), QStringLiteral("DNM"), QColor(112, 108, 176),
+                sk("DetailNormal"), QStringLiteral("swapA"), QStringLiteral("detail_normal_mask_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("dynamic_normal"), tr("Dynamic Normal"), tr("Tangent-space RG animated / expression normal"), QStringLiteral("DYN"), QColor(126, 114, 190),
+                sk("DynamicNormal"), {}, {}, true, true, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#8080FF"), false},
+            {QStringLiteral("distortion"), tr("Distortion"), tr("Linear RG refraction / heat-haze offset field"), QStringLiteral("DIST"), QColor(94, 142, 166),
+                sk("Distortion"), {}, {}, true, true, 0.0, 0.0, 2.0, 0.005, QStringLiteral("#8080FF"), false},
+            {QStringLiteral("fresnel_rim_mask"), tr("Fresnel Rim"), tr("Linear mask for view-angle rim / center gradient effects"), QStringLiteral("RIM"), QColor(96, 134, 188),
+                sk("FresnelRim"), QStringLiteral("swapR"), QStringLiteral("fresnel_rim_mask_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Tint Masks 1..4 (individual scalar masks -> auto-packed into BC4/BC5/BC7)
+            {QStringLiteral("tint_mask_1"), tr("Tint Mask 1"), tr("Linear tint mask channel 1 [0..1]"), QStringLiteral("TM1"), QColor(168, 92, 92),
+                sk("TintMask"), QStringLiteral("swapR"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("tint_mask_2"), tr("Tint Mask 2"), tr("Linear tint mask channel 2 [0..1]"), QStringLiteral("TM2"), QColor(96, 156, 104),
+                sk("TintMask"), QStringLiteral("swapG"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("tint_mask_3"), tr("Tint Mask 3"), tr("Linear tint mask channel 3 [0..1]"), QStringLiteral("TM3"), QColor(92, 126, 178),
+                sk("TintMask"), QStringLiteral("swapB"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("tint_mask_4"), tr("Tint Mask 4"), tr("Linear tint mask channel 4 [0..1]"), QStringLiteral("TM4"), QColor(152, 116, 168),
+                sk("TintMask"), QStringLiteral("swapA"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Surface State Masks 1..4 (optional FO4CS runtime extension)
+            {QStringLiteral("surface_state_mask_1"), tr("Surface State Mask 1"), tr("Linear runtime state mask 1 [0..1]"), QStringLiteral("SM1"), QColor(134, 118, 96),
+                sk("SurfaceStateMasks"), QStringLiteral("swapR"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("surface_state_mask_2"), tr("Surface State Mask 2"), tr("Linear runtime state mask 2 [0..1]"), QStringLiteral("SM2"), QColor(126, 112, 94),
+                sk("SurfaceStateMasks"), QStringLiteral("swapG"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("surface_state_mask_3"), tr("Surface State Mask 3"), tr("Linear runtime state mask 3 [0..1]"), QStringLiteral("SM3"), QColor(118, 108, 92),
+                sk("SurfaceStateMasks"), QStringLiteral("swapB"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("surface_state_mask_4"), tr("Surface State Mask 4"), tr("Linear runtime state mask 4 [0..1]"), QStringLiteral("SM4"), QColor(110, 104, 90),
+                sk("SurfaceStateMasks"), QStringLiteral("swapA"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+        };
+
+        // Append any user-defined Custom Texture inputs authored on this UV layer.
+        {
+            const QString customPrefix = prefix + QStringLiteral("Custom_");
+            const QJsonObject setObj = m_document.textureSet(uvSet);
+            QStringList customKeys;
+            for (auto it = setObj.constBegin(); it != setObj.constEnd(); ++it) {
+                if (it.key().startsWith(customPrefix)) customKeys.append(it.key());
+            }
+            customKeys.sort(Qt::CaseInsensitive);
+            for (const QString& slotKey : customKeys) {
+                const QJsonObject vals = setObj.value(slotKey).toObject().value(QStringLiteral("values")).toObject();
+                const QString rawName = vals.value(QStringLiteral("custom_name")).toString(slotKey.mid(customPrefix.size()));
+                const QString typeStr = vals.value(QStringLiteral("custom_type")).toString(QStringLiteral("Scalar / Mask (1ch Linear — BC4)"));
+                const bool isColorType = typeStr.contains(QLatin1String("Color")) || typeStr.contains(QLatin1String("Normal")) || typeStr.contains(QLatin1String("Data"));
+                const bool isNormalType = typeStr.contains(QLatin1String("Normal"));
+                const QString defHex = isNormalType ? QStringLiteral("#8080FF") : QStringLiteral("#FFFFFF");
+                allSpecs.append({
+                    QStringLiteral("custom_") + rawName,
+                    tr("Custom: %1").arg(rawName),
+                    typeStr,
+                    QStringLiteral("CUST"),
+                    QColor(116, 130, 152),
+                    slotKey,
+                    {},
+                    QStringLiteral("custom_") + rawName + QStringLiteral("_override"),
+                    isColorType,
+                    isNormalType,
+                    1.0, 0.0, 1.0, 0.005,
+                    defHex,
+                    false
+                });
+            }
+        }
+
+        // Helper: fold CS2-style map-owned parameters directly inside each OpenPBR input card.
+        const auto attachCardExtras = [this, uvSet, sk, secondary, tertiary, pageTitle](OpenPbrInputCard* card) {
+            const QString pid = card->spec().paramName;
+            auto* grid = new QWidget();
+            auto* form = new QFormLayout(grid);
+            form->setContentsMargins(0, 0, 0, 0);
+            form->setHorizontalSpacing(6);
+            form->setVerticalSpacing(6);
+            form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            auto addSettingField = [&](const QString& section, const FieldSpec& f) {
+                QWidget* ed = createSettingEditor(section, f);
+                auto* lbl = new QLabel(f.label, grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                lbl->setToolTip(f.tooltip);
+                form->addRow(lbl, ed);
+            };
+            auto addSlotNumber = [&](const QString& slotKey, const QString& valKey, const QString& label,
+                                     double defVal, double minV, double maxV, double stepV) {
+                const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+                auto* ed = new DragNumericEdit(grid);
+                ed->setRange(minV, maxV);
+                ed->setSingleStep(stepV);
+                ed->setDecimals(4);
+                ed->setValue(st.values.value(valKey).toDouble(defVal));
+                installDefaultReset(ed, defVal);
+                connect(ed, &DragNumericEdit::valueChanged, this, [this, uvSet, slotKey, valKey, label](double v) {
+                    applyDocumentChange(tr("Change %1").arg(label), [this, uvSet, slotKey, valKey, v] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.values.insert(valKey, v);
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+                auto* lbl = new QLabel(label, grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lbl, ed);
+                return std::pair<QLabel*, DragNumericEdit*>{lbl, ed};
+            };
+            auto addSlotColor = [&](const QString& slotKey, const QString& valKey, const QString& label, const QString& defHex) {
+                const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+                auto* ed = new ColorEdit(QColor(st.values.value(valKey).toString(defHex)), grid);
+                installDefaultReset(ed, defHex);
+                connect(ed, &ColorEdit::colorChanged, this, [this, uvSet, slotKey, valKey, label](const QColor& c) {
+                    applyDocumentChange(tr("Change %1").arg(label), [this, uvSet, slotKey, valKey, c] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.values.insert(valKey, c.name().toUpper());
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+                auto* lbl = new QLabel(label, grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lbl, ed);
+            };
+            auto addSlotToggle = [&](const QString& slotKey, const QString& valKey, const QString& label, bool defVal) {
+                const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+                auto* ed = new QCheckBox(grid);
+                ed->setChecked(st.values.value(valKey).toBool(defVal));
+                installDefaultReset(ed, defVal);
+                connect(ed, &QCheckBox::toggled, this, [this, uvSet, slotKey, valKey, label](bool on) {
+                    applyDocumentChange(tr("Toggle %1").arg(label), [this, uvSet, slotKey, valKey, on] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.values.insert(valKey, on);
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+                auto* lbl = new QLabel(label, grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lbl, ed);
+                return ed;
+            };
+
+            auto addSlotChoice = [&](const QString& slotKey, const QString& valKey, const QString& label, const QString& defVal, const QStringList& choices) {
+                const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+                auto* ed = new QComboBox(grid);
+                ed->addItems(choices);
+                const int idx = ed->findText(st.values.value(valKey).toString(defVal));
+                if (idx >= 0) ed->setCurrentIndex(idx);
+                installDefaultReset(ed, defVal);
+                connect(ed, &QComboBox::currentTextChanged, this, [this, uvSet, slotKey, valKey, label](const QString& v) {
+                    applyDocumentChange(tr("Change %1").arg(label), [this, uvSet, slotKey, valKey, v] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.values.insert(valKey, v);
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+                auto* lbl = new QLabel(label, grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lbl, ed);
+            };
+
+            if (pid == QLatin1String("base_color")) {
+                addSlotColor(sk("BaseColor"), QStringLiteral("base_color_tint"), tr("Color tint"), QStringLiteral("#FFFFFF"));
+                addSlotNumber(sk("BaseColor"), QStringLiteral("base_color_tint_amount"), tr("Tint amount"), 1.0, 0.0, 1.0, 0.005);
+                if (secondary) {
+                    const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, sk("BaseColor"));
+                    auto* blendBox = new QComboBox(grid);
+                    blendBox->addItems({QStringLiteral("Masked Replace"), QStringLiteral("Overlay"), QStringLiteral("Multiply"), QStringLiteral("Add"), QStringLiteral("Base")});
+                    const QString cur = st.values.value(QStringLiteral("layer_blend")).toString(QStringLiteral("Masked Replace"));
+                    const int idx = blendBox->findText(cur);
+                    if (idx >= 0) blendBox->setCurrentIndex(idx);
+                    installDefaultReset(blendBox, QStringLiteral("Masked Replace"));
+                    connect(blendBox, &QComboBox::currentTextChanged, this, [this, uvSet, slotKey = sk("BaseColor")](const QString& mode) {
+                        applyDocumentChange(tr("Change Layer Blend"), [this, uvSet, slotKey, mode] {
+                            Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                            s.values.insert(QStringLiteral("layer_blend"), mode);
+                            m_document.setTextureSlot(uvSet, slotKey, s);
+                        });
+                    });
+                    auto* lbl = new QLabel(tr("Layer blend"), grid);
+                    lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                    form->addRow(lbl, blendBox);
+                }
+            } else if (pid == QLatin1String("geometry_opacity")) {
+                if (!secondary) {
+                    addSettingField(QStringLiteral("Transparency/Composition"),
+                        choiceField("mode", "Blend mode", "Opaque", {"Opaque", "Alpha Test", "Alpha Blend", "Premultiplied", "Additive", "Multiply"}, "Composition mode for opacity."));
+                    addSettingField(QStringLiteral("Transparency/Composition"),
+                        numberField("threshold", "Alpha threshold", 0.5, 0.0, 1.0, 0.005, "Alpha-test cutout threshold."));
+                    addSettingField(QStringLiteral("Transparency/Composition"),
+                        toggleField("dither", "Dithered cutout", false, "Uses dithered alpha-test transitions."));
+                    addSettingField(QStringLiteral("Transparency/Depth"),
+                        choiceField("sort", "Sort mode", "Automatic", {"Automatic", "Object", "Per Triangle", "Priority"}, "Transparency sorting strategy."));
+                    addSettingField(QStringLiteral("Transparency/Depth"),
+                        numberField("softIntersection", "Soft intersection", 0.0, 0.0, 1000.0, 0.01, "Fades translucent effects near scene intersections."));
+                }
+            } else if (pid == QLatin1String("geometry_normal")) {
+                addSlotNumber(sk("Normal"), QStringLiteral("normal_strength"), tr("Normal strength"), 1.0, 0.0, 4.0, 0.01);
+                if (!secondary) {
+                    addSettingField(QStringLiteral("Shading/Core"),
+                        choiceField("normalSpace", "Normal space", "Tangent", {"Tangent", "Model", "World"}, "Coordinate space used to decode the normal map."));
+                    addSettingField(QStringLiteral("Shading/Core"),
+                        toggleField("specularAa", "Specular AA", true, "Folds normal variance into roughness at distance."));
+                    addSettingField(QStringLiteral("Shading/Core"),
+                        numberField("specularAaStrength", "Specular AA scale", 1.0, 0.0, 4.0, 0.01, "Scales specular anti-aliasing."));
+                }
+            } else if (pid == QLatin1String("geometry_height")) {
+                if (!secondary) {
+                    addSettingField(QStringLiteral("Geometry/Source"), toggleField("invert", "Invert height", false, "Reverses high and low values."));
+                    addSettingField(QStringLiteral("Geometry/Source"), numberField("center", "Height center", 0.5, 0.0, 1.0, 0.005, "Undisplaced reference height."));
+                    addSettingField(QStringLiteral("Geometry/Parallax"), toggleField("enabled", "Parallax enabled", false, "Offsets UVs using height."));
+                    addSettingField(QStringLiteral("Geometry/Parallax"), choiceField("mode", "Parallax mode", "Offset", {"Offset", "Parallax Occlusion Mapping", "Self-Shadowed POM"}, "Parallax algorithm."));
+                    addSettingField(QStringLiteral("Geometry/Parallax"), numberField("depth", "Parallax depth", 0.05, 0.0, 1.0, 0.001, "Apparent parallax depth."));
+                }
+            } else if (pid == QLatin1String("emission_color")) {
+                addSlotToggle(sk("Emissive"), QStringLiteral("emission_alpha_tint_mask"), tr("Alpha tint mask"), false);
+            } else if (pid == QLatin1String("subsurface_color")) {
+                QCheckBox* useBaseCb = addSlotToggle(sk("Subsurface"), QStringLiteral("subsurface_use_base_color"), tr("Use base color"), false);
+                auto [satLbl, satEd] = addSlotNumber(sk("Subsurface"), QStringLiteral("subsurface_base_color_saturation"), tr("Base color saturation"), 2.0, 0.0, 4.0, 0.01);
+                auto [briLbl, briEd] = addSlotNumber(sk("Subsurface"), QStringLiteral("subsurface_base_color_brightness"), tr("Base color brightness"), 1.0, 0.0, 4.0, 0.01);
+                auto syncBaseShapeEnabled = [satLbl, satEd, briLbl, briEd](bool on) {
+                    satLbl->setEnabled(on);
+                    satEd->setEnabled(on);
+                    briLbl->setEnabled(on);
+                    briEd->setEnabled(on);
+                };
+                syncBaseShapeEnabled(useBaseCb->isChecked());
+                connect(useBaseCb, &QCheckBox::toggled, this, syncBaseShapeEnabled);
+            } else if (pid == QLatin1String("subsurface_weight")) {
+                if (!secondary) {
+                    auto* tw = new QCheckBox(grid);
+                    tw->setChecked(m_document.thinWalled());
+                    connect(tw, &QCheckBox::toggled, this, [this](bool on) {
+                        applyDocumentChange(tr("Toggle Thin-Walled"), [this, on] { m_document.setThinWalled(on); });
+                    });
+                    auto* lbl = new QLabel(tr("Thin-walled"), grid);
+                    lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                    form->addRow(lbl, tw);
+                }
+            } else if (pid == QLatin1String("detail_normal")) {
+                addSlotNumber(sk("DetailNormal"), QStringLiteral("detail_normal_strength"), tr("Detail strength"), 1.0, 0.0, 4.0, 0.01);
+                addSlotNumber(sk("DetailNormal"), QStringLiteral("detail_normal_scale"), tr("UV tiling"), 4.0, 0.1, 64.0, 0.1);
+            } else if (pid == QLatin1String("dynamic_normal")) {
+                const QString dynSec = tertiary ? QStringLiteral("DynamicNormals/Tertiary")
+                    : (secondary ? QStringLiteral("DynamicNormals/Secondary") : QStringLiteral("DynamicNormals/Primary"));
+                addSettingField(dynSec, choiceField("source", "Driver source", "Facial Expression", {"Facial Expression", "Animation Parameter", "Vertex Value", "Constant"}, "Runtime driver controlling dynamic normal blend."));
+                addSettingField(dynSec, textField("parameter", "Parameter", "ExpressionWeight", "Animation or runtime parameter name."));
+                addSettingField(dynSec, choiceField("blend", "Normal blend", "Reoriented", {"Reoriented", "Whiteout", "Linear"}, "Normal-combination method."));
+                addSettingField(dynSec, toggleField("invert", "Invert driver", false, "Reverses driver response."));
+            } else if (pid == QLatin1String("distortion")) {
+                addSlotNumber(sk("Distortion"), QStringLiteral("distortion_strength"), tr("Distortion strength"), 0.05, 0.0, 2.0, 0.005);
+                if (!secondary) {
+                    addSettingField(QStringLiteral("Transparency/Distortion"), choiceField("combine", "Combine mode", "Add", {"Add", "Maximum", "Primary Overrides Secondary"}, "Combines enabled Primary and Secondary UV distortion inputs."));
+                    addSettingField(QStringLiteral("Transparency/Distortion"), toggleField("writeDepth", "Write distortion depth", false, "Allows later distortion layers to respect this surface."));
+                }
+            } else if (pid == QLatin1String("fresnel_rim_mask")) {
+                const QString rimSlot = sk("FresnelRim");
+                const auto curRim = m_document.textureSlot(uvSet, rimSlot);
+                auto* ramp = new ColorRampWidget(grid);
+                if (curRim.values.value(QStringLiteral("fresnel_rim_stops")).isArray())
+                    ramp->setStops(ColorRampWidget::fromJson(curRim.values.value(QStringLiteral("fresnel_rim_stops")).toArray()));
+                ramp->setInterpolation(curRim.values.value(QStringLiteral("fresnel_rim_interp")).toString(QStringLiteral("Linear")));
+                connect(ramp, &ColorRampWidget::changed, this, [this, uvSet, rimSlot, ramp] {
+                    applyDocumentChange(tr("Edit Fresnel Rim Gradient"), [this, uvSet, rimSlot, ramp] {
+                        auto s = m_document.textureSlot(uvSet, rimSlot);
+                        s.values.insert(QStringLiteral("fresnel_rim_stops"), ramp->toJson());
+                        s.values.insert(QStringLiteral("fresnel_rim_interp"), ramp->interpolation());
+                        m_document.setTextureSlot(uvSet, rimSlot, s);
+                    });
+                });
+                auto* rampLbl = new QLabel(tr("Color ramp"), grid);
+                rampLbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(rampLbl, ramp);
+
+                // Optional custom 1D LUT texture override (e.g. 256x1 RGBA strip)
+                auto* lutRowWidget = new QWidget(grid);
+                auto* lutRow = new QHBoxLayout(lutRowWidget);
+                lutRow->setContentsMargins(0, 0, 0, 0);
+                lutRow->setSpacing(6);
+                auto* lutEdit = new QLineEdit(curRim.values.value(QStringLiteral("fresnel_rim_lut")).toString(), lutRowWidget);
+                lutEdit->setPlaceholderText(tr("Optional 1D gradient LUT (.png / .dds) — uses Color Ramp when empty"));
+                auto* lutBrowse = new QPushButton(tr("Browse…"), lutRowWidget);
+                auto* lutClear = new QPushButton(tr("Clear"), lutRowWidget);
+                lutRow->addWidget(lutEdit, 1);
+                lutRow->addWidget(lutBrowse);
+                lutRow->addWidget(lutClear);
+                auto commitLut = [this, uvSet, rimSlot](const QString& path) {
+                    applyDocumentChange(tr("Set Fresnel Rim LUT"), [this, uvSet, rimSlot, path] {
+                        auto s = m_document.textureSlot(uvSet, rimSlot);
+                        if (path.trimmed().isEmpty()) s.values.remove(QStringLiteral("fresnel_rim_lut"));
+                        else s.values.insert(QStringLiteral("fresnel_rim_lut"), path.trimmed());
+                        m_document.setTextureSlot(uvSet, rimSlot, s);
+                    });
+                };
+                connect(lutEdit, &QLineEdit::editingFinished, this, [lutEdit, commitLut] { commitLut(lutEdit->text()); });
+                connect(lutBrowse, &QPushButton::clicked, this, [this, lutEdit, commitLut] {
+                    const QString picked = QFileDialog::getOpenFileName(this, tr("Select 1D Gradient LUT"), m_recentDirectory,
+                        tr("Textures (*.png *.tga *.dds *.tif *.tiff *.exr *.psd *.jpg *.webp *.bmp);;All Files (*.*)"));
+                    if (picked.isEmpty()) return;
+                    const QString authored = TextureImage::authoredPathForFile(picked, m_textureRoot);
+                    lutEdit->setText(authored);
+                    commitLut(authored);
+                });
+                connect(lutClear, &QPushButton::clicked, this, [lutEdit, commitLut] {
+                    lutEdit->clear();
+                    commitLut(QString());
+                });
+                auto* lutLbl = new QLabel(tr("Custom LUT"), grid);
+                lutLbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lutLbl, lutRowWidget);
+
+                addSlotChoice(rimSlot, QStringLiteral("fresnel_rim_lighting"), tr("Lighting mode"), QStringLiteral("Emissive (Glow)"),
+                    {QStringLiteral("Emissive (Glow)"), QStringLiteral("Lit (Shaded)"), QStringLiteral("Lit Rim (Key-masked)")});
+                addSlotToggle(rimSlot, QStringLiteral("fresnel_rim_use_normal"), tr("Use normal map"), true);
+                addSlotToggle(rimSlot, QStringLiteral("fresnel_rim_use_parallax"), tr("Use parallax UVs"), true);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_start"), tr("Start (center)"), 0.0, 0.0, 1.0, 0.005);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_end"), tr("End (edge)"), 1.0, 0.0, 1.0, 0.005);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_power"), tr("Falloff power"), 2.0, 0.1, 16.0, 0.05);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_intensity"), tr("Intensity"), 1.0, 0.0, 1000.0, 0.05);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_opacity"), tr("Opacity falloff"), 0.0, 0.0, 1.0, 0.005);
+                addSlotChoice(rimSlot, QStringLiteral("fresnel_rim_animation"), tr("Animation"), QStringLiteral("None"),
+                    {QStringLiteral("None"), QStringLiteral("Pulse"), QStringLiteral("Scanline"), QStringLiteral("Flicker"), QStringLiteral("Shift Gradient")});
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_anim_speed"), tr("Anim speed (Hz)"), 1.0, 0.0, 20.0, 0.05);
+                addSlotNumber(rimSlot, QStringLiteral("fresnel_rim_anim_amp"), tr("Anim amplitude"), 0.5, 0.0, 1.0, 0.01);
+            } else if (pid.startsWith(QLatin1String("tint_mask_"))) {
+                const QString ch = pid.right(1); // "1".."4"
+                const QString chLetter = (ch == QLatin1String("1")) ? QStringLiteral("r")
+                    : (ch == QLatin1String("2")) ? QStringLiteral("g")
+                    : (ch == QLatin1String("3")) ? QStringLiteral("b") : QStringLiteral("a");
+                addSlotColor(sk("TintMask"), QStringLiteral("tint_color_") + chLetter, tr("Tint color"), QStringLiteral("#FFFFFF"));
+                addSlotToggle(sk("TintMask"), QStringLiteral("tint_animate_") + chLetter, tr("Animate"), false);
+                addSlotColor(sk("TintMask"), QStringLiteral("tint_color2_") + chLetter, tr("Second color"), QStringLiteral("#FFFFFF"));
+                addSlotNumber(sk("TintMask"), QStringLiteral("tint_period_") + chLetter, tr("Period (s)"), 2.0, 0.1, 60.0, 0.1);
+            } else if (pid.startsWith(QLatin1String("surface_state_mask_")) && !secondary) {
+                const QString ch = pid.right(1);
+                const QString key = (ch == QLatin1String("1")) ? QStringLiteral("maskR")
+                    : (ch == QLatin1String("2")) ? QStringLiteral("maskG")
+                    : (ch == QLatin1String("3")) ? QStringLiteral("maskB") : QStringLiteral("maskA");
+                addSettingField(QStringLiteral("SurfaceResponse"),
+                    textField(key.toUtf8().constData(), "State name", "", "Runtime state name (e.g. Blood, Frost, Dust) driven by this mask."));
+            } else if (pid.startsWith(QLatin1String("custom_"))) {
+                const QString slotKey = card->spec().slotKey;
+                card->setRemovable(!isCompiledReadOnly());
+                connect(card, &OpenPbrInputCard::removeRequested, this, [this, uvSet, slotKey, pid, pageTitle] {
+                    applyDocumentChange(tr("Remove %1").arg(pid), [this, uvSet, slotKey] {
+                        m_document.removeTextureSlot(uvSet, slotKey);
+                    });
+                    QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
+                });
+            }
+
+            if (form->rowCount() > 0) card->addExtraWidget(grid);
+            else delete grid;
+        };
+
+        // Helper: right-click "Fill Out Matching Maps..." auto-discovers sibling textures in the same folder.
+        const auto fillMatchingMaps = [this, allSpecs, uvSet](const QString& sourceParam, const QString& sourcePath) {
+            const QString resolved = TextureImage::resolvePath(sourcePath, m_textureRoot);
+            const QFileInfo fi(resolved.isEmpty() ? sourcePath : resolved);
+            if (!fi.exists()) return;
+            const QString dirPath = fi.absolutePath();
+            const QString base = fi.completeBaseName();
+
+            // Known suffix -> canonical OpenPBR paramName (longest suffixes first).
+            struct SuffixRule { const char* suffix; const char* param; };
+            static const SuffixRule kRules[] = {
+                {"_subsurface_scatter_anisotropy", "subsurface_scatter_anisotropy"},
+                {"_specular_roughness_anisotropy", "specular_roughness_anisotropy"},
+                {"_transmission_scatter_anisotropy", "transmission_scatter_anisotropy"},
+                {"_coat_roughness_anisotropy", "coat_roughness_anisotropy"},
+                {"_retroreflection_roughness", "retroreflection_roughness"},
+                {"_retroreflection_weight", "retroreflection_weight"},
+                {"_base_diffuse_roughness", "base_diffuse_roughness"},
+                {"_transmission_scatter", "transmission_scatter"},
+                {"_transmission_weight", "transmission_weight"},
+                {"_transmission_color", "transmission_color"},
+                {"_transmission_depth", "transmission_depth"},
+                {"_emission_luminance", "emission_luminance"},
+                {"_detail_normal_mask", "detail_normal_mask"},
+                {"_subsurface_scale", "subsurface_scale"},
+                {"_coat_darkening", "coat_darkening"},
+                {"_fuzz_roughness", "fuzz_roughness"},
+                {"_thin_film_ior", "thin_film_ior"},
+                {"_base_weight", "base_weight"},
+                {"_coat_color", "coat_color"},
+                {"_fuzz_color", "fuzz_color"},
+                {"_coat_ior", "coat_ior"},
+                {"_surface_state_mask_1", "surface_state_mask_1"},
+                {"_surface_state_mask_2", "surface_state_mask_2"},
+                {"_surface_state_mask_3", "surface_state_mask_3"},
+                {"_surface_state_mask_4", "surface_state_mask_4"},
+                {"_geometry_coat_normal", "geometry_coat_normal"},
+                {"_geometry_tangent", "geometry_tangent"},
+                {"_dynamic_normal", "dynamic_normal"},
+                {"_detail_normal", "detail_normal"},
+                {"_bent_normal", "bent_normal"},
+                {"_tint_mask_1", "tint_mask_1"},
+                {"_tint_mask_2", "tint_mask_2"},
+                {"_tint_mask_3", "tint_mask_3"},
+                {"_tint_mask_4", "tint_mask_4"},
+                {"_anisotropy", "specular_roughness_anisotropy"},
+                {"_ssm1", "surface_state_mask_1"},
+                {"_ssm2", "surface_state_mask_2"},
+                {"_ssm3", "surface_state_mask_3"},
+                {"_ssm4", "surface_state_mask_4"},
+                {"_tm1", "tint_mask_1"},
+                {"_tm2", "tint_mask_2"},
+                {"_tm3", "tint_mask_3"},
+                {"_tm4", "tint_mask_4"},
+                {"_an", "specular_roughness_anisotropy"},
+                {"_gt", "geometry_tangent"},
+                {"_bn", "bent_normal"},
+                {"_dn", "detail_normal"},
+                {"_distortion", "distortion"},
+                {"_refract", "distortion"},
+                {"_dist", "distortion"},
+                {"_haze", "distortion"},
+                {"_fresnel_rim_mask", "fresnel_rim_mask"},
+                {"_fresnel", "fresnel_rim_mask"},
+                {"_rim", "fresnel_rim_mask"},
+                {"_subsurface_thickness", "subsurface_thickness"},
+                {"_thin_film_thickness", "thin_film_thickness"},
+                {"_specular_roughness", "specular_roughness"},
+                {"_ambient_occlusion", "ambient_occlusion"},
+                {"_subsurface_weight", "subsurface_weight"},
+                {"_subsurface_radius", "subsurface_radius"},
+                {"_subsurface_color", "subsurface_color"},
+                {"_geometry_opacity", "geometry_opacity"},
+                {"_thin_film_weight", "thin_film_weight"},
+                {"_geometry_normal", "geometry_normal"},
+                {"_geometry_height", "geometry_height"},
+                {"_specular_weight", "specular_weight"},
+                {"_specular_color", "specular_color"},
+                {"_coat_roughness", "coat_roughness"},
+                {"_emission_color", "emission_color"},
+                {"_base_metalness", "base_metalness"},
+                {"_emission_mask", "emission_mask"},
+                {"_glints_weight", "glints_weight"},
+                {"_specular_ior", "specular_ior"},
+                {"_coat_weight", "coat_weight"},
+                {"_fuzz_weight", "fuzz_weight"},
+                {"_base_color", "base_color"},
+                {"_roughness", "specular_roughness"},
+                {"_metalness", "base_metalness"},
+                {"_metallic", "base_metalness"},
+                {"_emissive", "emission_color"},
+                {"_curvature", "curvature"},
+                {"_porosity", "porosity"},
+                {"_opacity", "geometry_opacity"},
+                {"_albedo", "base_color"},
+                {"_normal", "geometry_normal"},
+                {"_height", "geometry_height"},
+                {"_alpha", "geometry_opacity"},
+                {"_color", "base_color"},
+                {"_gloss", "specular_roughness"},
+                {"_diff", "base_color"},
+                {"_spec", "specular_weight"},
+                {"_emit", "emission_color"},
+                {"_disp", "geometry_height"},
+                {"_bump", "geometry_height"},
+                {"_norm", "geometry_normal"},
+                {"_nrm", "geometry_normal"},
+                {"_met", "base_metalness"},
+                {"_rgh", "specular_roughness"},
+                {"_rrw", "retroreflection_weight"},
+                {"_rrr", "retroreflection_roughness"},
+                {"_dnm", "detail_normal_mask"},
+                {"_sss", "subsurface_scale"},
+                {"_tfi", "thin_film_ior"},
+                {"_tsa", "transmission_scatter_anisotropy"},
+                {"_tw", "transmission_weight"},
+                {"_tc", "transmission_color"},
+                {"_td", "transmission_depth"},
+                {"_ts", "transmission_scatter"},
+                {"_bw", "base_weight"},
+                {"_dr", "base_diffuse_roughness"},
+                {"_cc", "coat_color"},
+                {"_ca", "coat_roughness_anisotropy"},
+                {"_ci", "coat_ior"},
+                {"_cd", "coat_darkening"},
+                {"_fc", "fuzz_color"},
+                {"_fr", "fuzz_roughness"},
+                {"_el", "emission_luminance"},
+                {"_ssc", "subsurface_color"},
+                {"_ssw", "subsurface_weight"},
+                {"_ssr", "subsurface_radius"},
+                {"_sst", "subsurface_thickness"},
+                {"_ssa", "subsurface_scatter_anisotropy"},
+                {"_tft", "thin_film_thickness"},
+                {"_tfw", "thin_film_weight"},
+                {"_bc", "base_color"},
+                {"_ao", "ambient_occlusion"},
+                {"_op", "geometry_opacity"},
+                {"_sw", "specular_weight"},
+                {"_sc", "specular_color"},
+                {"_si", "specular_ior"},
+                {"_cv", "curvature"},
+                {"_po", "porosity"},
+                {"_cw", "coat_weight"},
+                {"_cr", "coat_roughness"},
+                {"_cn", "geometry_coat_normal"},
+                {"_ec", "emission_color"},
+                {"_em", "emission_mask"},
+                {"_fw", "fuzz_weight"},
+                {"_gw", "glints_weight"},
+                {"_d", "base_color"},
+                {"_n", "geometry_normal"},
+                {"_r", "specular_roughness"},
+                {"_m", "base_metalness"},
+                {"_h", "geometry_height"},
+            };
+
+            QString stem = base;
+            for (const auto& rule : kRules) {
+                const QString suf = QString::fromLatin1(rule.suffix);
+                if (base.endsWith(suf, Qt::CaseInsensitive)) {
+                    stem = base.left(base.size() - suf.size());
+                    break;
+                }
+            }
+            if (stem.isEmpty()) return;
+
+            QDir dir(dirPath);
+            const QFileInfoList candidates = dir.entryInfoList(
+                {QStringLiteral("*.png"), QStringLiteral("*.tga"), QStringLiteral("*.tif"), QStringLiteral("*.tiff"),
+                 QStringLiteral("*.exr"), QStringLiteral("*.psd"), QStringLiteral("*.psb"), QStringLiteral("*.dds"),
+                 QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.webp"), QStringLiteral("*.bmp")},
+                QDir::Files | QDir::Readable, QDir::Name);
+
+            QHash<QString, QString> matched;
+            for (const QFileInfo& cand : candidates) {
+                const QString cb = cand.completeBaseName();
+                if (!cb.startsWith(stem, Qt::CaseInsensitive) || cb.size() <= stem.size()) continue;
+                const QString tail = cb.mid(stem.size());
+                for (const auto& rule : kRules) {
+                    if (tail.compare(QString::fromLatin1(rule.suffix), Qt::CaseInsensitive) == 0) {
+                        const QString param = QString::fromLatin1(rule.param);
+                        if (param != sourceParam && !matched.contains(param))
+                            matched.insert(param, QDir::fromNativeSeparators(cand.absoluteFilePath()));
+                        break;
+                    }
+                }
+            }
+            if (matched.isEmpty()) {
+                statusBar()->showMessage(tr("No matching sibling maps found for \"%1\" in %2").arg(stem, dirPath), 4000);
+                return;
+            }
+
+            int appliedCount = 0;
+            applyDocumentChange(tr("Fill Out Matching Maps (%1)").arg(stem), [&] {
+                for (const OpenPbrInputSpec& sp : allSpecs) {
+                    if (!matched.contains(sp.paramName)) continue;
+                    const QString foundPath = matched.value(sp.paramName);
+                    Pbr::TextureSlotState s = m_document.textureSlot(uvSet, sp.slotKey);
+                    s.enabled = true;
+                    if (!sp.overrideKey.isEmpty()) s.values.insert(sp.overrideKey, false);
+                    if (sp.swapKey.isEmpty()) {
+                        s.path = foundPath;
+                    } else {
+                        s.values.insert(sp.swapKey, QJsonObject{{QStringLiteral("path"), foundPath}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                        if (sp.paramName == QLatin1String("geometry_height"))
+                            s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
+                        if (sp.paramName == QLatin1String("curvature"))
+                            s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
+                        if (sp.paramName == QLatin1String("porosity"))
+                            s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
+                    }
+                    m_document.setTextureSlot(uvSet, sp.slotKey, s);
+                    ++appliedCount;
+                }
+            });
+            statusBar()->showMessage(tr("Filled %1 matching map(s) for \"%2\"").arg(appliedCount).arg(stem), 4500);
+            rebuildWorkspace(m_currentPage);
+        };
+
+        // Build cards and sort: ACTIVE (toggled-on) inputs first, INACTIVE (disabled) below.
+        QVector<OpenPbrInputCard*> activeCards;
+        QVector<OpenPbrInputCard*> inactiveCards;
+        for (const OpenPbrInputSpec& spec : allSpecs) {
+            const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, spec.slotKey);
+            auto* card = new OpenPbrInputCard(spec, st, m_textureRoot, isSrcFile, page.page);
+            attachCardExtras(card);
+            connect(card, &OpenPbrInputCard::inputEdited, this,
+                [this, uvSet, allSpecs](const QString& slotKey, const QString& swapKey, const QString& overrideKey,
+                       const QString& paramName, bool enabled, const QString& path, const QJsonValue& constantVal) {
+                    applyDocumentChange(tr("Edit %1").arg(paramName), [&] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.values.insert(paramName + QStringLiteral("_enabled"), enabled);
+                        const bool hasTex = enabled && !path.isEmpty();
+                        if (!overrideKey.isEmpty())
+                            s.values.insert(overrideKey, !hasTex);
+                        if (enabled) {
+                            s.enabled = true;
+                            s.values.insert(paramName, constantVal);
+                            if (swapKey.isEmpty()) {
+                                s.path = hasTex ? path : QString();
+                            } else {
+                                if (hasTex) {
+                                    s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), path}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                                    if (paramName == QLatin1String("geometry_height"))
+                                        s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
+                                    if (paramName == QLatin1String("curvature"))
+                                        s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
+                                    if (paramName == QLatin1String("porosity"))
+                                        s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
+                                } else {
+                                    s.values.remove(swapKey);
+                                }
+                            }
+                        } else {
+                            if (swapKey.isEmpty()) {
+                                s.path.clear();
+                            } else {
+                                s.values.remove(swapKey);
+                                if (paramName == QLatin1String("geometry_height"))
+                                    s.values.insert(QStringLiteral("geometry_height_in_blue"), false);
+                            }
+                            // Only keep the backing slot enabled if at least one peer input on this slot is still enabled.
+                            bool anyPeerActive = false;
+                            for (const OpenPbrInputSpec& peer : allSpecs) {
+                                if (peer.slotKey != slotKey || peer.paramName == paramName) continue;
+                                const QString peerEk = peer.paramName + QStringLiteral("_enabled");
+                                if (s.values.contains(peerEk)) {
+                                    if (s.values.value(peerEk).toBool(false)) { anyPeerActive = true; break; }
+                                } else {
+                                    const bool peerHasTex = peer.swapKey.isEmpty()
+                                        ? !s.path.trimmed().isEmpty()
+                                        : !s.values.value(peer.swapKey).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+                                    const bool peerCore = peer.paramName == QLatin1String("base_color")
+                                        || peer.paramName == QLatin1String("geometry_normal")
+                                        || peer.paramName == QLatin1String("specular_roughness")
+                                        || peer.paramName == QLatin1String("base_metalness")
+                                        || peer.paramName == QLatin1String("ambient_occlusion");
+                                    if (peerHasTex || s.values.contains(peer.paramName) || peerCore) {
+                                        anyPeerActive = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            s.enabled = anyPeerActive;
+                        }
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+            connect(card, &OpenPbrInputCard::previewRequested, this, [this, uvSet, spec](const QString& slotKey) {
+                const Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                const QString path = !spec.swapKey.isEmpty()
+                    ? s.values.value(spec.swapKey).toObject().value(QStringLiteral("path")).toString(s.path)
+                    : s.path;
+                const QStringList chs = spec.isColor ? QStringList{QStringLiteral("RGB")} : QStringList{QStringLiteral("R")};
+                m_preview->inspectTexture(spec.title, path, chs, spec.badgeColor);
+            });
+            connect(card, &OpenPbrInputCard::fillMatchingRequested, this, fillMatchingMaps);
+            connect(card, &OpenPbrInputCard::textureSettingsChanged, this, [this, uvSet](const QString& slotKey, const QString& paramName, const QJsonObject& settings) {
+                applyDocumentChange(tr("Edit %1 Texture Settings").arg(paramName), [this, uvSet, slotKey, paramName, settings] {
+                    Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                    const QString key = QStringLiteral("texSettings_") + paramName;
+                    if (settings.isEmpty()) s.values.remove(key);
+                    else s.values.insert(key, settings);
+                    m_document.setTextureSlot(uvSet, slotKey, s);
+                });
+            });
+            connect(card, &OpenPbrInputCard::linkChanged, this,
+                [this, uvSet](const QString& slotKey, const QString& swapKey, const QString& overrideKey,
+                              const QString& paramName, const QJsonObject& linkObj) {
+                    applyDocumentChange(linkObj.isEmpty() ? tr("Unlink %1").arg(paramName) : tr("Link %1").arg(paramName), [&] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        const QString linkKey = QStringLiteral("link_") + paramName;
+                        if (linkObj.isEmpty()) {
+                            s.values.remove(linkKey);
+                            if (swapKey.isEmpty()) s.path.clear();
+                            else s.values.remove(swapKey);
+                            if (!overrideKey.isEmpty()) s.values.insert(overrideKey, true);
+                        } else {
+                            s.enabled = true;
+                            s.values.insert(paramName + QStringLiteral("_enabled"), true);
+                            s.values.insert(linkKey, linkObj);
+                            if (!overrideKey.isEmpty()) s.values.insert(overrideKey, false);
+                            const QString absPath = linkObj.value(QStringLiteral("path")).toString();
+                            const QString swz = linkObj.value(QStringLiteral("swizzle")).toString(QStringLiteral("r")).toUpper();
+                            if (swapKey.isEmpty()) {
+                                s.path = absPath;
+                            } else {
+                                s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), absPath}, {QStringLiteral("channel"), swz.left(1)}});
+                                if (paramName == QLatin1String("geometry_height"))
+                                    s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
+                                if (paramName == QLatin1String("curvature"))
+                                    s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
+                                if (paramName == QLatin1String("porosity"))
+                                    s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
+                            }
+                        }
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                });
+            if (card->isInputActive()) activeCards.append(card);
+            else inactiveCards.append(card);
+        }
+
+        QVector<OpenPbrInputCard*> cards;
+        if (!activeCards.isEmpty()) {
+            addGroupTitle(page.content, tr("ACTIVE INPUTS"));
+            for (OpenPbrInputCard* c : activeCards) {
+                page.content->addWidget(c);
+                cards.append(c);
+            }
+        }
+        if (!inactiveCards.isEmpty()) {
+            addGroupTitle(page.content, tr("INACTIVE INPUTS"));
+            for (OpenPbrInputCard* c : inactiveCards) {
+                page.content->addWidget(c);
+                cards.append(c);
+            }
+        }
+        auto* addCustomBtn = new QPushButton(tr("+ Add Custom Texture…"), page.page);
+        addCustomBtn->setToolTip(tr("Add a custom texture input (custom_<name>) with your chosen channel layout and DDS compression."));
+        connect(addCustomBtn, &QPushButton::clicked, this, [this, uvSet, prefix, pageTitle] {
+            QDialog dlg(this);
+            dlg.setWindowTitle(tr("Add Custom Texture Input"));
+            dlg.resize(420, 150);
+            auto* lay = new QVBoxLayout(&dlg);
+            auto* form = new QFormLayout();
+            auto* nameEdit = new QLineEdit(&dlg);
+            nameEdit->setPlaceholderText(tr("e.g. burn_mask, camo_pattern, flow_map"));
+            auto* typeCombo = new QComboBox(&dlg);
+            typeCombo->addItems({
+                tr("Scalar / Mask (1ch Linear — BC4)"),
+                tr("Color (3ch sRGB — BC7 sRGB)"),
+                tr("Color + Alpha (4ch sRGB — BC7 sRGB)"),
+                tr("Normal / Vector (2ch Linear RG — BC5)"),
+                tr("Data (3ch Linear RGB — BC7)"),
+                tr("Data (4ch Linear RGBA — BC7)")
+            });
+            form->addRow(tr("Name (custom_…)"), nameEdit);
+            form->addRow(tr("Format / Channels"), typeCombo);
+            lay->addLayout(form);
+            auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+            connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+            connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            lay->addWidget(btns);
+            nameEdit->setFocus();
+            if (dlg.exec() != QDialog::Accepted) return;
+
+            QString clean;
+            for (QChar ch : nameEdit->text().trimmed().toLower()) {
+                if (ch.isLetterOrNumber() || ch == QLatin1Char('_')) clean.append(ch);
+                else if (ch == QLatin1Char(' ') || ch == QLatin1Char('-')) clean.append(QLatin1Char('_'));
+            }
+            if (clean.startsWith(QStringLiteral("custom_"))) clean = clean.mid(7);
+            while (clean.startsWith(QLatin1Char('_'))) clean.remove(0, 1);
+            if (clean.isEmpty()) return;
+
+            const QString slotKey = prefix + QStringLiteral("Custom_") + clean;
+            const QString typeStr = typeCombo->currentText();
+            applyDocumentChange(tr("Add Custom Texture %1").arg(clean), [this, uvSet, slotKey, clean, typeStr] {
+                Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+                st.enabled = true;
+                st.values.insert(QStringLiteral("custom_name"), clean);
+                st.values.insert(QStringLiteral("custom_type"), typeStr);
+                m_document.setTextureSlot(uvSet, slotKey, st);
+            });
+            QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
+        });
+        page.content->addWidget(addCustomBtn);
+        const auto updateFilter = [enabledOnly, cards] {
+            for (OpenPbrInputCard* c : cards) c->setVisible(!enabledOnly->isChecked() || c->isInputActive());
+        };
+        connect(enabledOnly, &QCheckBox::toggled, this, [updateFilter](bool) { updateFilter(); });
+        connect(expandAll, &QAction::triggered, this, [cards] { for (auto* c : cards) c->setExpanded(true); });
+        connect(collapseAll, &QAction::triggered, this, [cards] { for (auto* c : cards) c->setExpanded(false); });
+        useTextureChannels->setVisible(false);
+        useConstantChannels->setVisible(false);
+        page.content->addStretch();
+        return page.page;
+    }
+
     QVector<TextureSlotWidget*> inputs;
     for (const TextureSlotSpec& spec : textureSlotsFor(m_document.shaderMode(), uvSet))
         inputs.append(addTextureSlot(page.content, uvSet, spec));
@@ -315,6 +1362,37 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
 QWidget* MainWindow::createUvMappingPage()
 {
     auto page = createPage(tr("UV Mapping"), tr("Coordinate sources, transforms, address modes, animation, and NIF controller bindings for every texture layer."));
+    {
+        auto* hsCard = new QFrame(page.page);
+        hsCard->setObjectName(QStringLiteral("Card"));
+        hsCard->setProperty("searchText", tr("hotspot layout trim sheet atlas rect .hotspot"));
+        auto* hsLay = new QHBoxLayout(hsCard);
+        hsLay->setContentsMargins(10, 7, 10, 7);
+        hsLay->setSpacing(6);
+        auto* hsTitle = new QLabel(tr("Hotspot layout"), hsCard);
+        hsTitle->setObjectName(QStringLiteral("SectionTitle"));
+        hsLay->addWidget(hsTitle);
+        const QString hsPath = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString();
+        auto* hsField = new QLineEdit(hsPath, hsCard);
+        hsField->setReadOnly(true);
+        hsField->setPlaceholderText(tr("No .hotspot file linked"));
+        hsLay->addWidget(hsField, 1);
+        auto* hsBtn = new QPushButton(tr("Edit Hotspots…"), hsCard);
+        hsBtn->setProperty("inspectOnly", true);
+        connect(hsBtn, &QPushButton::clicked, this, [this] { showHotspotsDialog(); });
+        hsLay->addWidget(hsBtn);
+        if (!hsPath.isEmpty() && !isCompiledReadOnly()) {
+            auto* clearBtn = new QPushButton(tr("Clear"), hsCard);
+            connect(clearBtn, &QPushButton::clicked, this, [this] {
+                applyDocumentChange(tr("Clear Hotspot Layout"), [this] {
+                    m_document.clearSettingGroup(QStringLiteral("Hotspots"));
+                });
+                rebuildWorkspace(m_currentPage);
+            });
+            hsLay->addWidget(clearBtn);
+        }
+        page.content->addWidget(hsCard);
+    }
     const auto addLayer = [this, &page](const QString& uvSet, const QString& title, int layer) {
         addGroupTitle(page.content, title);
         addSettingsCard(page.content, uvSet, tr("Coordinate transform"), coordinateFields(layer));
@@ -373,7 +1451,7 @@ TextureSlotWidget* MainWindow::addTextureSlot(QVBoxLayout* layout, const QString
 {
     auto state = m_document.textureSlot(uvSet, spec.key);
     if (uvSet == QLatin1String("UV0") && spec.key == QLatin1String("primarySubsurface") && m_document.thinWalled())
-        state.values.insert(QStringLiteral("thinWalled"), true);
+        state.values.insert(QStringLiteral("geometry_thin_walled"), true);
     auto* widget = new TextureSlotWidget(uvSet, spec, state, m_textureRoot, layout->parentWidget());
     if (m_document.textureSet(uvSet).contains(spec.key) && widget->state().toJson() != state.toJson()) {
         const bool wasModified = m_document.modified();
@@ -472,7 +1550,7 @@ QFrame* MainWindow::addSettingsCard(QVBoxLayout* layout, const QString& section,
     QString searchText = title;
     auto* outer = new QVBoxLayout(card);
     outer->setContentsMargins(8, 5, 8, 5);
-    outer->setSpacing(5);
+    outer->setSpacing(6);
     auto* header = new QHBoxLayout();
     auto* heading = new QLabel(title, card);
     heading->setObjectName(QStringLiteral("SectionTitle"));
@@ -495,8 +1573,8 @@ QFrame* MainWindow::addSettingsCard(QVBoxLayout* layout, const QString& section,
     header->addWidget(reset);
     outer->addLayout(header);
     auto* form = new QFormLayout();
-    form->setHorizontalSpacing(14);
-    form->setVerticalSpacing(3);
+    form->setHorizontalSpacing(6);
+    form->setVerticalSpacing(6);
     for (const FieldSpec& field : fields) {
         auto* label = new QLabel(field.label, card);
         label->setObjectName(QStringLiteral("Muted"));
@@ -784,22 +1862,16 @@ QWidget* MainWindow::createVegetationPage()
 
 QWidget* MainWindow::createDecalsPage()
 {
-    auto page = createPage(tr("Projected Decal"), tr("Projects the current material inputs onto existing geometry; it does not introduce a separate texture system."));
+    auto page = createPage(tr("Projected Decal"), tr("Projects active OpenPBR inputs from Primary UV Textures onto receiving geometry."));
     addSettingsCard(page.content, QStringLiteral("Decal"), tr("Projection"), {
         toggleField("enabled", "Enabled", false, "Renders the material through the projected-decal path."),
         choiceField("blend", "Blend", "Normal", {"Normal", "Modulate", "Additive"}, "How the decal combines with the receiving surface."),
-        numberField("depthBias", "Depth bias", 0.001, -1.0, 1.0, 0.0001, "Separates the decal from the receiver to avoid z-fighting."),
         numberField("angleFade", "Angle fade", 0.25, 0.0, 1.0, 0.005, "Fades projection at grazing angles."),
         numberField("distanceFade", "Distance fade", 0.0, 0.0, 1000000.0, 1.0, "Optional far-distance fade.")
     });
-    addSettingsCard(page.content, QStringLiteral("Decal/Channels"), tr("Channel participation"), {
-        toggleField("base", "Base Color", true, "Projects base color."),
-        toggleField("normal", "Normal", true, "Projects and blends normal detail."),
-        toggleField("roughness", "Roughness", true, "Projects roughness."),
-        toggleField("metallic", "Metallic", false, "Projects metallic response."),
-        toggleField("ao", "Ambient Occlusion", false, "Projects local indirect occlusion."),
-        toggleField("emissive", "Emissive", false, "Projects emission.")
-    });
+    const bool decalOn = m_document.setting(QStringLiteral("Decal"), QStringLiteral("enabled"), false).toBool();
+    setSettingEditorsEnabled(page.page, QStringLiteral("Decal"),
+        {QStringLiteral("blend"), QStringLiteral("angleFade"), QStringLiteral("distanceFade")}, decalOn);
     page.content->addStretch();
     return page.page;
 }
@@ -858,33 +1930,10 @@ QWidget* MainWindow::createParticlesPage()
 
 QWidget* MainWindow::createSurfaceResponsePage()
 {
-    auto page = createPage(tr("Surface Response"), tr("How this surface responds to runtime states (rain, dust, frost, heat, blood). State behavior is runtime-owned and defined once globally; the material contributes physical maps — porosity in RMAOS alpha, signed curvature in Normal alpha, plus AO, height, and roughness — and the few bindings below."));
-    addInfoCard(page.content, tr("Runtime ownership"),
-        tr("Response profiles and state amounts live in the engine's surface state definitions (FO4.PBRM.SurfaceStateDefinitions), never in the material. Use the preview's States tab to simulate them; Settings > Surface State Definitions… selects the previewed set."));
-    // Read-only summary of the effective physical inputs, with pointers at
-    // the slots that own them.
-    const auto rmaos = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"));
-    const auto normal = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal"));
-    const bool alphaPorosity = rmaos.values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Porosity");
-    const bool porosityOverride = rmaos.values.value(QStringLiteral("porosity_override")).toBool(false);
-    const QString porositySource = porosityOverride
-        ? tr("constant %1").arg(rmaos.values.value(QStringLiteral("porosity")).toDouble(.5))
-        : (alphaPorosity && !rmaos.path.trimmed().isEmpty()
-            ? tr("RMAOS alpha — %1").arg(rmaos.path)
-            : tr("derived — saturate(roughness × (1 − metallic))"));
-    const bool curvatureAuthored = normal.values.value(QStringLiteral("geometry_normal_alpha_carries")).toString(QStringLiteral("None")) == QLatin1String("Curvature") && !normal.path.trimmed().isEmpty();
-    const QString curvatureSource = curvatureAuthored
-        ? tr("Normal alpha — %1").arg(normal.path)
-        : tr("derived from AO (concave only: no edge shedding, no cavity specular occlusion)");
-    addInfoCard(page.content, tr("Effective physical inputs"),
-        tr("Porosity: %1\nCurvature: %2\nConfigure both on the Primary UV Textures page (RMAOS and Normal + Height inputs).").arg(porositySource, curvatureSource));
+    auto page = createPage(tr("Surface Response"), tr("How this surface responds to runtime states (rain, dust, frost, heat, blood). Individual state masks are authored on Surface State Mask 1–4 in Primary UV Textures."));
     addSettingsCard(page.content, QStringLiteral("SurfaceResponse"), tr("Response bindings"), {
         numberField("adhesion", "Adhesion", 1.0, 0.0, 1.0, 0.005, "Where states can settle at all: 1 = ordinary surface, 0 = treated surface that sheds everything (oiled machinery, force fields)."),
-        choiceField("shelterChannel", "Shelter vertex channel", "None", {"None", "Red", "Green", "Blue", "Alpha"}, "Vertex-color channel painted 1 where geometry shelters the surface (under awnings, inside collars). Which states respect shelter is part of the runtime definitions."),
-        textField("maskR", "Mask R binds state", "", "Runtime state name (e.g. Blood) placed by the Surface State Masks texture's R channel instead of map-guided accumulation."),
-        textField("maskG", "Mask G binds state", "", "State name bound to the Surface State Masks G channel."),
-        textField("maskB", "Mask B binds state", "", "State name bound to the Surface State Masks B channel."),
-        textField("maskA", "Mask A binds state", "", "State name bound to the Surface State Masks A channel.")
+        choiceField("shelterChannel", "Shelter vertex channel", "None", {"None", "Red", "Green", "Blue", "Alpha"}, "Vertex-color channel painted 1 where geometry shelters the surface (under awnings, inside collars).")
     });
     page.content->addStretch();
     return page.page;
@@ -984,7 +2033,6 @@ QWidget* MainWindow::createEnvironmentPage()
 {
     auto page = createPage(tr("Environment & Image-Based Lighting"), tr("The Community Shaders PBR component supplies runtime cubemaps. Preview cubemaps are editor-only preferences and are never written to PBRM."));
     addSettingsCard(page.content, QStringLiteral("Environment"), tr("Environment lighting"), {
-        choiceField("source", "Reflection source", "Community Shaders PBR component", {"Community Shaders PBR component"}, "Runtime radiance is supplied externally by Community Shaders."),
         numberField("intensity", "IBL intensity", 1.0, 0.0, 100.0, 0.01, "Scales diffuse and specular image-based lighting."),
         numberField("diffuse", "Diffuse scale", 1.0, 0.0, 100.0, 0.01, "Scales diffuse irradiance."),
         numberField("specular", "Specular scale", 1.0, 0.0, 100.0, 0.01, "Scales reflected radiance."),
@@ -1059,8 +2107,9 @@ QWidget* MainWindow::createValidationPage()
             return;
         }
         ++enabledTextures;
-        if (TextureCache::hasChannelSwaps(state.values))
-            warnings << tr("%1/%2 has unbaked channel sources; use Export Packed Texture before runtime use.").arg(setName, spec.name);
+        const bool isSourceMaterial = !isCompiledReadOnly();
+        if (!isSourceMaterial && TextureCache::hasChannelSwaps(state.values))
+            warnings << tr("%1/%2 has unbaked channel sources; recompile to pack into runtime DDS.").arg(setName, spec.name);
         if (state.path.trimmed().isEmpty()) {
             if (required)
                 errors << tr("%1/%2 requires a texture array.").arg(setName, spec.name);
@@ -1074,16 +2123,18 @@ QWidget* MainWindow::createValidationPage()
                 errors << tr("%1/%2 cannot be inspected: %3").arg(setName, spec.name, info.error);
                 return;
             }
-            if (QFileInfo(state.path).isAbsolute())
-                warnings << tr("%1/%2 uses a nonportable absolute path.").arg(setName, spec.name);
-            if (qMax(info.width, info.height) > 1 && info.mipLevels == 1)
-                warnings << tr("%1/%2 has no mip chain.").arg(setName, spec.name);
-            const bool expectsSrgb = spec.format.startsWith(QStringLiteral("sRGB"), Qt::CaseInsensitive);
-            const bool expectsLinear = spec.format.startsWith(QStringLiteral("Linear"), Qt::CaseInsensitive);
-            if (expectsSrgb && info.colorSpace != QStringLiteral("sRGB"))
-                warnings << tr("%1/%2 should be authored as sRGB.").arg(setName, spec.name);
-            if (expectsLinear && info.colorSpace == QStringLiteral("sRGB"))
-                warnings << tr("%1/%2 should be authored in linear color space.").arg(setName, spec.name);
+            if (!isSourceMaterial) {
+                if (QFileInfo(state.path).isAbsolute())
+                    warnings << tr("%1/%2 uses a nonportable absolute path.").arg(setName, spec.name);
+                if (qMax(info.width, info.height) > 1 && info.mipLevels == 1)
+                    warnings << tr("%1/%2 has no mip chain.").arg(setName, spec.name);
+                const bool expectsSrgb = spec.format.startsWith(QStringLiteral("sRGB"), Qt::CaseInsensitive);
+                const bool expectsLinear = spec.format.startsWith(QStringLiteral("Linear"), Qt::CaseInsensitive);
+                if (expectsSrgb && info.colorSpace != QStringLiteral("sRGB"))
+                    warnings << tr("%1/%2 should be authored as sRGB.").arg(setName, spec.name);
+                if (expectsLinear && info.colorSpace == QStringLiteral("sRGB"))
+                    warnings << tr("%1/%2 should be authored in linear color space.").arg(setName, spec.name);
+            }
             // Channels the texture does not provide automatically fall back to
             // their constant overrides (the slot widget forces this), so a
             // BC5 RG-only normal map is valid as-is. Channels whose sampling
@@ -1100,9 +2151,9 @@ QWidget* MainWindow::createValidationPage()
                     addFix(true, tr("%1/%2 enables \"B contains height\" but the texture has no blue channel.").arg(setName, spec.name),
                         tr("Disable height flag"), tr("Disable B contains height on %1").arg(spec.name),
                         [setSlotValue] { setSlotValue(QStringLiteral("geometry_height_in_blue"), false); });
-                else if (height && info.format != QStringLiteral("BC7"))
+                else if (!isSourceMaterial && height && info.format != QStringLiteral("BC7"))
                     warnings << tr("%1/%2 packs height and should use BC7.").arg(setName, spec.name);
-                else if (!height && info.format != QStringLiteral("BC5") && info.format != QStringLiteral("BC7"))
+                else if (!isSourceMaterial && !height && info.format != QStringLiteral("BC5") && info.format != QStringLiteral("BC7"))
                     warnings << tr("%1/%2 should use BC5 or BC7.").arg(setName, spec.name);
             }
             if (spec.key.contains(QStringLiteral("Rmaos"), Qt::CaseInsensitive)) {
@@ -1121,12 +2172,11 @@ QWidget* MainWindow::createValidationPage()
                     && state.values.value(QStringLiteral("base_metalness")).toDouble(0.0) > .5)
                     warnings << tr("%1/%2 dedicates alpha to porosity on a strongly metallic material; sealed metal has no meaningful porosity and specular weight authoring is sacrificed.").arg(setName, spec.name);
             }
-            if (spec.channels.size() == 1 && info.channels.size() > 1 && info.format != QStringLiteral("BC4"))
+            if (!isSourceMaterial && spec.channels.size() == 1 && info.channels.size() > 1 && info.format != QStringLiteral("BC4"))
                 warnings << tr("%1/%2 only samples one channel but the texture carries %3; a single-channel BC4 bake would save memory.")
                     .arg(setName, spec.name).arg(info.channels.join(QString()));
-            // Unused-channel advisories: alpha dead under Opaque composition,
-            // RG-only normal usage, and fully-overridden textures.
-            if (spec.key.endsWith(QStringLiteral("BaseColor")) && info.channels.contains(QStringLiteral("A"))
+            // Unused-channel advisories (compiled .pbrm only; .pbrmsrc auto-packs on compile).
+            if (!isSourceMaterial && spec.key.endsWith(QStringLiteral("BaseColor")) && info.channels.contains(QStringLiteral("A"))
                 && info.format != QStringLiteral("BC1")
                 && m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QStringLiteral("Opaque"))
                 warnings << tr("%1/%2 carries an alpha channel that Opaque composition never samples; BC1 would halve the memory.").arg(setName, spec.name);
@@ -1149,7 +2199,8 @@ QWidget* MainWindow::createValidationPage()
                                 slotState.values.remove(retired);
                             m_document.setTextureSlot(setName, key, slotState);
                         });
-                if (!state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false)
+                if (!isSourceMaterial
+                    && !state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false)
                     && normalAlpha == QLatin1String("None")
                     && (info.channels.contains(QStringLiteral("B")) || info.channels.contains(QStringLiteral("A")))
                     && info.format != QStringLiteral("BC5"))
@@ -1218,6 +2269,14 @@ QWidget* MainWindow::createValidationPage()
         validateOverlay(QStringLiteral("UV2"), m_document.tertiaryUvEnabled(), tr("Tertiary"));
     }
     const QJsonObject parallax = m_document.settingGroup(QStringLiteral("Geometry/Parallax"));
+    const QString hsFile = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
+    if (!hsFile.isEmpty()) {
+        QString resolvedHs = hsFile;
+        if (!QFileInfo(resolvedHs).isAbsolute() && !m_document.fileName().isEmpty())
+            resolvedHs = QFileInfo(m_document.fileName()).absoluteDir().filePath(hsFile);
+        if (!QFileInfo::exists(resolvedHs))
+            errors << tr("Hotspot layout cannot be resolved: %1").arg(hsFile);
+    }
     const QString heightSource = m_document.setting(QStringLiteral("Geometry/Source"), QStringLiteral("source"), QStringLiteral("None")).toString();
     if (parallax.value(QStringLiteral("enabled")).toBool(false)) {
         if (heightSource == QStringLiteral("None"))
@@ -1378,7 +2437,7 @@ QWidget* MainWindow::createValidationPage()
             : QStringLiteral("QFrame#Card { border-color:#9a6d2c; background:#392f24; }"));
         auto* rows = new QVBoxLayout(card);
         rows->setContentsMargins(8, 5, 8, 5);
-        rows->setSpacing(4);
+        rows->setSpacing(6);
         auto* heading = new QLabel(errorCount > 0
             ? tr("Findings — %1 error(s), %2 warning(s)").arg(errorCount).arg(warningCount)
             : tr("Findings — %1 warning(s)").arg(warningCount), card);
@@ -1390,7 +2449,7 @@ QWidget* MainWindow::createValidationPage()
             auto* row = new QWidget(card);
             auto* rowLayout = new QHBoxLayout(row);
             rowLayout->setContentsMargins(0, 0, 0, 0);
-            rowLayout->setSpacing(8);
+            rowLayout->setSpacing(6);
             auto* dot = new QLabel(QStringLiteral("●"), row);
             dot->setStyleSheet(error ? QStringLiteral("color:#e06c5a;") : QStringLiteral("color:#d9a13c;"));
             auto* label = new QLabel(text, row);
@@ -1465,8 +2524,6 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
             {{"subsurface_color", QStringLiteral("#F2A38F")}, {"subsurface_weight", 0.8}, {"subsurface_thickness_scale", 1.0},
                 {"subsurface_mode", QStringLiteral("Combined")}, {"subsurface_profile", QStringLiteral("Skin")}});
-        // Templates start on subsurface layout v2 with the v1 look (the profile colour baked in).
-        m_document.upgradeSubsurfaceLayoutV2();
     } else if (templateName == QStringLiteral("Leaves") || templateName == QStringLiteral("Vegetation")) {
         m_document.setShaderMode(Pbr::ShaderMode::StandardSurface);
         setSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), true,
@@ -1502,5 +2559,338 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
         ? QStringLiteral("Landscape") : QStringLiteral("Primary UV Textures"));
     updateWindowTitle();
     statusBar()->showMessage(tr("Created %1 template").arg(templateName), 3000);
+}
+
+QWidget* MainWindow::createCompiledMapsPage()
+{
+    auto page = createPage(tr("Compiled Maps"),
+        tr("Final packed runtime textures referenced by this compiled .pbrm."));
+    page.content->removeWidget(page.header);
+    delete page.header;
+
+    struct CompiledEntry {
+        QString authoredPath;
+        QStringList channelBindings;
+        bool hasSrgb = false;
+    };
+
+    QVector<CompiledEntry> entries;
+    QStringList foldedConstants;
+    bool isV7 = false;
+
+    // 1. Inspect raw .pbrm JSON first so v7 { textures[], inputs{} } exact swizzles are shown.
+    if (!m_document.fileName().isEmpty() && QFileInfo::exists(m_document.fileName())) {
+        QFile f(m_document.fileName());
+        if (f.open(QIODevice::ReadOnly)) {
+            QByteArray raw = f.readAll();
+            if (raw.size() >= 12 && raw.left(4) == "PBRM") {
+                quint32 sz = 0;
+                memcpy(&sz, raw.constData() + 8, 4);
+                if (qint64(12) + qint64(sz) <= raw.size())
+                    raw = raw.mid(12, int(sz));
+            }
+            const QJsonObject root = QJsonDocument::fromJson(raw).object();
+            if (root.value(QStringLiteral("textures")).isArray()) {
+                isV7 = true;
+                const QJsonArray texArr = root.value(QStringLiteral("textures")).toArray();
+                entries.resize(texArr.size());
+                for (int i = 0; i < texArr.size(); ++i)
+                    entries[i].authoredPath = texArr.at(i).toString().trimmed();
+
+                const QJsonObject inputs = root.value(QStringLiteral("inputs")).toObject();
+                for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
+                    if (it.value().isObject()) {
+                        const QJsonObject b = it.value().toObject();
+                        const int idx = b.value(QStringLiteral("tex")).toInt(-1);
+                        const QString swz = b.value(QStringLiteral("swizzle")).toString().toUpper();
+                        const bool srgb = b.value(QStringLiteral("srgb")).toBool(false);
+                        if (idx >= 0 && idx < entries.size()) {
+                            entries[idx].channelBindings.append(
+                                QStringLiteral("%1 → %2%3").arg(swz, it.key(), srgb ? QStringLiteral(" (sRGB)") : QString()));
+                            if (srgb) entries[idx].hasSrgb = true;
+                        }
+                    } else if (it.value().isDouble()) {
+                        foldedConstants.append(QStringLiteral("%1 = %2").arg(it.key(), QString::number(it.value().toDouble(), 'g', 4)));
+                    } else if (it.value().isArray()) {
+                        QStringList nums;
+                        for (const QJsonValue& v : it.value().toArray())
+                            nums.append(QString::number(v.toDouble(), 'g', 3));
+                        foldedConstants.append(QStringLiteral("%1 = [%2]").arg(it.key(), nums.join(QStringLiteral(", "))));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback for v6 / slot-based .pbrm: deduplicate enabled slot textures across UV0/UV1/UV2.
+    if (entries.isEmpty()) {
+        QHash<QString, int> byPath;
+        auto slotSummary = [](const QString& slotName) -> QString {
+            const QString lower = slotName.toLower();
+            if (lower.contains(QLatin1String("basecolor"))) return QStringLiteral("RGB → base_color (sRGB)  •  A → geometry_opacity");
+            if (lower.contains(QLatin1String("rmaos"))) return QStringLiteral("R → specular_roughness  •  G → base_metalness  •  B → ambient_occlusion  •  A → specular_weight");
+            if (lower.contains(QLatin1String("detailnormal"))) return QStringLiteral("RG → detail_normal");
+            if (lower.contains(QLatin1String("dynamicnormal"))) return QStringLiteral("RG → dynamic_normal");
+            if (lower.contains(QLatin1String("bentnormal"))) return QStringLiteral("RG → bent_normal");
+            if (lower.contains(QLatin1String("normal"))) return QStringLiteral("RG → geometry_normal  •  B → height");
+            if (lower.contains(QLatin1String("emissive"))) return QStringLiteral("RGB → emission_color (sRGB)  •  A → emission_mask");
+            if (lower.contains(QLatin1String("specularcolor"))) return QStringLiteral("RGB → specular_color  •  A → specular_ior");
+            if (lower.contains(QLatin1String("tintmask"))) return QStringLiteral("RGBA → tint_mask_1..4");
+            if (lower.contains(QLatin1String("surfacestate"))) return QStringLiteral("RGBA → surface_state_mask_1..4");
+            if (lower.contains(QLatin1String("distortion"))) return QStringLiteral("RG → distortion");
+            if (lower.contains(QLatin1String("fresnelrim"))) return QStringLiteral("R → fresnel_rim_mask");
+            return slotName;
+        };
+        const QStringList sets = {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")};
+        for (const QString& set : sets) {
+            if (set == QLatin1String("UV1") && !m_document.secondaryUvEnabled()) continue;
+            if (set == QLatin1String("UV2") && !m_document.tertiaryUvEnabled()) continue;
+            const QJsonObject setObj = m_document.textureSet(set);
+            for (auto it = setObj.constBegin(); it != setObj.constEnd(); ++it) {
+                const QJsonObject slot = it.value().toObject();
+                if (!slot.value(QStringLiteral("enabled")).toBool(false)) continue;
+                const QString path = slot.value(QStringLiteral("path")).toString().trimmed();
+                if (path.isEmpty()) continue;
+                const QString key = path.toLower();
+                const QString label = (set == QLatin1String("UV0") ? QString() : (set + QStringLiteral(" "))) + slotSummary(it.key());
+                auto found = byPath.constFind(key);
+                if (found != byPath.cend()) {
+                    if (!entries[found.value()].channelBindings.contains(label))
+                        entries[found.value()].channelBindings.append(label);
+                } else {
+                    byPath.insert(key, entries.size());
+                    CompiledEntry e;
+                    e.authoredPath = path;
+                    e.channelBindings.append(label);
+                    e.hasSrgb = it.key().contains(QLatin1String("BaseColor"), Qt::CaseInsensitive)
+                             || it.key().contains(QLatin1String("Emissive"), Qt::CaseInsensitive);
+                    entries.append(std::move(e));
+                }
+            }
+        }
+    }
+
+    // Header summary bar
+    qint64 totalBytes = 0;
+    QVector<TextureImage::Diagnostics> diags;
+    diags.reserve(entries.size());
+    for (const CompiledEntry& e : entries) {
+        const auto d = TextureImage::inspect(e.authoredPath, m_textureRoot);
+        if (d.valid && d.fileSize > 0) totalBytes += d.fileSize;
+        diags.append(d);
+    }
+
+    auto* headerCard = new QFrame(page.page);
+    headerCard->setObjectName(QStringLiteral("Card"));
+    auto* headerRow = new QHBoxLayout(headerCard);
+    headerRow->setContentsMargins(10, 7, 10, 7);
+    headerRow->setSpacing(6);
+    auto* titleLbl = new QLabel(tr("Compiled Maps"), headerCard);
+    titleLbl->setObjectName(QStringLiteral("SectionTitle"));
+    auto* verBadge = new QLabel(isV7 ? tr("PBRM v7") : tr("PBRM v6"), headerCard);
+    verBadge->setObjectName(QStringLiteral("PathBadge"));
+    const QString sizeStr = totalBytes >= (1024 * 1024)
+        ? tr("%1 MiB").arg(double(totalBytes) / (1024.0 * 1024.0), 0, 'f', 1)
+        : (totalBytes > 0 ? tr("%1 KiB").arg(double(totalBytes) / 1024.0, 0, 'f', 0) : tr("0 B"));
+    auto* statsLbl = new QLabel(tr("%1 compiled texture(s)  •  %2 total").arg(entries.size()).arg(sizeStr), headerCard);
+    statsLbl->setObjectName(QStringLiteral("Muted"));
+    headerRow->addWidget(titleLbl);
+    headerRow->addWidget(verBadge);
+    headerRow->addStretch(1);
+    headerRow->addWidget(statsLbl);
+    page.content->addWidget(headerCard);
+
+    if (entries.isEmpty()) {
+        addInfoCard(page.content, tr("No compiled texture maps"),
+            tr("This material uses constant values only and references no compiled texture files."), false);
+    }
+
+    for (int i = 0; i < entries.size(); ++i) {
+        const CompiledEntry& e = entries[i];
+        const TextureImage::Diagnostics& d = diags[i];
+        const QString fileName = QFileInfo(e.authoredPath).fileName();
+        const QString resolved = d.resolvedPath.isEmpty()
+            ? TextureImage::resolvePath(e.authoredPath, m_textureRoot) : d.resolvedPath;
+
+        auto* card = new QFrame(page.page);
+        card->setObjectName(QStringLiteral("Card"));
+        card->setProperty("searchText", fileName + QLatin1Char(' ') + e.authoredPath + QLatin1Char(' ') + e.channelBindings.join(QLatin1Char(' ')));
+        auto* row = new QHBoxLayout(card);
+        row->setContentsMargins(8, 7, 8, 7);
+        row->setSpacing(10);
+
+        // 64x64 clickable async thumbnail
+        auto* thumb = new QToolButton(card);
+        thumb->setFixedSize(64, 64);
+        thumb->setIconSize(QSize(60, 60));
+        thumb->setCursor(Qt::PointingHandCursor);
+        thumb->setText(QStringLiteral("DDS"));
+        thumb->setToolTip(tr("Click to open %1 in default app. Right-click for more actions.").arg(fileName));
+        thumb->setStyleSheet(QStringLiteral(
+            "QToolButton { background: #1e2024; color: #8c939f; border: 1px solid #444850; border-radius: 4px; padding: 0px; font-weight: 600; }"
+            "QToolButton:hover { border: 1px solid #9aa4b4; }"
+            "QToolButton:pressed { border: 1px solid #cbd3e0; }"));
+        const QSize thumbSize(60, 60);
+        auto applyThumb = [thumb](const QImage& img) {
+            if (!thumb || img.isNull()) return;
+            thumb->setText(QString());
+            thumb->setIcon(QIcon(QPixmap::fromImage(img)));
+        };
+        const QImage cachedThumb = TextureCache::cachedThumbnail(e.authoredPath, m_textureRoot, thumbSize);
+        if (!cachedThumb.isNull()) applyThumb(cachedThumb);
+        else TextureCache::requestThumbnail(e.authoredPath, m_textureRoot, thumbSize, thumb, applyThumb);
+
+        auto openDefault = [resolved] {
+            if (!resolved.isEmpty() && QFileInfo::exists(resolved))
+                QDesktopServices::openUrl(QUrl::fromLocalFile(resolved));
+        };
+        auto showExplorer = [resolved] {
+            if (!resolved.isEmpty() && QFileInfo::exists(resolved))
+                QProcess::startDetached(QStringLiteral("explorer.exe"), {QStringLiteral("/select,") + QDir::toNativeSeparators(resolved)});
+        };
+        auto inspectIn2D = [this, fileName, e] {
+            if (m_preview)
+                m_preview->inspectTexture(fileName, e.authoredPath,
+                    {QStringLiteral("RGB"), QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B"), QStringLiteral("A")},
+                    e.hasSrgb ? QColor(0x52, 0x80, 0xb8) : QColor(0x6c, 0x76, 0x88));
+        };
+        connect(thumb, &QToolButton::clicked, this, openDefault);
+        thumb->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(thumb, &QWidget::customContextMenuRequested, thumb, [thumb, e, openDefault, showExplorer, inspectIn2D](const QPoint& pos) {
+            QMenu menu(thumb);
+            menu.addAction(tr("Open in Default App"), openDefault);
+            menu.addAction(tr("Show in Explorer"), showExplorer);
+            menu.addAction(tr("Inspect in 2D Preview"), inspectIn2D);
+            menu.addSeparator();
+            menu.addAction(tr("Copy Path"), [e] {
+                if (QClipboard* cb = QApplication::clipboard()) cb->setText(e.authoredPath);
+            });
+            menu.exec(thumb->mapToGlobal(pos));
+        });
+        row->addWidget(thumb, 0, Qt::AlignTop);
+
+        // Info column
+        auto* info = new QVBoxLayout();
+        info->setContentsMargins(0, 0, 0, 0);
+        info->setSpacing(3);
+
+        auto* topLine = new QHBoxLayout();
+        topLine->setContentsMargins(0, 0, 0, 0);
+        topLine->setSpacing(6);
+        auto* nameLbl = new QLabel(fileName.isEmpty() ? e.authoredPath : fileName, card);
+        nameLbl->setObjectName(QStringLiteral("SectionTitle"));
+        topLine->addWidget(nameLbl);
+        const QString comp = d.valid ? d.compressionLabel() : QString();
+        if (!comp.isEmpty()) {
+            auto* fmtBadge = new QLabel(comp, card);
+            fmtBadge->setStyleSheet(QStringLiteral(
+                "background: %1; color: %2; font-size: 8pt; font-weight: 600; padding: 1px 6px; border-radius: 3px;")
+                .arg(e.hasSrgb ? QStringLiteral("#2a425e") : QStringLiteral("#2c3c36"),
+                     e.hasSrgb ? QStringLiteral("#b8d7f7") : QStringLiteral("#a9dfc7")));
+            topLine->addWidget(fmtBadge);
+        }
+        topLine->addStretch(1);
+        info->addLayout(topLine);
+
+        auto* pathLbl = new QLabel(QDir::toNativeSeparators(e.authoredPath), card);
+        pathLbl->setObjectName(QStringLiteral("Muted"));
+        pathLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        info->addWidget(pathLbl);
+
+        if (!e.channelBindings.isEmpty()) {
+            auto* chLbl = new QLabel(e.channelBindings.join(QStringLiteral(" - ")), card);
+            chLbl->setWordWrap(true);
+            chLbl->setStyleSheet(QStringLiteral("color: #d6dbe3; font-size: 8.5pt;"));
+            info->addWidget(chLbl);
+        }
+
+        const QString metaText = d.valid ? d.summary() : (d.error.isEmpty() ? tr("File not found on disk") : d.error);
+        auto* metaLbl = new QLabel(metaText, card);
+        const bool isPow2 = d.valid && d.width > 0 && d.height > 0
+            && ((d.width & (d.width - 1)) == 0) && ((d.height & (d.height - 1)) == 0);
+        const QString metaColor = !d.valid ? QStringLiteral("#d96b6b")
+            : (!isPow2 ? QStringLiteral("#d4a259") : QStringLiteral("#8f96a3"));
+        metaLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 8.5pt;").arg(metaColor));
+        info->addWidget(metaLbl);
+
+        row->addLayout(info, 1);
+
+        // Action buttons
+        auto* actions = new QVBoxLayout();
+        actions->setContentsMargins(0, 0, 0, 0);
+        actions->setSpacing(6);
+        auto* inspectBtn = new QPushButton(tr("Inspect"), card);
+        inspectBtn->setToolTip(tr("Preview this compiled texture and its R/G/B/A channels in the 2D viewer."));
+        connect(inspectBtn, &QPushButton::clicked, this, inspectIn2D);
+        auto* openBtn = new QPushButton(tr("Open"), card);
+        openBtn->setEnabled(!resolved.isEmpty() && QFileInfo::exists(resolved));
+        connect(openBtn, &QPushButton::clicked, this, openDefault);
+        auto* expBtn = new QPushButton(tr("Explorer"), card);
+        expBtn->setEnabled(!resolved.isEmpty() && QFileInfo::exists(resolved));
+        connect(expBtn, &QPushButton::clicked, this, showExplorer);
+        actions->addWidget(inspectBtn);
+        actions->addWidget(openBtn);
+        actions->addWidget(expBtn);
+        actions->addStretch(1);
+        row->addLayout(actions, 0);
+
+        page.content->addWidget(card);
+    }
+
+    if (!foldedConstants.isEmpty()) {
+        foldedConstants.sort(Qt::CaseInsensitive);
+        auto* foldCard = new QFrame(page.page);
+        foldCard->setObjectName(QStringLiteral("Card"));
+        auto* foldLay = new QVBoxLayout(foldCard);
+        foldLay->setContentsMargins(10, 7, 10, 7);
+        foldLay->setSpacing(6);
+        auto* foldTitle = new QLabel(tr("Scalar & Folded Constants (%1)").arg(foldedConstants.size()), foldCard);
+        foldTitle->setObjectName(QStringLiteral("SectionTitle"));
+        auto* foldBody = new QLabel(foldedConstants.join(QStringLiteral(" - ")), foldCard);
+        foldBody->setObjectName(QStringLiteral("Muted"));
+        foldBody->setWordWrap(true);
+        foldLay->addWidget(foldTitle);
+        foldLay->addWidget(foldBody);
+        page.content->addWidget(foldCard);
+    }
+
+    page.content->addStretch(1);
+    return page.page;
+}
+
+void MainWindow::showHotspotsDialog()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Hotspot Layout Editor (.hotspot)"));
+    dialog.resize(1080, 700);
+    dialog.setMinimumSize(780, 520);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(12, 12, 12, 10);
+    layout->setSpacing(10);
+
+    auto* editor = new HotspotEditorWidget(&dialog);
+    const Pbr::TextureSlotState baseColorSlot = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"));
+    const QString hotspotSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString();
+    editor->setMaterialContext(m_document.fileName(), m_textureRoot, baseColorSlot, hotspotSetting, isCompiledReadOnly());
+    connect(editor, &HotspotEditorWidget::hotspotFileChanged, this, [this](const QString& authoredPath) {
+        applyDocumentChange(tr("Link Hotspot Layout"), [this, authoredPath] {
+            m_document.setSetting(QStringLiteral("Hotspots"), QStringLiteral("file"), authoredPath);
+        });
+    });
+    connect(editor, &HotspotEditorWidget::statusMessageRequested, this, [this](const QString& msg) {
+        statusBar()->showMessage(msg, 5000);
+    });
+    layout->addWidget(editor, 1);
+
+    auto* footer = new QHBoxLayout();
+    footer->addStretch(1);
+    auto* closeBtn = new QPushButton(tr("Close"), &dialog);
+    connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    footer->addWidget(closeBtn);
+    layout->addLayout(footer);
+
+    dialog.exec();
+    rebuildWorkspace(m_currentPage);
 }
 

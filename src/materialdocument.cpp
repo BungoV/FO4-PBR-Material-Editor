@@ -1,4 +1,5 @@
 #include "materialdocument.h"
+#include "texturepacker.h"
 
 #include <QDataStream>
 #include <QFile>
@@ -54,6 +55,7 @@ void pinOpenPbrDefaults(QJsonObject* set, bool legacy)
     struct Pin { const char* slotSuffix; const char* key; double oldValue; double newValue; };
     static const Pin pins[] = {
         {"Clearcoat", "coat_ior", 1.5, 1.6},
+        {"Clearcoat", "coat_roughness", 0.1, 0.0},
         {"SurfaceEffects", "thin_film_ior", 1.5, 1.4},
         {"SurfaceEffects", "fuzz_roughness", 0.6, 0.5},
     };
@@ -88,13 +90,12 @@ void pinOpenPbrDefaultsInDocument(QJsonObject* uv0, QJsonObject* uv1, QJsonObjec
     }
 }
 
-// Subsurface layout v2 (docs/PBRM-v6.md "Subsurface layout v2"). The layout lives in the editor-only
-// slot value `layout`; the file carries the root requirement standard.subsurface instead.
+// Subsurface always uses the OpenPBR channel packing (standard.subsurface = 2):
+// primarySubsurface RGB = sRGB subsurface_color, A = subsurface_weight;
+// primarySubsurfaceParams R = radius, G = thickness, B = scatter_anisotropy.
 const char* const kSubsurfaceLayoutKey = "layout";
-const char* const kSubsurfaceLayoutV2 = "Layout v2";
-const char* const kSubsurfaceLayoutV1 = "Layout v1";
 const char* const kSubsurfaceRequirementKey = "standard.subsurface";
-const char* const kThinWalledKey = "thinWalled";
+const char* const kThinWalledKey = "geometry_thin_walled";
 const char* const kThinWalledRequirementKey = "standard.thinWalled";
 const char* const kKeyNamesRequirementKey = "standard.openPbrNames";
 
@@ -145,24 +146,6 @@ QString hexForLinear(const double linear[3])
         out += QStringLiteral("%1").arg(best, 2, 16, QLatin1Char('0')).toUpper();
     }
     return out;
-}
-
-// v1 profile colours, linear, exactly as the runtime multiplies them into the scatter tint.
-bool subsurfaceProfileLinear(const QJsonObject& values, double rgb[3])
-{
-    const QString profile = values.value(QStringLiteral("subsurface_profile")).toString(QStringLiteral("Skin"));
-    const auto set = [&](double r, double g, double b) { rgb[0] = r; rgb[1] = g; rgb[2] = b; return true; };
-    if (profile.compare(QStringLiteral("Wax"), Qt::CaseInsensitive) == 0) return set(1.0, 0.72, 0.40);
-    if (profile.compare(QStringLiteral("Flesh"), Qt::CaseInsensitive) == 0) return set(1.0, 0.30, 0.22);
-    if (profile.compare(QStringLiteral("Plant"), Qt::CaseInsensitive) == 0) return set(0.42, 0.80, 0.28);
-    if (profile.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0) {
-        double encoded[3];
-        if (!parseHexColor(values.value(QStringLiteral("subsurface_custom_scatter_color")).toString(QStringLiteral("#FFB39D")), encoded)
-            && !parseHexColor(QStringLiteral("#FFB39D"), encoded))
-            return false;
-        return set(srgbChannelToLinear(encoded[0]), srgbChannelToLinear(encoded[1]), srgbChannelToLinear(encoded[2]));
-    }
-    return set(1.0, 0.55, 0.42);
 }
 
 } // namespace
@@ -236,6 +219,14 @@ void MaterialDocument::reset()
 
 bool MaterialDocument::load(const QString& fileName, QString* error)
 {
+    if (fileName.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+        if (!TexturePacker::loadSourceFile(fileName, this, nullptr, error))
+            return false;
+        m_fileName = fileName;
+        m_modified = false;
+        return true;
+    }
+
     QFile file(fileName);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) *error = file.errorString();
@@ -256,8 +247,8 @@ bool MaterialDocument::load(const QString& fileName, QString* error)
         if (error) *error = QStringLiteral("Not a PBRM material (invalid signature).");
         return false;
     }
-    if (version != Version) {
-        if (error) *error = QStringLiteral("Unsupported PBRM version %1; this editor reads version %2.").arg(version).arg(Version);
+    if (version != Version && version != 7u) {
+        if (error) *error = QStringLiteral("Unsupported PBRM version %1; this editor reads version %2 and 7.").arg(version).arg(Version);
         return false;
     }
     constexpr quint32 MaximumPayloadSize = 64u * 1024u * 1024u;
@@ -273,6 +264,13 @@ bool MaterialDocument::load(const QString& fileName, QString* error)
     if (parseError.error != QJsonParseError::NoError || !json.isObject()) {
         if (error) *error = QStringLiteral("Invalid PBRM payload: %1").arg(parseError.errorString());
         return false;
+    }
+    if (version == 7u) {
+        if (!TexturePacker::loadCompiledV7Json(json.object(), this, error))
+            return false;
+        m_fileName = fileName;
+        m_modified = false;
+        return true;
     }
     if (!fromJson(json.object(), error))
         return false;
@@ -463,13 +461,12 @@ QJsonObject MaterialDocument::toJson() const
     QJsonObject uv0 = m_uv0, uv1 = m_uv1, uv2 = m_uv2;
     QJsonObject resources = m_resources;
     pinOpenPbrDefaultsInDocument(&uv0, &uv1, &uv2, &resources, false);
-    // Subsurface layout: the editor-only `layout` value becomes the root requirement, so a runtime
-    // that cannot read layout v2 refuses the file instead of reading its channels as v1.
-    bool subsurfaceV2 = false;
+    // OpenPBR subsurface packing is the single standard whenever primarySubsurface is enabled.
+    bool hasEnabledSubsurface = false;
     if (uv0.contains(QStringLiteral("primarySubsurface"))) {
         QJsonObject slot = uv0.value(QStringLiteral("primarySubsurface")).toObject();
         QJsonObject values = slot.value(QStringLiteral("values")).toObject();
-        subsurfaceV2 = values.value(QLatin1String(kSubsurfaceLayoutKey)).toString() == QLatin1String(kSubsurfaceLayoutV2);
+        hasEnabledSubsurface = slot.value(QStringLiteral("enabled")).toBool(false);
         bool stripped = false;
         if (values.contains(QLatin1String(kSubsurfaceLayoutKey))) {
             values.remove(QLatin1String(kSubsurfaceLayoutKey));
@@ -480,7 +477,7 @@ QJsonObject MaterialDocument::toJson() const
             stripped = true;
         }
         if (m_thinWalled) {
-            for (const char* legacyKey : {"subsurface_mode", "transmission", "transmissionTint"}) {
+            for (const char* legacyKey : {"subsurface_mode", "transmission_weight", "transmission_color"}) {
                 const QString k = QLatin1String(legacyKey);
                 if (values.contains(k)) {
                     values.remove(k);
@@ -494,7 +491,7 @@ QJsonObject MaterialDocument::toJson() const
         }
     }
     QJsonObject requirements = object.value(QStringLiteral("requirements")).toObject();
-    if (subsurfaceV2)
+    if (hasEnabledSubsurface)
         requirements.insert(QLatin1String(kSubsurfaceRequirementKey), SubsurfaceLayoutRequirement);
     else if (requirements.value(QLatin1String(kSubsurfaceRequirementKey)).toInt() == SubsurfaceLayoutRequirement)
         requirements.remove(QLatin1String(kSubsurfaceRequirementKey));
@@ -564,7 +561,7 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
             return false;
         }
     }
-    for (const QString& boolField : {QStringLiteral("secondaryUvEnabled"), QStringLiteral("tertiaryUvEnabled"), QStringLiteral("thinWalled")}) {
+    for (const QString& boolField : {QStringLiteral("secondaryUvEnabled"), QStringLiteral("tertiaryUvEnabled"), QStringLiteral("geometry_thin_walled")}) {
         if (object.contains(boolField) && !object.value(boolField).isBool()) {
             if (error) *error = QStringLiteral("The PBRM '%1' field must be a boolean.").arg(boolField);
             return false;
@@ -593,6 +590,7 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
     m_secondaryUvEnabled = object.value(QStringLiteral("secondaryUvEnabled")).toBool(false);
     m_tertiaryUvEnabled = object.value(QStringLiteral("tertiaryUvEnabled")).toBool(false);
     m_thinWalled = object.value(QLatin1String(kThinWalledKey)).toBool(false)
+        || object.value(QStringLiteral("thinWalled")).toBool(false)
         || object.value(QStringLiteral("openPbr")).toObject().value(QStringLiteral("geometry_thin_walled")).toBool(false);
     const bool hadRootThinWalled = m_thinWalled;
     m_uv0 = object.value(QStringLiteral("primaryUv")).toObject();
@@ -604,24 +602,84 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
     if (environment.isEmpty()) m_resources.remove(QStringLiteral("Environment"));
     else m_resources.insert(QStringLiteral("Environment"), environment);
     m_settings = object.value(QStringLiteral("settings")).toObject();
+    // Clean up retired camelCase / pre-OpenPBR slot value keys on load so migrate rewrites cleanly.
+    const auto cleanLegacySlotKeys = [](QJsonObject& uv) {
+        for (const QString& slotKey : uv.keys()) {
+            QJsonObject slot = uv.value(slotKey).toObject();
+            QJsonObject values = slot.value(QStringLiteral("values")).toObject();
+            bool changed = false;
+            if (values.contains(QStringLiteral("overrideLayerMask"))) {
+                values.remove(QStringLiteral("overrideLayerMask"));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("glints_mask"))) {
+                values.insert(QStringLiteral("glints_weight"), values.take(QStringLiteral("glints_mask")));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("glints_mask_override"))) {
+                values.insert(QStringLiteral("glints_weight_override"), values.take(QStringLiteral("glints_mask_override")));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("glints_intensity"))) {
+                values.remove(QStringLiteral("glints_intensity"));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("retroreflection_mask"))) {
+                values.insert(QStringLiteral("retroreflection_weight"), values.take(QStringLiteral("retroreflection_mask")));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("retroreflection_mask_override"))) {
+                values.insert(QStringLiteral("retroreflection_weight_override"), values.take(QStringLiteral("retroreflection_mask_override")));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("retroreflection_strength"))) {
+                values.remove(QStringLiteral("retroreflection_strength"));
+                changed = true;
+            }
+            if (values.contains(QStringLiteral("retroreflection_width"))) {
+                values.insert(QStringLiteral("retroreflection_roughness"), values.take(QStringLiteral("retroreflection_width")));
+                changed = true;
+            }
+            if (changed) {
+                slot.insert(QStringLiteral("values"), values);
+                uv.insert(slotKey, slot);
+            }
+        }
+    };
+    cleanLegacySlotKeys(m_uv0);
+    cleanLegacySlotKeys(m_uv1);
+    cleanLegacySlotKeys(m_uv2);
     pinOpenPbrDefaultsInDocument(&m_uv0, &m_uv1, &m_uv2, &m_resources, true);
 	m_unknownRoot = object;
 	for (const QString& known : {
 	         QStringLiteral("schema"), QStringLiteral("schemaVersion"), QStringLiteral("shader"),
 	         QStringLiteral("secondaryUvEnabled"), QStringLiteral("primaryUv"), QStringLiteral("secondaryUv"),
-	         QStringLiteral("tertiaryUvEnabled"), QStringLiteral("tertiaryUv"), QStringLiteral("thinWalled"),
-	         QStringLiteral("resources"), QStringLiteral("settings")}) {
+	         QStringLiteral("tertiaryUvEnabled"), QStringLiteral("tertiaryUv"), QStringLiteral("geometry_thin_walled"),
+	         QStringLiteral("thinWalled"), QStringLiteral("resources"), QStringLiteral("settings")}) {
 		m_unknownRoot.remove(known);
 	}
-    // Subsurface layout v2 comes back from the root requirement (absent = v1, the default).
-    if (m_uv0.contains(QStringLiteral("primarySubsurface"))
-        && object.value(QStringLiteral("requirements")).toObject()
-               .value(QLatin1String(kSubsurfaceRequirementKey)).toInt(0) >= SubsurfaceLayoutRequirement) {
+    // Legacy subsurface slots without standard.subsurface >= 2: fold any legacy thickness key onto primarySubsurfaceParams.
+    if (m_uv0.contains(QStringLiteral("primarySubsurface"))) {
         QJsonObject slot = m_uv0.value(QStringLiteral("primarySubsurface")).toObject();
         QJsonObject values = slot.value(QStringLiteral("values")).toObject();
-        values.insert(QLatin1String(kSubsurfaceLayoutKey), QLatin1String(kSubsurfaceLayoutV2));
-        slot.insert(QStringLiteral("values"), values);
-        m_uv0.insert(QStringLiteral("primarySubsurface"), slot);
+        const bool hadLegacyThickness = values.contains(QStringLiteral("subsurface_thickness"));
+        if (hadLegacyThickness && !m_uv0.contains(QStringLiteral("primarySubsurfaceParams"))) {
+            const double thickness = std::clamp(values.value(QStringLiteral("subsurface_thickness")).toDouble(1.0), 0.0, 1.0);
+            TextureSlotState params = textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
+            params.enabled = slot.value(QStringLiteral("enabled")).toBool(false);
+            params.values.insert(QStringLiteral("subsurface_thickness"), thickness);
+            setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"), params);
+        }
+        const bool changed = values.contains(QStringLiteral("subsurface_thickness"))
+            || values.contains(QStringLiteral("subsurface_thickness_override"))
+            || values.contains(QLatin1String(kSubsurfaceLayoutKey));
+        if (changed) {
+            values.remove(QStringLiteral("subsurface_thickness"));
+            values.remove(QStringLiteral("subsurface_thickness_override"));
+            values.remove(QLatin1String(kSubsurfaceLayoutKey));
+            slot.insert(QStringLiteral("values"), values);
+            m_uv0.insert(QStringLiteral("primarySubsurface"), slot);
+        }
     }
     // OpenPBR thin-walled migration for explicit "Thin Transmission" mode:
     // -> thinWalled true, weight = clamp(transmission * thickness * thicknessValue, 0, 1),
@@ -634,24 +692,19 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
             const bool explicitThin = values.value(QStringLiteral("subsurface_mode")).toString() == QLatin1String("Thin Transmission");
             if (explicitThin) {
                 m_thinWalled = true;
-                const double transmission = values.value(QStringLiteral("transmission")).toDouble(0.0);
+                const double transmission = values.value(QStringLiteral("transmission_weight")).toDouble(0.0);
                 const double scale = values.value(QStringLiteral("subsurface_thickness_scale")).toDouble(1.0);
-                const bool isV2 = values.value(QLatin1String(kSubsurfaceLayoutKey)).toString() == QLatin1String(kSubsurfaceLayoutV2);
                 double thicknessValue = 1.0;
-                if (isV2) {
-                    const QJsonObject paramsSlot = m_uv0.value(QStringLiteral("primarySubsurfaceParams")).toObject();
-                    if (paramsSlot.value(QStringLiteral("enabled")).toBool(false))
-                        thicknessValue = paramsSlot.value(QStringLiteral("values")).toObject().value(QStringLiteral("subsurface_thickness")).toDouble(1.0);
-                } else {
-                    thicknessValue = values.value(QStringLiteral("subsurface_thickness")).toDouble(1.0);
-                }
+                const QJsonObject paramsSlot = m_uv0.value(QStringLiteral("primarySubsurfaceParams")).toObject();
+                if (paramsSlot.value(QStringLiteral("enabled")).toBool(false))
+                    thicknessValue = paramsSlot.value(QStringLiteral("values")).toObject().value(QStringLiteral("subsurface_thickness")).toDouble(1.0);
                 values.insert(QStringLiteral("subsurface_weight"), std::clamp(transmission * scale * thicknessValue, 0.0, 1.0));
                 const bool useBaseColor = values.value(QStringLiteral("subsurface_use_base_color")).toBool(false);
                 const bool hasScatterMap = !slot.value(QStringLiteral("path")).toString().trimmed().isEmpty();
                 const bool samplesScatterMap = hasScatterMap && !values.value(QStringLiteral("subsurface_color_override")).toBool(true);
-                if (!useBaseColor && !samplesScatterMap && values.contains(QStringLiteral("transmissionTint"))) {
+                if (!useBaseColor && !samplesScatterMap && values.contains(QStringLiteral("transmission_color"))) {
                     double tintSrgb[3] = {1.0, 1.0, 1.0};
-                    if (parseHexColor(values.value(QStringLiteral("transmissionTint")).toString(), tintSrgb)
+                    if (parseHexColor(values.value(QStringLiteral("transmission_color")).toString(), tintSrgb)
                         && (tintSrgb[0] < 1.0 || tintSrgb[1] < 1.0 || tintSrgb[2] < 1.0)) {
                         double scatterSrgb[3] = {1.0, 1.0, 1.0};
                         if (!parseHexColor(values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")), scatterSrgb))
@@ -664,8 +717,8 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
                     }
                 }
                 values.remove(QStringLiteral("subsurface_mode"));
-                values.remove(QStringLiteral("transmission"));
-                values.remove(QStringLiteral("transmissionTint"));
+                values.remove(QStringLiteral("transmission_weight"));
+                values.remove(QStringLiteral("transmission_color"));
                 slot.insert(QStringLiteral("values"), values);
                 m_uv0.insert(QStringLiteral("primarySubsurface"), slot);
             }
@@ -679,55 +732,6 @@ bool MaterialDocument::fromJson(const QJsonObject& object, QString* error)
         m_uv0.insert(QStringLiteral("primarySubsurface"), slot);
     }
     m_modified = false;
-    return true;
-}
-
-int MaterialDocument::subsurfaceLayout() const
-{
-    return textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"))
-                   .values.value(QLatin1String(kSubsurfaceLayoutKey)).toString() == QLatin1String(kSubsurfaceLayoutV2)
-        ? 2 : 1;
-}
-
-bool MaterialDocument::upgradeSubsurfaceLayoutV2(QString* reason)
-{
-    if (!m_uv0.contains(QStringLiteral("primarySubsurface"))) {
-        if (reason) *reason = QStringLiteral("no primarySubsurface input");
-        return false;
-    }
-    if (subsurfaceLayout() == 2) return true;
-    TextureSlotState slot = textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"));
-    const bool mapped = slot.enabled && !slot.path.trimmed().isEmpty();
-    const bool samplesRgb = mapped && !slot.values.value(QStringLiteral("subsurface_color_override")).toBool(true);
-    const bool samplesA = mapped && !slot.values.value(QStringLiteral("subsurface_thickness_override")).toBool(true);
-    if (samplesRgb || samplesA) {
-        if (reason)
-            *reason = QStringLiteral("primarySubsurface samples its map (%1); the layout v2 texture repack "
-                                     "(RGB to sRGB, A to primarySubsurfaceParams G) is not written yet")
-                          .arg(samplesRgb && samplesA ? QStringLiteral("RGB and A") : (samplesRgb ? QStringLiteral("RGB") : QStringLiteral("A")));
-        return false;
-    }
-    // The v1 runtime multiplies the linear scatter tint by the profile colour; v2 does not, so bake it.
-    double encoded[3] = {1.0, 1.0, 1.0};
-    if (!parseHexColor(slot.values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")), encoded))
-        encoded[0] = encoded[1] = encoded[2] = 1.0; // the runtime's fallback for a malformed colour
-    double profile[3];
-    subsurfaceProfileLinear(slot.values, profile);
-    double baked[3];
-    for (int i = 0; i < 3; ++i) baked[i] = srgbChannelToLinear(encoded[i]) * profile[i];
-    slot.values.insert(QStringLiteral("subsurface_color"), hexForLinear(baked));
-    // v2 reads the constant thickness from primarySubsurfaceParams (a missing params input means 1).
-    const double thickness = std::clamp(slot.values.value(QStringLiteral("subsurface_thickness")).toDouble(1.0), 0.0, 1.0);
-    slot.values.remove(QStringLiteral("subsurface_thickness"));
-    slot.values.remove(QStringLiteral("subsurface_thickness_override"));
-    // subsurface_weight_override stays at its default (checked): the constant weight, exactly as v1.
-    slot.values.insert(QLatin1String(kSubsurfaceLayoutKey), QLatin1String(kSubsurfaceLayoutV2));
-    setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), slot);
-    TextureSlotState params = textureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"));
-    params.enabled = true;
-    params.values.insert(QStringLiteral("subsurface_thickness"), thickness);
-    setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurfaceParams"), params);
-    m_modified = true;
     return true;
 }
 

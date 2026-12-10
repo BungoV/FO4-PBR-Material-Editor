@@ -18,6 +18,9 @@ SOURCES += main_cli.cpp \
     ../src/geometryao.cpp \
     ../src/maskpaint.cpp \
     ../src/previewmesh.cpp \
+    ../src/vkcontext.cpp \
+    ../src/vkpreviewrenderer.cpp \
+    ../src/mcpserver.cpp \
     ../src/normalderive.cpp \
     ../src/materialdocument.cpp \
     ../src/texturearchive.cpp \
@@ -25,11 +28,14 @@ SOURCES += main_cli.cpp \
     ../src/textureimage.cpp \
     ../src/upscaler.cpp \
     ../src/texturewriter.cpp \
+    ../src/texturepacker.cpp \
+    ../src/previewenvironmentsettings.cpp \
     ../src/tinyexr_impl.cpp
-HEADERS += ../src/clicommands.h ../src/materialdocument.h ../src/texturearchive.h \
-    ../src/texturecache.h ../src/textureimage.h ../src/upscaler.h ../src/texturewriter.h
+HEADERS += ../src/clicommands.h ../src/mcpserver.h ../src/vkcontext.h ../src/vkpreviewrenderer.h ../src/materialdocument.h ../src/texturearchive.h \
+    ../src/texturecache.h ../src/textureimage.h ../src/upscaler.h ../src/texturewriter.h ../src/texturepacker.h ../src/previewenvironmentsettings.h
 
-LIBS += -lz
+RESOURCES += ../resources/resources.qrc
+LIBS += -lz -lvulkan-1
 INCLUDEPATH += ../third_party/tinyexr
 SOURCES += ../third_party/detex/decompress-bptc.c ../third_party/detex/bits.c ../third_party/detex/bptc-tables.c
 INCLUDEPATH += ../third_party/detex

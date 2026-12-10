@@ -2,13 +2,50 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QSettings>
+#include <QStandardPaths>
 
 namespace PreviewEnvironmentSettings {
 
+QString portableDataDir()
+{
+    static QString resolved;
+    if (!resolved.isEmpty()) return resolved;
+
+    const QString candidate = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("data"));
+    if (QDir().mkpath(candidate)) {
+        const QString probe = QDir(candidate).filePath(QStringLiteral(".write_probe"));
+        QFile f(probe);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.close();
+            QFile::remove(probe);
+            resolved = candidate;
+            return resolved;
+        }
+    }
+    resolved = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (!resolved.isEmpty()) QDir().mkpath(resolved);
+    return resolved;
+}
+
+QString portableCacheDir()
+{
+    const QString dir = QDir(portableDataDir()).filePath(QStringLiteral("cache"));
+    QDir().mkpath(dir);
+    return dir;
+}
+
+void configurePortableStorage()
+{
+    const QString dataDir = portableDataDir();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dataDir);
+}
+
 QString filePath()
 {
-    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("preview-environments.ini"));
+    return QDir(portableDataDir()).filePath(QStringLiteral("preview-environments.ini"));
 }
 
 void migrateLegacy(QSettings& portableSettings)

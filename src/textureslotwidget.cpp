@@ -98,25 +98,26 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     if (m_state.path.isNull()) m_state.path = spec.defaultPath;
     if (state.path.isNull() && !state.enabled) m_state.enabled = spec.defaultEnabled;
     if (state.path.isNull()) m_state.expanded = spec.defaultExpanded;
+    if (!m_state.enabled) m_state.expanded = false;
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(5, 4, 5, 4);
-    outer->setSpacing(3);
+    outer->setSpacing(6);
 
     auto* header = new QHBoxLayout();
-    header->setSpacing(5);
+    header->setSpacing(6);
     m_enableButton = new QToolButton(this);
     m_enableButton->setObjectName(QStringLiteral("InputToggle"));
     m_enableButton->setCheckable(true);
     m_enableButton->setChecked(m_state.enabled);
-    m_enableButton->setFixedSize(25, 25);
+    m_enableButton->setFixedSize(26, 26);
     m_enableButton->setToolTip(tr("Enable or disable this texture input without changing its expanded state."));
     header->addWidget(m_enableButton);
 
     m_collapseButton = new QToolButton(this);
     m_collapseButton->setObjectName(QStringLiteral("DisclosureButton"));
     m_collapseButton->setAutoRaise(false);
-    m_collapseButton->setFixedWidth(27);
+    m_collapseButton->setFixedSize(26, 26);
     m_collapseButton->setIconSize(QSize(14, 14));
     m_collapseButton->setToolTip(tr("Expand or collapse this texture input."));
     header->addWidget(m_collapseButton);
@@ -124,8 +125,10 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     m_previewButton = new QToolButton(this);
     m_previewButton->setText(spec.abbreviation);
     const int badgeWidth = qBound(54, QFontMetrics(m_previewButton->font()).horizontalAdvance(spec.abbreviation) + 22, 92);
-    m_previewButton->setFixedSize(badgeWidth, 30);
-    m_previewButton->setStyleSheet(QStringLiteral("QToolButton { background: %1; color: white; font-weight: 600; }").arg(spec.color.name()));
+    m_previewButton->setFixedSize(badgeWidth, 26);
+    m_previewButton->setStyleSheet(QStringLiteral(
+        "QToolButton { background: %1; color: white; font-weight: 600; border: 1px solid rgba(255,255,255,28); border-radius: 3px; }"
+        "QToolButton:hover { border: 1px solid #a8b2c2; }").arg(spec.color.name()));
     m_previewButton->setToolTip(tr("Inspect this texture and its packed channels in Material Preview."));
     header->addWidget(m_previewButton);
 
@@ -140,6 +143,8 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     titles->addWidget(m_format);
     header->addLayout(titles, 1);
     auto* actions = new QToolButton(this);
+    actions->setObjectName(QStringLiteral("CardMenuButton"));
+    actions->setFixedSize(26, 26);
     actions->setText(QStringLiteral("⋯"));
     actions->setPopupMode(QToolButton::InstantPopup);
     actions->setToolTip(tr("Copy, paste, or reset this complete texture input."));
@@ -164,8 +169,8 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
 
     m_body = new QWidget(this);
     auto* bodyLayout = new QVBoxLayout(m_body);
-    bodyLayout->setContentsMargins(62, 0, 0, 0);
-    bodyLayout->setSpacing(3);
+    bodyLayout->setContentsMargins(64, 0, 0, 0);
+    bodyLayout->setSpacing(6);
 
     auto* pathRow = new QHBoxLayout();
     m_path = new QLineEdit(m_state.path, m_body);
@@ -177,8 +182,7 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     m_findSetButton = new QPushButton(tr("Find Set"), m_body);
     m_findSetButton->setObjectName(QStringLiteral("FindTextureSetButton"));
     m_findSetButton->setToolTip(tr("Find and assign unfilled companion textures from this texture's folder."));
-    auto* clear = new QToolButton(m_body);
-    clear->setText(tr("Clear"));
+    auto* clear = new QPushButton(tr("Clear"), m_body);
     clear->setToolTip(tr("Remove the texture path and use the channel constant overrides."));
     pathRow->addWidget(m_path, 1);
     pathRow->addWidget(browse);
@@ -223,8 +227,8 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     }
     auto* form = new QFormLayout();
     form->setContentsMargins(0, 0, 0, 0);
-    form->setHorizontalSpacing(10);
-    form->setVerticalSpacing(4);
+    form->setHorizontalSpacing(6);
+    form->setVerticalSpacing(6);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     for (const FieldSpec& field : spec.fields) {
         const QJsonValue value = m_state.values.contains(field.key) ? m_state.values.value(field.key) : field.defaultValue;
@@ -276,7 +280,7 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
         if (dialog.exec() != QDialog::Accepted || dialog.selectedPath().isEmpty()) return;
         assignTexturePath(dialog.selectedPath());
     });
-    connect(clear, &QToolButton::clicked, this, [this] { assignTexturePath(QString()); });
+    connect(clear, &QPushButton::clicked, this, [this] { assignTexturePath(QString()); });
     connect(m_findSetButton, &QPushButton::clicked, this, [this] {
         const QString resolved = TextureImage::resolvePath(m_state.path, m_textureRoot);
         if (QFileInfo(resolved).isFile())
@@ -348,12 +352,14 @@ bool TextureSlotWidget::channelOverrideApplicable(const FieldSpec& field, const 
     };
     if (field.key == QStringLiteral("geometry_height_override") && m_fieldEditors.contains(QStringLiteral("geometry_height_in_blue")))
         return values.value(QStringLiteral("geometry_height_in_blue")).toBool(fieldDefault(QStringLiteral("geometry_height_in_blue"), false));
-    // RMAOS alpha is dual-duty: the F0 channel toggle only applies while the
-    // alpha actually carries F0. (Porosity's constant toggle is deliberately
-    // not a channel source at all — unchecked with no texture porosity means
-    // the derived roughness/metallic heuristic, never a forced constant.)
-    if (field.key == QStringLiteral("specular_weight_override") && m_fieldEditors.contains(QStringLiteral("rmaos_alpha_carries")))
-        return values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight")) == QLatin1String("Specular Weight");
+    // RMAOS alpha is dual-duty: Specular weight and Porosity share channel A.
+    if (m_fieldEditors.contains(QStringLiteral("rmaos_alpha_carries"))) {
+        const QString carries = values.value(QStringLiteral("rmaos_alpha_carries")).toString(QStringLiteral("Specular Weight"));
+        if (field.key == QStringLiteral("specular_weight_override"))
+            return carries == QLatin1String("Specular Weight");
+        if (field.key == QStringLiteral("porosity_override"))
+            return carries == QLatin1String("Porosity");
+    }
     return true;
 }
 
@@ -407,13 +413,13 @@ void TextureSlotWidget::updateAdvancedVisibility()
 {
     static const QSet<QString> basicKeys{
         QStringLiteral("base_color_tint"), QStringLiteral("coat_color"),
-        QStringLiteral("base_color_scale"), QStringLiteral("macro_world_scale"),
+        QStringLiteral("base_weight"), QStringLiteral("macro_world_scale"),
         QStringLiteral("base_layer_blend"), QStringLiteral("dynamic_normal_blend"),
         QStringLiteral("geometry_normal_strength"), QStringLiteral("motion_vectors_strength"),
         QStringLiteral("distortion_strength"), QStringLiteral("bent_normal_strength"),
         QStringLiteral("detail_normal_strength"), QStringLiteral("specular_roughness_anisotropy"),
         QStringLiteral("dynamic_normal_strength"), QStringLiteral("hair_direction_strength"),
-        QStringLiteral("water_flow_strength"), QStringLiteral("coat_strength"),
+        QStringLiteral("water_flow_strength"), QStringLiteral("coat_weight"),
         QStringLiteral("base_color"), QStringLiteral("particle_gradient_color"),
         QStringLiteral("emission_color"), QStringLiteral("specular_color"),
         QStringLiteral("foam_color"), QStringLiteral("gradient_color"), QStringLiteral("macro_color"),
@@ -437,9 +443,12 @@ void TextureSlotWidget::updateAdvancedVisibility()
 
 void TextureSlotWidget::updateExpandedState()
 {
-    m_body->setVisible(m_state.enabled && m_state.expanded);
-    m_collapseButton->setIcon(disclosureArrowIcon(m_state.expanded, 14, QColor(223, 226, 230)));
-    m_format->setVisible(m_state.enabled && m_state.expanded);
+    m_body->setVisible(m_state.expanded);
+    m_body->setEnabled(m_state.enabled);
+    m_collapseButton->setIcon(disclosureArrowIcon(m_state.expanded, 14,
+        m_state.enabled ? QColor(223, 226, 230) : QColor(140, 146, 156)));
+    m_format->setVisible(m_state.expanded);
+    m_format->setEnabled(m_state.enabled);
 }
 
 void TextureSlotWidget::updateEnabledState()
@@ -449,7 +458,7 @@ void TextureSlotWidget::updateEnabledState()
     m_enableButton->setIconSize(QSize(14, 14));
     m_title->setEnabled(m_state.enabled);
     m_previewButton->setVisible(m_state.enabled);
-    m_collapseButton->setVisible(m_state.enabled);
+    m_collapseButton->setVisible(true);
     m_resetButton->setVisible(true);
     setProperty("slotEnabled", m_state.enabled);
     updateExpandedState();
@@ -568,6 +577,10 @@ void TextureSlotWidget::updateChannelControls()
             const QSignalBlocker blocker(check);
             check->setChecked(overridden);
             check->setEnabled(applicable && available);
+            if (m_fieldEditors.contains(QStringLiteral("rmaos_alpha_carries"))
+                && (field.key == QStringLiteral("specular_weight_override") || field.key == QStringLiteral("porosity_override"))) {
+                check->setVisible(applicable);
+            }
             check->setToolTip(!applicable
                 ? field.label + tr("\nThis channel is disabled by the texture input's feature switch.")
                 : available
@@ -756,8 +769,8 @@ void TextureSlotWidget::showChannelSourcesDialog()
     outer->addWidget(intro);
 
     auto* grid = new QGridLayout();
-    grid->setHorizontalSpacing(8);
-    grid->setVerticalSpacing(5);
+    grid->setHorizontalSpacing(6);
+    grid->setVerticalSpacing(6);
     struct SwapRow { QComboBox* mode; QLineEdit* path; QComboBox* channel; QCheckBox* invert; };
     QVector<QPair<QString, SwapRow>> rows;
     static const char* sourceChannelNames[5] = {"R", "G", "B", "A", "Luminance"};

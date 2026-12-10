@@ -13,7 +13,7 @@
       "path": "textures\\effects\\golden_fx_base.dds",
       "values": {
         "base_color_tint": "#FFD9A0",
-        "base_color_scale": 4.0,
+        "base_weight": 1.0,
         "base_layer_blend": "Base"
       }
     },
@@ -33,7 +33,7 @@
       "path": "textures\\effects\\golden_fx_noise.dds",
       "values": {
         "base_color_tint": "#FFFFFF",
-        "base_color_scale": 1.0,
+        "base_weight": 1.0,
         "base_layer_blend": "Screen"
       }
     }

@@ -10,6 +10,7 @@ DragNumericEdit::DragNumericEdit(QWidget* parent)
     : QDoubleSpinBox(parent)
 {
     setButtonSymbols(QAbstractSpinBox::NoButtons);
+    setFixedHeight(26);
     setDecimals(4);
     setRange(-1000000.0, 1000000.0);
     setSingleStep(0.01);
