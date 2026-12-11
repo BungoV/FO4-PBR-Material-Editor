@@ -1,0 +1,3 @@
+DayEnvironmentHDRI071_2K_HDR.exr
+Source: https://ambientcg.com/view?id=DayEnvironmentHDRI071
+License: CC0 1.0 Universal (Public Domain Dedication) — https://creativecommons.org/publicdomain/zero/1.0/

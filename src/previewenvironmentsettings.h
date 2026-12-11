@@ -9,6 +9,7 @@ namespace PreviewEnvironmentSettings {
 QString portableDataDir();
 QString portableCacheDir();
 void configurePortableStorage();
+QString defaultEnvironmentPath();
 
 QString filePath();
 void migrateLegacy(QSettings& portableSettings);

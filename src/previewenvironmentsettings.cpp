@@ -43,6 +43,20 @@ void configurePortableStorage()
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dataDir);
 }
 
+QString defaultEnvironmentPath()
+{
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    const QStringList candidates{
+        appDir.filePath(QStringLiteral("environments/DayEnvironmentHDRI071_2K_HDR.exr")),
+        appDir.filePath(QStringLiteral("../resources/environments/DayEnvironmentHDRI071_2K_HDR.exr")),
+    };
+    for (const QString& c : candidates) {
+        if (QFile::exists(c))
+            return QDir::cleanPath(c);
+    }
+    return QStringLiteral("Shared/Cubemaps/mipblur_DefaultOutside1.dds");
+}
+
 QString filePath()
 {
     return QDir(portableDataDir()).filePath(QStringLiteral("preview-environments.ini"));

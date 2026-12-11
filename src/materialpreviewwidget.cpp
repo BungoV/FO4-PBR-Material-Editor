@@ -4175,7 +4175,7 @@ void MaterialPreviewWidget::savePreviewSettings() const
 
 void MaterialPreviewWidget::reloadPreviewCubemaps()
 {
-    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);const QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),QStringLiteral("Shared/Cubemaps/mipblur_DefaultOutside1.dds")).toString();
+    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);const QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),PreviewEnvironmentSettings::defaultEnvironmentPath()).toString();
     const QString active=s.value(QStringLiteral("PreviewCubemaps/activePath"),defaultPath).toString();const QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();const QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
     QSignalBlocker blocker(m_cubemap);m_cubemap->clear();m_cubemap->addItem(tr("Default — %1").arg(QFileInfo(defaultPath).fileName()),defaultPath);
     for(int i=0;i<qMin(names.size(),paths.size());++i)m_cubemap->addItem(names[i],paths[i]);

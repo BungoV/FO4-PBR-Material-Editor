@@ -22,6 +22,16 @@ Get-ChildItem -LiteralPath $Destination -File -Filter 'portable-*.png' -ErrorAct
 Copy-Item -Force $executable $Destination
 Copy-Item -Force $cliExecutable $Destination
 Copy-Item -Force (Join-Path $projectRoot 'README.md') $Destination
+Copy-Item -Force (Join-Path $projectRoot 'LICENSE') $Destination
+if (Test-Path (Join-Path $projectRoot 'docs\DOCUMENTATION.md')) {
+    Copy-Item -Force (Join-Path $projectRoot 'docs\DOCUMENTATION.md') $Destination
+}
+$envSrc = Join-Path $projectRoot 'resources\environments'
+if (Test-Path $envSrc) {
+    $envDst = Join-Path $Destination 'environments'
+    New-Item -ItemType Directory -Force -Path $envDst | Out-Null
+    Copy-Item -Force (Join-Path $envSrc '*') $envDst
+}
 
 $licenseDirectory = Join-Path $Destination 'licenses'
 New-Item -ItemType Directory -Force -Path $licenseDirectory | Out-Null
