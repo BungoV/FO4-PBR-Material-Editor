@@ -1,6 +1,6 @@
 # PBRM v7 — Clean-Slate OpenPBR + Source 2 Auto-Pack Specification
 
-This document defines the **`.pbrmsrc` → `.pbrm` (v7)** material authoring and compiled runtime specification shared across **Fusion PBRM Editor**, **Fusion Shaders (FO4CS)**, and **Godot**.
+This document defines the **`.pbrmsrc` → `.pbrm` (v7)** material authoring and compiled runtime specification shared across **PBRM Editor**, **Fusion Shaders (FO4CS)**, and **Godot**.
 
 ---
 

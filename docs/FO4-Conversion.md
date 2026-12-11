@@ -208,7 +208,7 @@ Everything here is calibrated against the vanilla corpus at
 survey is reproducible from the GUI binary:
 
 ```bash
-"Fusion PBRM Editor.exe" --survey-fo4 <materials> <report.tsv> --texture-root <data> --limit 99999
+"PBRM Editor.exe" --survey-fo4 <materials> <report.tsv> --texture-root <data> --limit 99999
 ```
 
 Add `--no-textures` for a scalar-only pass, which answers anything about what
@@ -470,7 +470,7 @@ describe this data (steel reads 0.09 linear in `_r` where real steel F0 is
 0.56). Both surveys are reproducible from the GUI binary:
 
 ```bash
-"Fusion PBRM Editor.exe" --survey-r <materials> <report.tsv> --texture-root <data> --limit 900
+"PBRM Editor.exe" --survey-r <materials> <report.tsv> --texture-root <data> --limit 900
 ```
 
 `--survey-gloss` takes the same arguments and measures `_l.R`.
