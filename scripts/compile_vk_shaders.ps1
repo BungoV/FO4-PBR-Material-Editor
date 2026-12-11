@@ -20,6 +20,7 @@ $shaders = @(
     @{ File = "background.hlsl";    Entry = "VSMain"; Profile = "vs_6_0"; Out = "background.vert.spv" },
     @{ File = "background.hlsl";    Entry = "PSMain"; Profile = "ps_6_0"; Out = "background.frag.spv" },
     @{ File = "shadow.hlsl";        Entry = "VSMain"; Profile = "vs_6_0"; Out = "shadow.vert.spv" },
+    @{ File = "shadow.hlsl";        Entry = "PSMain"; Profile = "ps_6_0"; Out = "shadow.frag.spv" },
     @{ File = "pbr_mesh.hlsl";      Entry = "VSMain"; Profile = "vs_6_0"; Out = "pbr_mesh.vert.spv" },
     @{ File = "pbr_mesh.hlsl";      Entry = "PSMain"; Profile = "ps_6_0"; Out = "pbr_mesh.frag.spv" },
     @{ File = "post_bloom.hlsl";    Entry = "CSMain"; Profile = "cs_6_0"; Out = "post_bloom.comp.spv" },

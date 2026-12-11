@@ -14,6 +14,7 @@
         <file>shaders/vk/background.vert.spv</file>
         <file>shaders/vk/background.frag.spv</file>
         <file>shaders/vk/shadow.vert.spv</file>
+        <file>shaders/vk/shadow.frag.spv</file>
         <file>shaders/vk/pbr_mesh.vert.spv</file>
         <file>shaders/vk/pbr_mesh.frag.spv</file>
         <file>shaders/vk/post_bloom.comp.spv</file>

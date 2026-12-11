@@ -317,7 +317,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         if (hitGround) {
             float3 gPos = ro + rd * groundT;
             float3 gN = (rd.y < 0.0) ? float3(0.0, 1.0, 0.0) : float3(0.0, -1.0, 0.0);
-            float3 gAlbedo = srgbToLinear(float3(0.42, 0.42, 0.42));
+            float3 gAlbedo = srgbToLinear(float3(1.0, 1.0, 1.0));
             float keyIntensity = uKeyDirIntensity.w;
             if (keyIntensity > 0.001) {
                 float3 L = normalize(uKeyDirIntensity.xyz);

@@ -168,6 +168,10 @@ public:
     void setPathTraceSettings(int maxBounces, int maxSamples, float fireflyClamp);
     void setGroundEnabled(bool enabled);
     void setGridEnabled(bool enabled);
+    void setFov(float degrees);
+    void setUvTiling(float scale);
+    void setBackgroundBlur(float blur);
+    void setWireframeOverlay(bool enabled);
     void setFreeCamera(bool enabled);
     void cancelFreeCamera();
     bool freeCamera() const { return m_freeCamera; }
@@ -445,6 +449,10 @@ private:
     float m_ssaoStrength = 0.5f;
     bool m_groundEnabled = true, m_shadowsEnabled = true, m_comparisonEnabled = false;
     bool m_gridEnabled = true;
+    float m_fov = 45.0f;
+    float m_uvTiling = 1.0f;
+    float m_backgroundBlur = 0.0f;
+    bool m_wireframeOverlay = false;
     // Navigation gizmo interaction state.
     int m_navHover = -1;      // 0..5 axis balls, 6 orbit ring, -1 none
     bool m_navDrag = false;
@@ -520,6 +528,7 @@ class MaterialPreviewWidget final : public QFrame {
     Q_OBJECT
 public:
     explicit MaterialPreviewWidget(QWidget* parent = nullptr, bool converterMode = false, const QString& initialTextureRoot = QString());
+    ~MaterialPreviewWidget() override;
     void setTextureRoot(const QString& textureRoot);
     // Drives the render-mode combo from outside (the converter selects a graph
     // node and wants its output on the surface).
@@ -607,6 +616,7 @@ private:
     void tickWeatherSimulation();
     void loadPreviewSettings();
     void savePreviewSettings() const;
+    void writePreviewSettingsNow() const;
     void applyLightingPreset(int index);
     void refreshDerivedEnvironmentLight(bool enableShadows);
     void setDerivedLightingControls(bool derived);
@@ -671,6 +681,10 @@ private:
     ColorEdit* m_keyColor = nullptr;
     QCheckBox* m_shadows = nullptr;
     QComboBox* m_background = nullptr;
+    DragNumericEdit* m_backgroundBlur = nullptr;
+    QCheckBox* m_wireframeOverlay = nullptr;
+    DragNumericEdit* m_fov = nullptr;
+    DragNumericEdit* m_uvTiling = nullptr;
     QComboBox* m_antiAliasing = nullptr;
     QComboBox* m_debug = nullptr;
     QCheckBox* m_ground = nullptr;
@@ -696,6 +710,7 @@ private:
     QVector<Pbr::SurfaceStateSpec> m_resolvedStates;
     QComboBox* m_weatherSim = nullptr;
     QTimer* m_weatherTimer = nullptr;
+    mutable QTimer* m_saveSettingsTimer = nullptr;
     double m_weatherClock = 0;
     QString m_textureName;
     QColor m_textureColor;

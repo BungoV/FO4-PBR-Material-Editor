@@ -43,6 +43,7 @@
     float4 uTransmissionColor;  // rgb = transmission_color (sRGB), w = distortion_strength
     float4 uTransmissionScatter; // rgb = transmission_scatter (sRGB), w = subsurface_thickness_atten
     float4 uSurfaceDataExtra;   // x = curvature_val, y = curvature_mode, z = porosity_val, w = porosity_mode
+    float4 uPreviewExtra;       // x = uvTiling, y = wireframeOverlay, z = 0, w = 0
 };
 
 [[vk::binding(1, 0)]] Texture2D<float4> uBaseTex;
@@ -95,7 +96,7 @@ VSOut VSMain(VSIn input) {
     o.worldN = normalize(mul(nMat, input.normal));
     o.worldT = normalize(mul(nMat, input.tangent.xyz));
     o.worldB = cross(o.worldN, o.worldT) * input.tangent.w;
-    o.uv0 = input.uv0;
+    o.uv0 = input.uv0 * max(uPreviewExtra.x, 0.01);
     o.color = input.color;
     o.lightPos = mul(uLightViewProj, wp);
     return o;
@@ -263,6 +264,8 @@ float applyAddress1D(float c, int mode, out bool outOfBorder) {
 }
 
 float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
+    if (uPreviewExtra.y > 0.5)
+        return float4(0.86, 0.90, 0.96, 0.42);
     float3 geomN = normalize(input.worldN);
     if (!isFrontFace) geomN = -geomN;
     float3 T = normalize(input.worldT);
@@ -532,10 +535,18 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         float3 frontSss = 0.5 * sssColor * (1.0 - g) * (nDotL / PI);
         float3 backSss  = 0.5 * sssColor * (1.0 + g) * (nDotLBack / PI) * sssScale * sssThickAtten;
         diffDirect = lerp(diffDirect, (1.0 - metalness) * (frontSss / max(nDotL, 1e-4)), sssW);
-        float3 backIbl = (1.0 - fIbl) * (1.0 - metalness) * 0.5 * sssW * (1.0 + g) * sssColor * samplePrefiltered(-N, uEnvParams.y) * sssScale * sssThickAtten;
+        // Backlit IBL transmission: combine soft hemispherical back-sky irradiance with forward-scattered
+        // mid-mip HDRI transmission along the view ray (-V) so an EXR sun behind thin leaves glows through.
+        float3 backHemisphere = samplePrefiltered(-N, uEnvParams.y);
+        float3 transDir = normalize(lerp(-V, -N, 0.25));
+        float transLod = lerp(uEnvParams.y * 0.45, uEnvParams.y * 0.15, saturate(g * 0.5 + 0.5));
+        float viewAlign = sqrt(saturate(dot(V, N)));
+        float3 backForward = samplePrefiltered(transDir, transLod) * viewAlign;
+        float3 backEnv = backHemisphere * 0.45 + backForward * 0.85;
+        float3 backIbl = (1.0 - fIbl) * (1.0 - metalness) * sssW * (0.5 * (1.0 + g)) * sssColor * backEnv * sssScale * sssThickAtten;
         color = (diffDirect + specDirect) * keyRadiance * nDotL
               + (1.0 - metalness) * sssW * backSss * keyRad
-              + diffIbl + backIbl + specIbl + retroIbl;
+              + diffIbl * lerp(1.0, 0.5 * (1.0 - g), sssW) + backIbl + specIbl + retroIbl;
     } else {
         color = (diffDirect + specDirect) * keyRadiance * nDotL + diffIbl + specIbl + retroIbl;
         if (sssW > 0.001 && sssScale > 0.001) {
@@ -544,7 +555,8 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
             float wrapNdotL = saturate((dot(N, L) + wrapW) / (1.0 + wrapW));
             float backScatter = pow(saturate(dot(V, -L + N * 0.35)), 3.0) * 0.5 * min(sssScale, 4.0) * sssThickAtten;
             float3 thickSss = (1.0 - metalness) * (sssColor / PI) * (wrapNdotL * 0.65 + backScatter) * keyRad;
-            float3 thickIbl = (1.0 - fIbl) * (1.0 - metalness) * sssColor * samplePrefiltered(bentN, uEnvParams.y) * ao;
+            float3 backEnvThick = samplePrefiltered(normalize(lerp(-V, -N, 0.35)), uEnvParams.y * 0.55) * 0.35 * min(sssScale, 2.0) * sssThickAtten;
+            float3 thickIbl = (1.0 - fIbl) * (1.0 - metalness) * sssColor * (samplePrefiltered(bentN, uEnvParams.y) * ao + backEnvThick);
             color = lerp(color, specDirect * keyRadiance * nDotL + specIbl + thickSss + thickIbl, saturate(sssW * min(sssScale, 1.5)) * 0.85);
         }
     }

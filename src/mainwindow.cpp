@@ -73,6 +73,14 @@
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QLibrary>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#endif
 
 #include <algorithm>
 #include <utility>
@@ -172,10 +180,210 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     });
 }
 
+void MainWindow::buildTitleBar()
+{
+    m_titleBar = new QWidget(this);
+    m_titleBar->setObjectName(QStringLiteral("CustomTitleBar"));
+    m_titleBar->setFixedHeight(32);
+
+    auto* row = new QHBoxLayout(m_titleBar);
+    row->setContentsMargins(8, 0, 0, 0);
+    row->setSpacing(6);
+
+    auto* iconLabel = new QLabel(m_titleBar);
+    iconLabel->setFixedSize(16, 16);
+    iconLabel->setScaledContents(true);
+    iconLabel->setPixmap(QPixmap(QStringLiteral(":/app-icon.png")).scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    row->addWidget(iconLabel, 0, Qt::AlignVCenter);
+
+    m_menuBar = new QMenuBar(m_titleBar);
+    m_menuBar->setObjectName(QStringLiteral("TitleMenuBar"));
+    m_menuBar->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    row->addWidget(m_menuBar, 0, Qt::AlignVCenter);
+
+    row->addStretch(1);
+
+    m_titleLabel = new QLabel(m_titleBar);
+    m_titleLabel->setObjectName(QStringLiteral("TitleBarText"));
+    m_titleLabel->setAlignment(Qt::AlignCenter);
+    row->addWidget(m_titleLabel, 0, Qt::AlignVCenter);
+
+    row->addStretch(1);
+
+    auto makeBtn = [this](const QString& objName, const QString& tip) {
+        auto* btn = new QToolButton(m_titleBar);
+        btn->setObjectName(objName);
+        btn->setFixedSize(44, 32);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setToolTip(tip);
+        return btn;
+    };
+
+    m_minButton = makeBtn(QStringLiteral("TitleBarButton"), tr("Minimize"));
+    m_maxButton = makeBtn(QStringLiteral("TitleBarButton"), tr("Maximize"));
+    m_closeButton = makeBtn(QStringLiteral("TitleBarCloseButton"), tr("Close"));
+
+    connect(m_minButton, &QToolButton::clicked, this, &QWidget::showMinimized);
+    connect(m_maxButton, &QToolButton::clicked, this, [this] {
+        if (isMaximized()) showNormal();
+        else showMaximized();
+    });
+    connect(m_closeButton, &QToolButton::clicked, this, &QWidget::close);
+
+    auto* controls = new QWidget(m_titleBar);
+    auto* ctrlRow = new QHBoxLayout(controls);
+    ctrlRow->setContentsMargins(0, 0, 0, 0);
+    ctrlRow->setSpacing(0);
+    ctrlRow->addWidget(m_minButton);
+    ctrlRow->addWidget(m_maxButton);
+    ctrlRow->addWidget(m_closeButton);
+    row->addWidget(controls, 0, Qt::AlignVCenter);
+
+    updateTitleBarIcons();
+    setMenuWidget(m_titleBar);
+}
+
+void MainWindow::updateTitleBarIcons()
+{
+    auto paintIcon = [](const std::function<void(QPainter&)>& fn) {
+        QPixmap pm(24, 24);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        fn(p);
+        return QIcon(pm);
+    };
+    const QColor fg(0xd4, 0xd8, 0xe0);
+
+    if (m_minButton) {
+        m_minButton->setIcon(paintIcon([fg](QPainter& p) {
+            p.setPen(QPen(fg, 1.1));
+            p.drawLine(QPointF(1.5, 6.0), QPointF(10.5, 6.0));
+        }));
+        m_minButton->setIconSize(QSize(12, 12));
+    }
+    if (m_maxButton) {
+        const bool maxed = isMaximized();
+        m_maxButton->setToolTip(maxed ? tr("Restore") : tr("Maximize"));
+        m_maxButton->setIcon(paintIcon([fg, maxed](QPainter& p) {
+            p.setPen(QPen(fg, 1.1));
+            p.setBrush(Qt::NoBrush);
+            if (maxed) {
+                p.drawRect(QRectF(3.5, 1.5, 7.0, 7.0));
+                p.setBrush(QColor(0x14, 0x15, 0x17));
+                p.drawRect(QRectF(1.5, 3.5, 7.0, 7.0));
+            } else {
+                p.drawRect(QRectF(1.5, 1.5, 9.0, 9.0));
+            }
+        }));
+        m_maxButton->setIconSize(QSize(12, 12));
+    }
+    if (m_closeButton) {
+        m_closeButton->setIcon(paintIcon([fg](QPainter& p) {
+            p.setPen(QPen(fg, 1.2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.0, 2.0), QPointF(10.0, 10.0));
+            p.drawLine(QPointF(10.0, 2.0), QPointF(2.0, 10.0));
+        }));
+        m_closeButton->setIconSize(QSize(12, 12));
+    }
+}
+
+void MainWindow::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::WindowStateChange)
+        updateTitleBarIcons();
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+#ifdef Q_OS_WIN
+    if (!m_winFrameInitialized) {
+        m_winFrameInitialized = true;
+        HWND hwnd = reinterpret_cast<HWND>(winId());
+        if (hwnd) {
+            struct DwmMargins { int left, right, top, bottom; };
+            using DwmExtendFn = long(__stdcall*)(void*, const DwmMargins*);
+            static auto dwmExtend = reinterpret_cast<DwmExtendFn>(
+                QLibrary::resolve(QStringLiteral("dwmapi"), "DwmExtendFrameIntoClientArea"));
+            if (dwmExtend) {
+                const DwmMargins m{0, 0, 0, 1};
+                dwmExtend(hwnd, &m);
+            }
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+#endif
+}
+
+bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
+{
+#ifdef Q_OS_WIN
+    if (eventType == "windows_generic_MSG" && message) {
+        auto* msg = static_cast<MSG*>(message);
+        if (msg->message == WM_NCCALCSIZE && msg->wParam == TRUE) {
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(msg->lParam);
+            if (IsZoomed(msg->hwnd)) {
+                HMONITOR mon = MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(mon, &mi))
+                    params->rgrc[0] = mi.rcWork;
+            }
+            *result = 0;
+            return true;
+        }
+        if (msg->message == WM_NCHITTEST) {
+            const int x = GET_X_LPARAM(msg->lParam);
+            const int y = GET_Y_LPARAM(msg->lParam);
+            RECT wr{};
+            GetWindowRect(msg->hwnd, &wr);
+            if (!IsZoomed(msg->hwnd)) {
+                const int b = qMax(5, int(6.0 * devicePixelRatioF()));
+                const bool left = x >= wr.left && x < wr.left + b;
+                const bool right = x <= wr.right && x > wr.right - b;
+                const bool top = y >= wr.top && y < wr.top + b;
+                const bool bottom = y <= wr.bottom && y > wr.bottom - b;
+                if (top && left) { *result = HTTOPLEFT; return true; }
+                if (top && right) { *result = HTTOPRIGHT; return true; }
+                if (bottom && left) { *result = HTBOTTOMLEFT; return true; }
+                if (bottom && right) { *result = HTBOTTOMRIGHT; return true; }
+                if (left) { *result = HTLEFT; return true; }
+                if (right) { *result = HTRIGHT; return true; }
+                if (top) { *result = HTTOP; return true; }
+                if (bottom) { *result = HTBOTTOM; return true; }
+            }
+            if (m_titleBar) {
+                const QPoint local = m_titleBar->mapFromGlobal(QCursor::pos());
+                if (m_titleBar->rect().contains(local)) {
+                    const bool onMin = m_minButton && m_minButton->geometry().contains(m_minButton->parentWidget()->mapFrom(m_titleBar, local));
+                    const bool onMax = m_maxButton && m_maxButton->geometry().contains(m_maxButton->parentWidget()->mapFrom(m_titleBar, local));
+                    const bool onClose = m_closeButton && m_closeButton->geometry().contains(m_closeButton->parentWidget()->mapFrom(m_titleBar, local));
+                    bool onMenu = false;
+                    if (m_menuBar) {
+                        const QPoint mp = m_menuBar->mapFrom(m_titleBar, local);
+                        onMenu = m_menuBar->rect().contains(mp) && m_menuBar->actionAt(mp) != nullptr;
+                    }
+                    if (!onMin && !onMax && !onClose && !onMenu) {
+                        *result = HTCAPTION;
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    return QMainWindow::nativeEvent(eventType, message, result);
+}
+
 void MainWindow::buildWindow()
 {
     resize(1500, 900);
     setMinimumSize(1050, 650);
+    buildTitleBar();
 
     auto* central = new QWidget(this);
     central->setObjectName(QStringLiteral("MainCanvas"));
@@ -326,7 +534,12 @@ void MainWindow::buildWindow()
         m_newTabButton->setIcon(QIcon(plusPm));
         m_newTabButton->setIconSize(QSize(14, 14));
     }
-    m_newTabButton->setToolTip(tr("New OpenPBR material tab (Ctrl+N)"));
+    m_newTabButton->setToolTip(tr("New OpenPBR material tab (Ctrl+N) — right-click for templates"));
+    m_newTabButton->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_newTabButton, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (m_templateMenu)
+            m_templateMenu->exec(m_newTabButton->mapToGlobal(pos));
+    });
     top->addWidget(m_newTabButton, 0, Qt::AlignVCenter);
     top->addStretch(1);
     topRow->addWidget(topBar, 1);
@@ -340,24 +553,21 @@ void MainWindow::buildWindow()
     m_compileButton = new QPushButton(actionsSegment);
     m_compileButton->setObjectName(QStringLiteral("CompileButton"));
     m_compileButton->setFixedHeight(kTopActionHeight);
-    m_compileButton->setText(tr("Compile…"));
-    m_compileButton->setToolTip(tr("Compile / Auto-Pack material into optimal BC4/BC5/BC7 .dds + v7 .pbrm (Ctrl+Shift+B)."));
+    m_compileButton->setText(tr("Compile"));
+    m_compileButton->setToolTip(tr("Quick compile using saved target & packing defaults (Ctrl+B)."));
     connect(m_compileButton, &QPushButton::clicked, this, [this] {
         if (isCompiledReadOnly()) decompileToSourceDialog();
-        else showCompileDialog();
+        else quickRecompile();
     });
     actionsRow->addWidget(m_compileButton);
 
-    auto* templates = new QPushButton(actionsSegment);
-    templates->setObjectName(QStringLiteral("TemplatesButton"));
-    templates->setFixedHeight(kTopActionHeight);
-    templates->setText(tr("Templates"));
-    templates->setToolTip(tr("Start a new OpenPBR material from practical preset defaults."));
-    auto* templateMenu = new QMenu(templates);
-    for (const QString& name : materialTemplateNames())
-        templateMenu->addAction(name, this, [this, name] { applyMaterialTemplate(name); });
-    templates->setMenu(templateMenu);
-    actionsRow->addWidget(templates);
+    m_compileDropButton = new QPushButton(actionsSegment);
+    m_compileDropButton->setObjectName(QStringLiteral("CompileAsButton"));
+    m_compileDropButton->setFixedHeight(kTopActionHeight);
+    m_compileDropButton->setText(tr("Compile As…"));
+    m_compileDropButton->setToolTip(tr("Choose output folder & packing options before compiling (Ctrl+Shift+B)."));
+    connect(m_compileDropButton, &QPushButton::clicked, this, &MainWindow::showCompileDialog);
+    actionsRow->addWidget(m_compileDropButton);
     topRow->addWidget(actionsSegment, 0);
     root->addLayout(topRow);
 
@@ -1160,7 +1370,8 @@ void MainWindow::setWorkspaceMode(bool convert)
 
 void MainWindow::buildMenus()
 {
-    auto* file = menuBar()->addMenu(tr("&File"));
+    QMenuBar* mb = m_menuBar ? m_menuBar : menuBar();
+    auto* file = mb->addMenu(tr("&File"));
     auto* newAction = file->addAction(tr("&New"), QKeySequence::New, this, &MainWindow::newDocument);
     newAction->setStatusTip(tr("Create a new PBRM material."));
     auto* openAction = file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::openDocument);
@@ -1191,11 +1402,11 @@ void MainWindow::buildMenus()
     file->addSeparator();
     file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
-    auto* edit = menuBar()->addMenu(tr("&Edit"));
+    auto* edit = mb->addMenu(tr("&Edit"));
     edit->addAction(m_undoStack->createUndoAction(this, tr("&Undo")));
     edit->addAction(m_undoStack->createRedoAction(this, tr("&Redo")));
 
-    auto* settings = menuBar()->addMenu(tr("&Settings"));
+    auto* settings = mb->addMenu(tr("&Settings"));
     settings->addAction(tr("Texture Sources…"), this, &MainWindow::showTextureSourceSettings);
     settings->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
     settings->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
@@ -1317,7 +1528,7 @@ void MainWindow::buildMenus()
     });
     addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
-    auto* view = menuBar()->addMenu(tr("&View"));
+    auto* view = mb->addMenu(tr("&View"));
     m_previewAction = view->addAction(tr("Material Preview"));
     m_previewAction->setCheckable(true); m_previewAction->setChecked(QSettings().value(QStringLiteral("Interface/showPreview"), true).toBool());
     m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
@@ -1327,7 +1538,7 @@ void MainWindow::buildMenus()
     view->addAction(tr("Expand Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(true); });
     view->addAction(tr("Collapse Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(false); });
 
-    auto* help = menuBar()->addMenu(tr("&Help"));
+    auto* help = mb->addMenu(tr("&Help"));
     help->addAction(tr("About PBRM Editor"), this, [this] {
         QMessageBox::about(this, tr("About PBRM Editor"),
             tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders. Independent C++20/Qt 6 implementation.\n\nDeveloped by Bungo + Claude"));
@@ -1951,11 +2162,13 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         m_compileButton->setObjectName(readOnly ? QStringLiteral("DecompileButton") : QStringLiteral("CompileButton"));
         m_compileButton->style()->unpolish(m_compileButton);
         m_compileButton->style()->polish(m_compileButton);
-        m_compileButton->setText(readOnly ? tr("Decompile…") : tr("Compile…"));
+        m_compileButton->setText(readOnly ? tr("Decompile…") : tr("Compile"));
         m_compileButton->setToolTip(readOnly
             ? tr("Decompile this compiled .pbrm into an editable .pbrmsrc and unpacked PNG textures.")
-            : tr("Compile / Auto-Pack material into optimal BC4/BC5/BC7 .dds + v7 .pbrm (Ctrl+Shift+B)."));
+            : tr("Quick compile using saved target & packing defaults (Ctrl+B)."));
     }
+    if (m_compileDropButton)
+        m_compileDropButton->setVisible(!readOnly);
 
     rebuildNavigation();
     ensurePageMaterialized(QStringLiteral("Overview"));
@@ -2654,12 +2867,36 @@ void MainWindow::saveOpenTabsSession() const
     settings.setValue(QStringLiteral("activeTabFile"), m_document.fileName());
 }
 
+static QString inferTextureRootForMaterial(const QString& materialPath)
+{
+    if (materialPath.trimmed().isEmpty()) return {};
+    QDir dir = QFileInfo(materialPath).absoluteDir();
+    while (dir.exists()) {
+        if (dir.dirName().compare(QLatin1String("Materials"), Qt::CaseInsensitive) == 0) {
+            QDir parent = dir;
+            if (parent.cdUp()) {
+                for (const QString& cand : {QStringLiteral("Textures"), QStringLiteral("textures")}) {
+                    if (parent.exists(cand))
+                        return QDir::cleanPath(parent.filePath(cand));
+                }
+                return QDir::cleanPath(parent.absolutePath());
+            }
+        }
+        if (!dir.cdUp()) break;
+    }
+    return {};
+}
+
 void MainWindow::switchToTab(int index)
 {
     if (index < 0 || index >= m_tabs.size() || index == m_activeTab) return;
     syncActiveTabToList();
     m_activeTab = index;
     m_document = m_tabs[m_activeTab].document;
+    if (const QString inferred = inferTextureRootForMaterial(m_document.fileName()); !inferred.isEmpty()) {
+        m_textureRoot = inferred;
+        if (m_preview) m_preview->setTextureRoot(m_textureRoot);
+    }
     const bool wasModified = m_document.modified();
     {
         const QSignalBlocker blk(m_undoStack);
@@ -2793,6 +3030,10 @@ bool MainWindow::openFile(const QString& fileName)
 
     updateRecentDirectory(fileName);
     addRecentFile(fileName);
+    if (const QString inferred = inferTextureRootForMaterial(fileName); !inferred.isEmpty()) {
+        m_textureRoot = inferred;
+        if (m_preview) m_preview->setTextureRoot(m_textureRoot);
+    }
     const bool wasModified = m_document.modified();
     {
         const QSignalBlocker blk(m_undoStack);
@@ -3059,13 +3300,17 @@ void MainWindow::updateWindowTitle()
     // showing its name there is actively misleading.
     if (m_workspaceStack && m_workspaceStack->currentIndex() == 1) {
         const QString source = m_convertWorkspace ? m_convertWorkspace->sourceLabel() : QString();
-        setWindowTitle(source.isEmpty()
+        const QString title = source.isEmpty()
                 ? tr("Material Converter - PBRM Editor")
-                : tr("%1 - Material Converter - PBRM Editor").arg(source));
+                : tr("%1 - Material Converter - PBRM Editor").arg(source);
+        setWindowTitle(title);
+        if (m_titleLabel) m_titleLabel->setText(title);
         return;
     }
     const QString name = m_document.fileName().isEmpty() ? tr("Untitled") : QFileInfo(m_document.fileName()).fileName();
-    setWindowTitle(tr("%1%2 - PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString()));
+    const QString title = tr("%1%2 - PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString());
+    setWindowTitle(title);
+    if (m_titleLabel) m_titleLabel->setText(title);
     refreshTabBar();
 }
 
@@ -3540,6 +3785,18 @@ void MainWindow::showCompileDialog()
     grayRow->addWidget(grayValLabel);
     outer->addLayout(grayRow);
 
+    auto* normPackRow = new QHBoxLayout();
+    auto* normPackLabel = new QLabel(tr("Normal map packing:"), &dialog);
+    auto* normPackCombo = new QComboBox(&dialog);
+    normPackCombo->addItem(tr("Smart Auto (Recommended)"), int(TexturePacker::NormalPackMode::SmartAuto));
+    normPackCombo->addItem(tr("Max Compression (Always BC7)"), int(TexturePacker::NormalPackMode::AlwaysPack));
+    normPackCombo->addItem(tr("Max Quality (Always BC5)"), int(TexturePacker::NormalPackMode::PureBc5));
+    normPackCombo->setCurrentIndex(std::clamp(int(target.normalPackMode), 0, 2));
+    normPackCombo->setToolTip(tr("Smart Auto packs stray linear maps into Normal A/B (BC7) only when it eliminates an extra texture and preserves glossy/binary-mask quality."));
+    normPackRow->addWidget(normPackLabel);
+    normPackRow->addWidget(normPackCombo, 1);
+    outer->addLayout(normPackRow);
+
     auto* tree = new QTreeWidget(&dialog);
     tree->setHeaderLabels({tr("Output DDS"), tr("Format"), tr("Size"), tr("Packed Channels"), tr("Est. VRAM"), tr("Status")});
     tree->setRootIsDecorated(false);
@@ -3578,7 +3835,8 @@ void MainWindow::showCompileDialog()
         currentOptions.relativeTexturePrefix = relPref;
         currentOptions.opaqueBaseColor = opaque;
         currentOptions.packIntoOpaqueBaseColorAlpha = optBcAlpha->isChecked();
-        currentOptions.packIntoNormalBA = target.packIntoNormalBA;
+        currentOptions.normalPackMode = static_cast<TexturePacker::NormalPackMode>(normPackCombo->currentData().toInt());
+        currentOptions.packIntoNormalBA = (currentOptions.normalPackMode != TexturePacker::NormalPackMode::PureBc5);
         currentOptions.allowCrossSlotPacking = optCross->isChecked();
         currentOptions.foldConstantChannels = optFold->isChecked();
         currentOptions.toksvigRoughnessMips = optToksvig->isChecked();
@@ -3639,6 +3897,9 @@ void MainWindow::showCompileDialog()
     connect(optToksvig, &QCheckBox::toggled, &dialog, rebuildPlan);
     connect(graySlider, &QSlider::valueChanged, &dialog, [&](int v) {
         updateGrayLabel(v);
+        rebuildPlan();
+    });
+    connect(normPackCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&](int) {
         rebuildPlan();
     });
 
@@ -3705,6 +3966,8 @@ void MainWindow::showCompileDialog()
             target.outputTextureDir = currentOptions.outputTextureDir;
             target.relativeTexturePrefix = currentOptions.relativeTexturePrefix;
             target.packIntoOpaqueBaseColorAlpha = currentOptions.packIntoOpaqueBaseColorAlpha;
+            target.normalPackMode = currentOptions.normalPackMode;
+            target.packIntoNormalBA = currentOptions.packIntoNormalBA;
             target.allowCrossSlotPacking = currentOptions.allowCrossSlotPacking;
             target.foldConstantChannels = currentOptions.foldConstantChannels;
             target.toksvigRoughnessMips = currentOptions.toksvigRoughnessMips;
@@ -3749,6 +4012,7 @@ void MainWindow::quickRecompile()
     opts.opaqueBaseColor = m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
     opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
     opts.packIntoNormalBA = target.packIntoNormalBA;
+    opts.normalPackMode = target.normalPackMode;
     opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
     opts.foldConstantChannels = target.foldConstantChannels;
     opts.toksvigRoughnessMips = target.toksvigRoughnessMips;

@@ -30,13 +30,20 @@ struct PackInput {
     QString linkedRelativePath; // Portable relative path inside Textures/ for linked .dds
 };
 
+enum class NormalPackMode {
+    SmartAuto = 0,   // Pack into N.A/B (BC7) only when it cuts texture count & preserves glossy/binary-mask quality
+    AlwaysPack = 1,  // Always pack up to 2 stray linear maps into N.A/B (BC7) for minimum VRAM
+    PureBc5 = 2      // Always keep geometry_normal pure BC5 RG for maximum normal precision
+};
+
 struct PackOptions {
     QString baseName = QStringLiteral("Material");
     QString outputTextureDir;        // Absolute output directory for compiled .dds files
     QString relativeTexturePrefix;   // Portable prefix for .pbrm "textures[]" (e.g. "clothes\\vaultsuit")
     bool opaqueBaseColor = true;     // True when geometry_opacity is not texture-driven
     bool packIntoOpaqueBaseColorAlpha = true; // Reuse linear BaseColor.A on Opaque BC7 maps
-    bool packIntoNormalBA = false;   // Keep normals pure BC5 RG by default for max precision
+    bool packIntoNormalBA = true;    // Legacy bool mirror (false maps to PureBc5)
+    NormalPackMode normalPackMode = NormalPackMode::SmartAuto;
     bool allowCrossSlotPacking = true; // Bin-pack sparse linear channels across slots by resolution
     bool foldConstantChannels = true;  // Source 2-style: fold uniform-pixel channels to scalar constants
     bool toksvigRoughnessMips = true;
@@ -134,7 +141,8 @@ struct SourceCompileTarget {
     QString relativeTexturePrefix;
     QString baseName;
     bool packIntoOpaqueBaseColorAlpha = true;
-    bool packIntoNormalBA = false;
+    bool packIntoNormalBA = true;
+    NormalPackMode normalPackMode = NormalPackMode::SmartAuto;
     bool allowCrossSlotPacking = true;
     bool foldConstantChannels = true;
     bool toksvigRoughnessMips = true;

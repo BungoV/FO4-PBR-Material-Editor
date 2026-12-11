@@ -177,7 +177,10 @@ bool VkPreviewRenderer::initialize(QString* error)
                           m_uniformBuffer, true) ||
         !ctx.createBuffer(sizeof(VkPbrFrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                          m_groundUbo, true)) {
+                          m_groundUbo, true) ||
+        !ctx.createBuffer(sizeof(VkPbrFrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          m_wireOverlayUbo, true)) {
         m_lastError = QStringLiteral("Failed to create Vulkan uniform buffer.");
         if (error) *error = m_lastError;
         shutdown();
@@ -302,17 +305,18 @@ bool VkPreviewRenderer::initialize(QString* error)
         return false;
     }
 
-    // Allocate descriptor sets (mesh, ground, bg, 4 bloom stages, 2 bloom-after-ssao stages, ssao, denoise)
-    VkDescriptorSetLayout layouts[11] = {
+    // Allocate descriptor sets (mesh, ground, bg, 4 bloom stages, 2 bloom-after-ssao stages, ssao, denoise, wireOverlay)
+    VkDescriptorSetLayout layouts[12] = {
         m_meshDescLayout, m_meshDescLayout, m_bgDescLayout,
         m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout,
-        m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout
+        m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout, m_bloomDescLayout,
+        m_meshDescLayout
     };
-    VkDescriptorSet sets[11] = {};
+    VkDescriptorSet sets[12] = {};
     VkDescriptorSetAllocateInfo dsAlloc{};
     dsAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsAlloc.descriptorPool = m_descriptorPool;
-    dsAlloc.descriptorSetCount = 11;
+    dsAlloc.descriptorSetCount = 12;
     dsAlloc.pSetLayouts = layouts;
     if (vkAllocateDescriptorSets(ctx.device(), &dsAlloc, sets) != VK_SUCCESS) {
         m_lastError = QStringLiteral("Failed to allocate Vulkan descriptor sets.");
@@ -328,6 +332,7 @@ bool VkPreviewRenderer::initialize(QString* error)
     m_bloomSsaoDescSets[1] = sets[8];
     m_ssaoDescSet = sets[9];
     m_denoiseDescSet = sets[10];
+    m_wireOverlayDescSet = sets[11];
 
     // Optional Ray Query Path Tracer descriptor set layout + set
     if (ctx.supportsRayQuery()) {
@@ -459,6 +464,8 @@ bool VkPreviewRenderer::initialize(QString* error)
     VkPushConstantRange shadowPcRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConstants)};
     VkPipelineLayoutCreateInfo shadowPlInfo{};
     shadowPlInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    shadowPlInfo.setLayoutCount = 1;
+    shadowPlInfo.pSetLayouts = &m_meshDescLayout;
     shadowPlInfo.pushConstantRangeCount = 1;
     shadowPlInfo.pPushConstantRanges = &shadowPcRange;
     if (vkCreatePipelineLayout(ctx.device(), &shadowPlInfo, nullptr, &m_shadowPipelineLayout) != VK_SUCCESS) {
@@ -573,6 +580,7 @@ void VkPreviewRenderer::shutdown()
         for (int i = 0; i < 13; ++i) ctx.destroyImage(m_slotTextures[i]);
         ctx.destroyBuffer(m_uniformBuffer);
         ctx.destroyBuffer(m_groundUbo);
+        ctx.destroyBuffer(m_wireOverlayUbo);
         ctx.destroyBuffer(m_meshVbo);
         ctx.destroyBuffer(m_meshIbo);
         ctx.destroyBuffer(m_groundVbo);
@@ -965,6 +973,7 @@ bool VkPreviewRenderer::createPipelines(QString* error)
     if (m_ptPipeline) { vkDestroyPipeline(dev, m_ptPipeline, nullptr); m_ptPipeline = VK_NULL_HANDLE; }
 
     VkShaderModule shadowVs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/shadow.vert.spv"), error);
+    VkShaderModule shadowFs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/shadow.frag.spv"), error);
     VkShaderModule bgVs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/background.vert.spv"), error);
     VkShaderModule bgFs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/background.frag.spv"), error);
     VkShaderModule meshVs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/pbr_mesh.vert.spv"), error);
@@ -973,10 +982,10 @@ bool VkPreviewRenderer::createPipelines(QString* error)
     VkShaderModule gridFs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/grid_line.frag.spv"), error);
 
     const auto cleanupMods = [&] {
-        for (VkShaderModule m : {shadowVs, bgVs, bgFs, meshVs, meshFs, gridVs, gridFs})
+        for (VkShaderModule m : {shadowVs, shadowFs, bgVs, bgFs, meshVs, meshFs, gridVs, gridFs})
             if (m) vkDestroyShaderModule(dev, m, nullptr);
     };
-    if (!shadowVs || !bgVs || !bgFs || !meshVs || !meshFs || !gridVs || !gridFs) {
+    if (!shadowVs || !shadowFs || !bgVs || !bgFs || !meshVs || !meshFs || !gridVs || !gridFs) {
         cleanupMods();
         return false;
     }
@@ -985,12 +994,18 @@ bool VkPreviewRenderer::createPipelines(QString* error)
     VkPipelineDynamicStateCreateInfo dynInfo{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, uint32_t(dynStates.size()), dynStates.data()};
     VkPipelineViewportStateCreateInfo vpInfo{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0, 1, nullptr, 1, nullptr};
 
-    // 1. Shadow pipeline
+    // 1. Shadow / alpha-cutout depth pipeline
     {
-        VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, shadowVs, "VSMain", nullptr};
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, shadowVs, "VSMain", nullptr},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, shadowFs, "PSMain", nullptr},
+        }};
         VkVertexInputBindingDescription bind{0, sizeof(VkPbrVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(VkPbrVertex, pos)};
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, 1, &bind, 1, &attr};
+        std::array<VkVertexInputAttributeDescription, 2> attrs{{
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(VkPbrVertex, pos)},
+            {2, 0, VK_FORMAT_R32G32_SFLOAT,    offsetof(VkPbrVertex, uv0)},
+        }};
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, 1, &bind, uint32_t(attrs.size()), attrs.data()};
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, nullptr, 0, VK_FALSE, VK_FALSE, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_TRUE, 1.25f, 0.0f, 1.75f, 1.0f};
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, nullptr, 0, VK_SAMPLE_COUNT_1_BIT, VK_FALSE, 0.0f, nullptr, VK_FALSE, VK_FALSE};
@@ -998,7 +1013,7 @@ bool VkPreviewRenderer::createPipelines(QString* error)
 
         VkGraphicsPipelineCreateInfo gp{};
         gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        gp.stageCount = 1; gp.pStages = &stage;
+        gp.stageCount = uint32_t(stages.size()); gp.pStages = stages.data();
         gp.pVertexInputState = &vi; gp.pInputAssemblyState = &ia;
         gp.pViewportState = &vpInfo; gp.pRasterizationState = &rs;
         gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
@@ -1110,9 +1125,12 @@ bool VkPreviewRenderer::createPipelines(QString* error)
         gp.pColorBlendState = &cbMul;
         vkCreateGraphicsPipelines(dev, m_pipelineCache, 1, &gp, nullptr, &m_meshMulPipeline);
 
-        ds.depthWriteEnable = VK_TRUE;
+        ds.depthWriteEnable = VK_FALSE;
         gp.pColorBlendState = &cbAlpha;
         rs.polygonMode = VK_POLYGON_MODE_LINE;
+        rs.depthBiasEnable = VK_TRUE;
+        rs.depthBiasConstantFactor = -1.5f;
+        rs.depthBiasSlopeFactor = -1.5f;
         vkCreateGraphicsPipelines(dev, m_pipelineCache, 1, &gp, nullptr, &m_meshWirePipeline);
     }
 
@@ -1387,6 +1405,13 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         for (auto& w : groundWrites) w.dstSet = m_groundDescSet;
         groundWrites[0].pBufferInfo = &groundUboInfo;
         vkUpdateDescriptorSets(dev, uint32_t(groundWrites.size()), groundWrites.data(), 0, nullptr);
+
+        // Mirror bindings to m_wireOverlayDescSet with m_wireOverlayUbo at binding 0
+        VkDescriptorBufferInfo wireUboInfo{m_wireOverlayUbo.buffer, 0, sizeof(VkPbrFrameUniforms)};
+        auto wireWrites = writes;
+        for (auto& w : wireWrites) w.dstSet = m_wireOverlayDescSet;
+        wireWrites[0].pBufferInfo = &wireUboInfo;
+        vkUpdateDescriptorSets(dev, uint32_t(wireWrites.size()), wireWrites.data(), 0, nullptr);
         m_meshDescDirty = false;
     }
     if (m_bloomDescDirty && m_bloomA.view && m_bloomB.view && m_postOut.view && m_ssaoOut.view && m_sceneDepth.view) {
@@ -1413,14 +1438,16 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         bindBloom(m_denoiseDescSet,   m_postOut.view,      m_postOut.view,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_ssaoOut.view);
         m_bloomDescDirty = false;
     }
-    if (m_bgDescDirty) {
-        VkDescriptorImageInfo envInfo{VK_NULL_HANDLE, m_envSource.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const bool wantPrefilterBg = (params.backgroundBlur > 0.001f && m_envPrefilter.view != VK_NULL_HANDLE);
+    if (m_bgDescDirty || wantPrefilterBg != m_bgBoundPrefilter) {
+        VkDescriptorImageInfo envInfo{VK_NULL_HANDLE, wantPrefilterBg ? m_envPrefilter.view : m_envSource.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo sampInfo{m_linearClamp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         std::array<VkWriteDescriptorSet, 2> writes{{
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_bgDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &envInfo, nullptr, nullptr},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_bgDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampInfo, nullptr, nullptr},
         }};
         vkUpdateDescriptorSets(dev, uint32_t(writes.size()), writes.data(), 0, nullptr);
+        m_bgBoundPrefilter = wantPrefilterBg;
         m_bgDescDirty = false;
     }
 
@@ -1434,10 +1461,16 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
     ubo.uViewportSize[1] = float(m_rtHeight);
     std::memcpy(m_uniformBuffer.mapped, &ubo, sizeof(ubo));
 
+    if (params.wireframeOverlay && !params.wireframe && m_wireOverlayUbo.mapped) {
+        VkPbrFrameUniforms wUbo = ubo;
+        wUbo.uPreviewExtra[1] = 1.0f;
+        std::memcpy(m_wireOverlayUbo.mapped, &wUbo, sizeof(wUbo));
+    }
+
     if (params.drawGround) {
         VkPbrFrameUniforms gUbo = ubo;
         copyMat4(gUbo.uModel, QMatrix4x4());
-        gUbo.uBaseColorWeight[0] = 0.42f; gUbo.uBaseColorWeight[1] = 0.42f; gUbo.uBaseColorWeight[2] = 0.42f; gUbo.uBaseColorWeight[3] = 1.0f;
+        gUbo.uBaseColorWeight[0] = 1.0f; gUbo.uBaseColorWeight[1] = 1.0f; gUbo.uBaseColorWeight[2] = 1.0f; gUbo.uBaseColorWeight[3] = 1.0f;
         gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
         gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
         gUbo.uSpecColorIor[0] = 1.0f;     gUbo.uSpecColorIor[1] = 1.0f;     gUbo.uSpecColorIor[2] = 1.0f;      gUbo.uSpecColorIor[3] = 1.5f;
@@ -1468,11 +1501,12 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             depthClear.depthStencil = {1.0f, 0};
             VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, m_shadowRenderPass, m_shadowFb, {{0, 0}, {kShadowMapSize, kShadowMapSize}}, 1, &depthClear};
             vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-            VkViewport vp{0.0f, 0.0f, float(kShadowMapSize), float(kShadowMapSize), 0.0f, 1.0f};
+            VkViewport vp{0.0f, float(kShadowMapSize), float(kShadowMapSize), -float(kShadowMapSize), 0.0f, 1.0f};
             VkRect2D sc{{0, 0}, {kShadowMapSize, kShadowMapSize}};
             vkCmdSetViewport(cmd, 0, 1, &vp);
             vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &m_meshDescSet, 0, nullptr);
             ShadowPushConstants spc{};
             copyMat4(spc.lightViewProj, params.lightViewProj);
             copyMat4(spc.model, params.model);
@@ -1498,6 +1532,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
             VkDeviceSize off = 0;
             if (m_meshIndexCount > 0) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &m_meshDescSet, 0, nullptr);
                 ShadowPushConstants spc{};
                 copyMat4(spc.lightViewProj, params.viewProj);
                 copyMat4(spc.model, params.model);
@@ -1507,6 +1542,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
             }
             if (params.drawGround && m_groundVbo.buffer && m_groundIbo.buffer) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &m_groundDescSet, 0, nullptr);
                 ShadowPushConstants gspc{};
                 copyMat4(gspc.lightViewProj, params.viewProj);
                 copyMat4(gspc.model, QMatrix4x4());
@@ -1541,7 +1577,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         bgPc.envIntensity = ubo.uKeyColor[3];
         bgPc.exposure = ubo.uCameraPos[3];
         bgPc.tonemapOp = int32_t(ubo.uFlags1[3] + 0.5f);
-        bgPc.envMaxLod = float(std::max(0, int(m_envSource.mipLevels) - 1));
+        bgPc.envMaxLod = wantPrefilterBg ? (std::clamp(params.backgroundBlur, 0.0f, 1.0f) * float(kPrefilterMips - 1)) : 0.0f;
         bgPc.pad0 = float(m_rtWidth) * 0.5f;
         bgPc.pad1 = float(m_rtHeight) * 0.5f;
         vkCmdPushConstants(cmd, m_bgPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bgPc), &bgPc);
@@ -1571,6 +1607,11 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_meshVbo.buffer, &off);
             vkCmdBindIndexBuffer(cmd, m_meshIbo.buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            if (params.wireframeOverlay && !params.wireframe && m_meshWirePipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshWirePipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipelineLayout, 0, 1, &m_wireOverlayDescSet, 0, nullptr);
+                vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            }
         }
 
         // XZ Ground Grid
@@ -1941,10 +1982,16 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     ubo.uViewportSize[1] = float(m_rtHeight);
     std::memcpy(m_uniformBuffer.mapped, &ubo, sizeof(ubo));
 
+    if (params.wireframeOverlay && !params.wireframe && m_wireOverlayUbo.mapped) {
+        VkPbrFrameUniforms wUbo = ubo;
+        wUbo.uPreviewExtra[1] = 1.0f;
+        std::memcpy(m_wireOverlayUbo.mapped, &wUbo, sizeof(wUbo));
+    }
+
     if (params.drawGround) {
         VkPbrFrameUniforms gUbo = ubo;
         copyMat4(gUbo.uModel, QMatrix4x4());
-        gUbo.uBaseColorWeight[0] = 0.42f; gUbo.uBaseColorWeight[1] = 0.42f; gUbo.uBaseColorWeight[2] = 0.42f; gUbo.uBaseColorWeight[3] = 1.0f;
+        gUbo.uBaseColorWeight[0] = 1.0f; gUbo.uBaseColorWeight[1] = 1.0f; gUbo.uBaseColorWeight[2] = 1.0f; gUbo.uBaseColorWeight[3] = 1.0f;
         gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
         gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
         gUbo.uSpecColorIor[0] = 1.0f;     gUbo.uSpecColorIor[1] = 1.0f;     gUbo.uSpecColorIor[2] = 1.0f;      gUbo.uSpecColorIor[3] = 1.5f;

@@ -1373,7 +1373,17 @@ void OpenPbrInputCard::updateThumbnail()
     const QSize thumbSize(42, 22);
     auto applyThumb = [this, thumbSize, trimmed](const QImage& img) {
         if (img.isNull() || m_path.trimmed() != trimmed) return;
-        m_previewButton->setIcon(QIcon(QPixmap::fromImage(img)));
+        QImage shown = img;
+        if (!m_spec.isColor && !m_spec.isNormal) {
+            const QString ch = !m_linkInfo.isEmpty()
+                ? m_linkInfo.value(QStringLiteral("swizzle")).toString(QStringLiteral("R")).left(1).toUpper()
+                : m_sourceChannel.left(1).toUpper();
+            if (ch == QLatin1String("R") || ch == QLatin1String("G")
+                || ch == QLatin1String("B") || ch == QLatin1String("A")) {
+                shown = TextureImage::isolateChannel(img, ch);
+            }
+        }
+        m_previewButton->setIcon(QIcon(QPixmap::fromImage(shown)));
         m_previewButton->setIconSize(thumbSize);
         m_previewButton->setText(QString());
     };

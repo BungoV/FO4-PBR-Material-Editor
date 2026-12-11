@@ -58,6 +58,9 @@ protected:
     void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
 
 private:
     struct PageLayout {
@@ -68,6 +71,8 @@ private:
     };
 
     void buildWindow();
+    void buildTitleBar();
+    void updateTitleBarIcons();
     void buildMenus();
     // The converter is experimental and opt-in. When it is off the mode
     // dropdown must not merely disable it — it must not offer it at all.
@@ -170,9 +175,17 @@ private:
     QVector<OpenTab> m_tabs;
     int m_activeTab = 0;
     Pbr::MaterialDocument m_document;
+    QWidget* m_titleBar = nullptr;
+    QMenuBar* m_menuBar = nullptr;
+    QLabel* m_titleLabel = nullptr;
+    QToolButton* m_minButton = nullptr;
+    QToolButton* m_maxButton = nullptr;
+    QToolButton* m_closeButton = nullptr;
+    bool m_winFrameInitialized = false;
     QTabBar* m_documentTabs = nullptr;
     QToolButton* m_newTabButton = nullptr;
     QPushButton* m_compileButton = nullptr;
+    QPushButton* m_compileDropButton = nullptr;
     QFrame* m_compiledBanner = nullptr;
     QLineEdit* m_search = nullptr;
     QCompleter* m_searchCompleter = nullptr;

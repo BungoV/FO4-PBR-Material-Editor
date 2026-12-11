@@ -3,13 +3,31 @@ QWidget {
     font-family: "Segoe UI";
     font-size: 9pt;
 }
-QDialog, QMessageBox, QInputDialog, QFileDialog { background-color: #2d2f33; }
+QDialog, QMessageBox, QInputDialog, QFileDialog { background-color: #141517; }
 QLabel, QCheckBox { background: transparent; }
 QToolTip { background: #22252b; color: #e6e9ef; border: 1px solid #484e58; padding: 4px 7px; border-radius: 3px; }
 QMainWindow { background: #141517; }
 QWidget#MainCanvas, QWidget#EditorPane, QStackedWidget#WorkspaceStack, QSplitter { background: #141517; }
-QMenuBar, QToolBar { background: #232529; color: #e6e8eb; }
-QMenuBar::item:selected { background: #3d6f9f; }
+QMenuBar, QToolBar { background: #141517; color: #e6e8eb; }
+QMenuBar::item { padding: 4px 8px; border-radius: 3px; background: transparent; }
+QMenuBar::item:selected { background: #2c2f36; }
+QWidget#CustomTitleBar { background: #141517; }
+QMenuBar#TitleMenuBar { background: transparent; border: none; }
+QLabel#TitleBarText { color: #aeb3ba; font-size: 9pt; }
+QToolButton#TitleBarButton, QToolButton#TitleBarCloseButton {
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+    min-height: 32px;
+    max-height: 32px;
+    min-width: 44px;
+    max-width: 44px;
+    padding: 0px;
+}
+QToolButton#TitleBarButton:hover { background: #2a2d33; }
+QToolButton#TitleBarButton:pressed { background: #353942; }
+QToolButton#TitleBarCloseButton:hover { background: #c42b1c; }
+QToolButton#TitleBarCloseButton:pressed { background: #a32216; }
 QMenu {
     background-color: #26282d;
     color: #e6e8eb;
@@ -87,6 +105,7 @@ QComboBox {
     padding: 0px 24px 0px 10px;
     color: #e6e8eb;
     selection-background-color: #3d78ae;
+    outline: none;
 }
 QComboBox:hover {
     background: #2e3239;
@@ -142,6 +161,7 @@ QPushButton, QToolButton {
     min-height: 24px;
     max-height: 24px;
     padding: 0px 8px;
+    outline: none;
 }
 QPushButton:hover, QToolButton:hover { background: #4c515a; border-color: #7e8694; }
 QPushButton:pressed, QToolButton:pressed { background: #355f86; border-color: #5a8bc0; }
@@ -217,7 +237,8 @@ QSplitter::handle { background: #141517; width: 3px; height: 3px; }
    standalone boxes (the UV Textures toggles), the converter queue's material
    and folder rows, and the checkable group headers (Corrections, Preview
    Settings). Anything that reads as a tick must look like the same tick. */
-QCheckBox { spacing: 7px; min-height: 26px; }
+QCheckBox { spacing: 7px; min-height: 26px; outline: none; }
+QRadioButton { outline: none; }
 QCheckBox::indicator, QGroupBox::indicator,
 QTreeView::indicator, QTreeWidget::indicator { width: 14px; height: 14px; border-radius: 3px; }
 QCheckBox::indicator:unchecked, QGroupBox::indicator:unchecked,
@@ -395,6 +416,11 @@ QPushButton#CompileButton {
 }
 QPushButton#CompileButton:hover { background: #397a64; border-color: #67b69b; }
 QPushButton#CompileButton:pressed { background: #224a3d; }
+QPushButton#CompileAsButton {
+    min-height: 0px;
+    max-height: 36px;
+    padding: 0px 10px;
+}
 QPushButton#DecompileButton {
     background: #664e28;
     color: #f4ecdc;
@@ -443,4 +469,4 @@ QComboBox QAbstractItemView::item:disabled {
     color: #7c828d;
     background: transparent;
 }
-QStatusBar { background: #232529; color: #aeb3ba; }
+QStatusBar { background: #141517; color: #aeb3ba; }

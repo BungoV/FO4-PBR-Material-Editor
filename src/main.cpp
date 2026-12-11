@@ -14,9 +14,11 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileDialog>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QGroupBox>
@@ -24,8 +26,11 @@
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
+#include <QLibrary>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSettings>
@@ -52,9 +57,91 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 #endif
 
+namespace {
+
+void applyDarkWindowChrome(QWidget* w)
+{
+#ifdef Q_OS_WIN
+    if (!w || !w->isWindow() || !w->testAttribute(Qt::WA_WState_Created))
+        return;
+    const Qt::WindowFlags flags = w->windowFlags();
+    if ((flags & Qt::Popup) == Qt::Popup || (flags & Qt::ToolTip) == Qt::ToolTip)
+        return;
+    using DwmSetAttrFn = long(__stdcall*)(void*, unsigned long, const void*, unsigned long);
+    static auto dwmSetAttr = reinterpret_cast<DwmSetAttrFn>(
+        QLibrary::resolve(QStringLiteral("dwmapi"), "DwmSetWindowAttribute"));
+    if (!dwmSetAttr)
+        return;
+    void* hwnd = reinterpret_cast<void*>(w->winId());
+    if (!hwnd)
+        return;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE (20): dark title bar on Windows 10 2004+ and Windows 11.
+    const unsigned long useDark = 1ul;
+    dwmSetAttr(hwnd, 20ul, &useDark, sizeof(useDark));
+    // DWMWA_CAPTION_COLOR (35): #141517 in COLORREF (0x00BBGGRR) on Windows 11.
+    const unsigned long captionColor = 0x00171514ul;
+    dwmSetAttr(hwnd, 35ul, &captionColor, sizeof(captionColor));
+    // DWMWA_WINDOW_CORNER_PREFERENCE (33): DWMWCP_ROUND (2) on Windows 11.
+    const unsigned long cornerPref = 2ul;
+    dwmSetAttr(hwnd, 33ul, &cornerPref, sizeof(cornerPref));
+#else
+    Q_UNUSED(w);
+#endif
+}
+
+class WindowChromeFilter final : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget || !widget->isWindow())
+            return false;
+
+        const QEvent::Type type = event->type();
+        if (type == QEvent::Show || type == QEvent::WinIdChange) {
+            applyDarkWindowChrome(widget);
+            if (auto* dlg = qobject_cast<QDialog*>(widget)) {
+                if (!qobject_cast<QFileDialog*>(dlg)
+                    && !dlg->property("_pbrmBevelApplied").toBool()) {
+                    dlg->setProperty("_pbrmBevelApplied", true);
+                    if (QLayout* lay = dlg->layout()) {
+                        const QMargins m = lay->contentsMargins();
+                        lay->setContentsMargins(m.left() + 6, m.top() + 6,
+                                                m.right() + 6, m.bottom() + 6);
+                    }
+                }
+            }
+            return false;
+        }
+        if (type == QEvent::Paint) {
+            if (auto* dlg = qobject_cast<QDialog*>(widget)) {
+                if (!qobject_cast<QFileDialog*>(dlg)) {
+                    QPainter p(dlg);
+                    p.fillRect(dlg->rect(), QColor(0x14, 0x15, 0x17));
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    const QRectF card = QRectF(dlg->rect()).adjusted(6.5, 6.5, -6.5, -6.5);
+                    p.setBrush(QColor(0x2d, 0x2f, 0x33));
+                    p.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
+                    p.drawRoundedRect(card, 6.0, 6.0);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
+} // namespace
+
 int main(int argc, char* argv[])
 {
     QApplication application(argc, argv);
+    WindowChromeFilter chromeFilter(&application);
+    application.installEventFilter(&chromeFilter);
     QCoreApplication::setOrganizationName(QStringLiteral("FO4CommunityShaders"));
     QCoreApplication::setApplicationName(QStringLiteral("PBRMaterialEditor"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.5.0"));
@@ -129,6 +216,7 @@ int main(int argc, char* argv[])
             opts.opaqueBaseColor = doc.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
             opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
             opts.packIntoNormalBA = target.packIntoNormalBA;
+            opts.normalPackMode = target.normalPackMode;
             opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
             opts.foldConstantChannels = target.foldConstantChannels;
             opts.toksvigRoughnessMips = target.toksvigRoughnessMips;

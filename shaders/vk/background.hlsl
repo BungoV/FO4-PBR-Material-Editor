@@ -91,7 +91,7 @@ float4 PSMain(VSOut input) : SV_Target {
     float3 r = rotateY(dir, pc.envYaw);
     // Fallout/DDS cubemap convention (x, z, -y)
     float3 cubeDir = float3(r.x, r.z, -r.y);
-    float lod = (pc.backgroundMode == 4) ? min(2.0, pc.envMaxLod) : 0.0;
+    float lod = clamp(pc.envMaxLod, 0.0, 8.0);
     float3 radiance = envTex.SampleLevel(envSampler, cubeDir, lod).rgb * pc.envIntensity;
     return float4(tonemap(radiance, pc.exposure, pc.tonemapOp), 1.0);
 }

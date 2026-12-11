@@ -568,18 +568,148 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
         out.assignments.append({i, in.paramName, parameterToken(in.paramName), 0, 2, QStringLiteral("rg")});
         assigned[i] = true;
 
-        if (options.packIntoNormalBA && in.paramName == QLatin1String("geometry_normal")) {
+        const NormalPackMode effectiveNormalMode = (!options.packIntoNormalBA)
+            ? NormalPackMode::PureBc5 : options.normalPackMode;
+        if (effectiveNormalMode != NormalPackMode::PureBc5 && in.paramName == QLatin1String("geometry_normal")) {
             int bIdx = findMatchingScalar(in.width, in.height, QStringLiteral("geometry_height"));
             int aIdx = findMatchingScalar(in.width, in.height, QStringLiteral("curvature"));
+
+            if (options.allowCrossSlotPacking) {
+                static const char* kFallbackOrder[] = {
+                    "ambient_occlusion",
+                    "subsurface_weight",
+                    "specular_roughness",
+                    "base_metalness",
+                    "specular_weight",
+                    "porosity",
+                    "emission_mask",
+                    "coat_weight",
+                    "coat_roughness",
+                    "fuzz_weight",
+                    "thin_film_weight",
+                    "thin_film_thickness",
+                    "glints_weight",
+                };
+                QVector<int> remScalars;
+                for (const char* pname : kFallbackOrder) {
+                    const int idx = findMatchingScalar(in.width, in.height, QLatin1String(pname));
+                    if (idx >= 0 && idx != bIdx && idx != aIdx && !remScalars.contains(idx))
+                        remScalars.append(idx);
+                }
+                for (int j = 0; j < inputs.size(); ++j) {
+                    if (assigned[j] || j == bIdx || j == aIdx || remScalars.contains(j)) continue;
+                    if (inputs[j].channels == 1 && !inputs[j].isSrgb && !inputs[j].isNormal
+                        && inputs[j].width == in.width && inputs[j].height == in.height)
+                        remScalars.append(j);
+                }
+
+                if (effectiveNormalMode == NormalPackMode::AlwaysPack) {
+                    for (int idx : remScalars) {
+                        if (aIdx < 0) aIdx = idx;
+                        else if (bIdx < 0) bIdx = idx;
+                        else break;
+                    }
+                } else {
+                    // SmartAuto:
+                    // 1. Only absorb stray cross-slot scalars when remScalars.size() <= freeSlots
+                    //    (so absorbing them actually eliminates an entire texture: e.g. 3 -> 2).
+                    //    When 3-4 scalars remain, they pack cleanly into their own BC7 while N stays BC5.
+                    // 2. On glossy/mirror surfaces (mean roughness < 0.25), keep N pure BC5 so sharp
+                    //    specular highlights don't show BC7 normal quantization.
+                    // 3. Put hard binary masks (e.g. metalness) into independent channel A, never B.
+                    const int freeSlots = (aIdx < 0 ? 1 : 0) + (bIdx < 0 ? 1 : 0);
+                    if (!remScalars.isEmpty() && remScalars.size() <= freeSlots) {
+                        auto sampleScalarStats = [&](int idx, double* outMean, bool* outHardBinary) {
+                            *outMean = 0.5;
+                            *outHardBinary = false;
+                            if (idx < 0 || idx >= inputs.size()) return;
+                            const PackInput& si = inputs[idx];
+                            QImage img = si.imageOverride.isNull()
+                                ? TextureImage::load(si.sourcePath, QString())
+                                : si.imageOverride;
+                            if (img.isNull()) return;
+                            if (img.format() != QImage::Format_ARGB32)
+                                img = img.convertToFormat(QImage::Format_ARGB32);
+                            const int ch = channelIndexFromChar(si.sourceSwizzle.isEmpty() ? QLatin1Char('r') : si.sourceSwizzle.at(0));
+                            const int stepY = std::max(1, img.height() / 64);
+                            const int stepX = std::max(1, img.width() / 64);
+                            double sum = 0.0;
+                            int total = 0, dark = 0, bright = 0;
+                            for (int y = 0; y < img.height(); y += stepY) {
+                                const auto* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                                for (int x = 0; x < img.width(); x += stepX) {
+                                    const int v = readPixelChannel(row[x], ch);
+                                    sum += v / 255.0;
+                                    if (v <= 15) ++dark;
+                                    else if (v >= 240) ++bright;
+                                    ++total;
+                                }
+                            }
+                            if (total > 0) {
+                                *outMean = sum / double(total);
+                                const double fracDark = double(dark) / double(total);
+                                const double fracBright = double(bright) / double(total);
+                                *outHardBinary = ((fracDark + fracBright) >= 0.85 && fracDark >= 0.01 && fracBright >= 0.01);
+                            }
+                        };
+
+                        bool glossySurface = false;
+                        for (int j = 0; j < inputs.size(); ++j) {
+                            if (inputs[j].paramName == QLatin1String("specular_roughness")) {
+                                double rMean = 0.5; bool rBin = false;
+                                sampleScalarStats(j, &rMean, &rBin);
+                                if (rMean < 0.25) glossySurface = true;
+                                break;
+                            }
+                        }
+
+                        if (!glossySurface) {
+                            if (remScalars.size() == 1) {
+                                const int idx = remScalars[0];
+                                if (aIdx < 0) aIdx = idx;
+                                else if (bIdx < 0) {
+                                    double m = 0.5; bool bin = false;
+                                    sampleScalarStats(idx, &m, &bin);
+                                    if (!bin) bIdx = idx;
+                                }
+                            } else if (remScalars.size() == 2 && aIdx < 0 && bIdx < 0) {
+                                double m0 = 0.5, m1 = 0.5;
+                                bool bin0 = false, bin1 = false;
+                                sampleScalarStats(remScalars[0], &m0, &bin0);
+                                sampleScalarStats(remScalars[1], &m1, &bin1);
+                                if (!(bin0 && bin1)) {
+                                    // Put binary/sharper map in independent A, smoother map in B.
+                                    if (bin0 && !bin1) {
+                                        aIdx = remScalars[0];
+                                        bIdx = remScalars[1];
+                                    } else {
+                                        bIdx = remScalars[0];
+                                        aIdx = remScalars[1];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (bIdx >= 0) {
                 const auto& bIn = inputs[bIdx];
                 out.assignments.append({bIdx, bIn.paramName, parameterToken(bIn.paramName), 2, 1, QStringLiteral("b")});
+                if (bIn.paramName == QLatin1String("specular_roughness")) {
+                    out.hasRoughnessInR = true;
+                    out.roughnessChannel = 2;
+                }
                 assigned[bIdx] = true;
                 out.format = TextureWriter::DdsFormat::Bc7;
             }
             if (aIdx >= 0) {
                 const auto& aIn = inputs[aIdx];
                 out.assignments.append({aIdx, aIn.paramName, parameterToken(aIn.paramName), 3, 1, QStringLiteral("a")});
+                if (aIn.paramName == QLatin1String("specular_roughness")) {
+                    out.hasRoughnessInR = true;
+                    out.roughnessChannel = 3;
+                }
                 assigned[aIdx] = true;
                 out.format = TextureWriter::DdsFormat::Bc7;
             }
@@ -1642,6 +1772,51 @@ bool loadCompiledV7Json(const QJsonObject& v7Json,
         doc.setTextureSlot(QStringLiteral("UV0"), slotKey, slot);
     }
 
+    // Restore auxiliary scalar/color/flag inputs owned by specific slots
+    auto restoreAux = [&](const QString& slotKey, const QStringList& keys) {
+        bool touched = false;
+        Pbr::TextureSlotState slot = doc.textureSlot(QStringLiteral("UV0"), slotKey);
+        for (const QString& k : keys) {
+            if (inputs.contains(k)) {
+                slot.values.insert(k, inputs.value(k));
+                touched = true;
+            }
+        }
+        if (touched) {
+            slot.enabled = true;
+            doc.setTextureSlot(QStringLiteral("UV0"), slotKey, slot);
+        }
+    };
+    restoreAux(QStringLiteral("primaryBaseColor"), {
+        QStringLiteral("base_color_tint"),
+        QStringLiteral("base_color_tint_weight"),
+        QStringLiteral("base_color_tint_amount"),
+    });
+    restoreAux(QStringLiteral("primaryNormal"), {
+        QStringLiteral("geometry_normal_alpha_carries"),
+        QStringLiteral("geometry_height_in_blue"),
+        QStringLiteral("normal_strength"),
+        QStringLiteral("geometry_normal_strength"),
+    });
+    restoreAux(QStringLiteral("primarySubsurface"), {
+        QStringLiteral("subsurface_use_base_color"),
+        QStringLiteral("subsurface_base_color_brightness"),
+        QStringLiteral("subsurface_base_color_saturation"),
+    });
+    restoreAux(QStringLiteral("primaryTintMask"), {
+        QStringLiteral("tint_color_r"),
+        QStringLiteral("tint_color_g"),
+        QStringLiteral("tint_color_b"),
+        QStringLiteral("tint_color_a"),
+        QStringLiteral("tint_overlap"),
+        QStringLiteral("tint_animate_r"),
+        QStringLiteral("tint_animate_g"),
+        QStringLiteral("tint_animate_b"),
+        QStringLiteral("tint_animate_a"),
+        QStringLiteral("tint_animation"),
+        QStringLiteral("tint_animation_period"),
+    });
+
     // Restore fresnel_rim_lut if present in compiled v7 inputs
     if (inputs.contains(QStringLiteral("fresnel_rim_lut"))) {
         const QJsonValue lutVal = inputs.value(QStringLiteral("fresnel_rim_lut"));
@@ -1711,7 +1886,8 @@ bool saveSourceFile(const QString& sourcePath,
     compile.insert(QStringLiteral("relativeTexturePrefix"), target.relativeTexturePrefix);
     compile.insert(QStringLiteral("baseName"), target.baseName);
     compile.insert(QStringLiteral("packIntoOpaqueBaseColorAlpha"), target.packIntoOpaqueBaseColorAlpha);
-    compile.insert(QStringLiteral("packIntoNormalBA"), target.packIntoNormalBA);
+    compile.insert(QStringLiteral("packIntoNormalBA"), target.normalPackMode != NormalPackMode::PureBc5);
+    compile.insert(QStringLiteral("normalPackMode"), int(target.normalPackMode));
     compile.insert(QStringLiteral("allowCrossSlotPacking"), target.allowCrossSlotPacking);
     compile.insert(QStringLiteral("foldConstantChannels"), target.foldConstantChannels);
     compile.insert(QStringLiteral("toksvigRoughnessMips"), target.toksvigRoughnessMips);
@@ -1776,7 +1952,15 @@ bool loadSourceFile(const QString& sourcePath,
         outTarget->relativeTexturePrefix = c.value(QStringLiteral("relativeTexturePrefix")).toString();
         outTarget->baseName = c.value(QStringLiteral("baseName")).toString();
         outTarget->packIntoOpaqueBaseColorAlpha = c.value(QStringLiteral("packIntoOpaqueBaseColorAlpha")).toBool(true);
-        outTarget->packIntoNormalBA = c.value(QStringLiteral("packIntoNormalBA")).toBool(false);
+        if (c.contains(QStringLiteral("normalPackMode"))) {
+            const int m = std::clamp(c.value(QStringLiteral("normalPackMode")).toInt(0), 0, 2);
+            outTarget->normalPackMode = static_cast<NormalPackMode>(m);
+            outTarget->packIntoNormalBA = (outTarget->normalPackMode != NormalPackMode::PureBc5);
+        } else {
+            // Upgrade legacy .pbrmsrc files cleanly to SmartAuto by default.
+            outTarget->normalPackMode = NormalPackMode::SmartAuto;
+            outTarget->packIntoNormalBA = true;
+        }
         outTarget->allowCrossSlotPacking = c.value(QStringLiteral("allowCrossSlotPacking")).toBool(true);
         outTarget->foldConstantChannels = c.value(QStringLiteral("foldConstantChannels")).toBool(true);
         outTarget->toksvigRoughnessMips = c.value(QStringLiteral("toksvigRoughnessMips")).toBool(true);

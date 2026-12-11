@@ -375,8 +375,9 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     enabledOnly->setProperty("inspectOnly", true);
     enabledOnly->setToolTip(tr("Hide disabled texture inputs without deleting their settings."));
     auto* bulkMenuButton = new QToolButton(bulkActions);
-    bulkMenuButton->setText(QStringLiteral("⋯"));
-    bulkMenuButton->setPopupMode(QToolButton::InstantPopup);
+    bulkMenuButton->setObjectName(QStringLiteral("CardMenuButton"));
+    bulkMenuButton->setFixedSize(26, 26);
+    bulkMenuButton->setText(QStringLiteral("…"));
     bulkMenuButton->setToolTip(tr("Bulk texture-input actions."));
     auto* bulkMenu = new QMenu(bulkMenuButton);
     auto* useTextureChannels = bulkMenu->addAction(tr("Use Available Texture Channels"));
@@ -391,7 +392,9 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     bulkMenu->addAction(tr("Copy Layer"), this, [this, uvSet] { copyUvLayer(uvSet); });
     bulkMenu->addAction(tr("Paste Layer"), this, [this, uvSet] { pasteUvLayer(uvSet); });
     bulkMenu->addAction(tr("Reset Layer"), this, [this, uvSet] { resetUvLayer(uvSet); });
-    bulkMenuButton->setMenu(bulkMenu);
+    connect(bulkMenuButton, &QToolButton::clicked, bulkMenuButton, [bulkMenuButton, bulkMenu] {
+        bulkMenu->exec(bulkMenuButton->mapToGlobal(QPoint(0, bulkMenuButton->height())));
+    });
     bulkRow->addWidget(bulkLabel);
     bulkRow->addWidget(uvBadge);
     bulkRow->addStretch();
@@ -1131,20 +1134,104 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             connect(card, &OpenPbrInputCard::inputEdited, this,
                 [this, uvSet, allSpecs](const QString& slotKey, const QString& swapKey, const QString& overrideKey,
                        const QString& paramName, bool enabled, const QString& path, const QJsonValue& constantVal) {
-                    applyDocumentChange(tr("Edit %1").arg(paramName), [&] {
+                    QString effectivePath = path;
+                    QString splitOpacityPath;
+                    // When assigning a new Base Color texture that carries a non-opaque alpha mask,
+                    // offer to separate it into clean RGB Base Color + standalone Gray8 Geometry Opacity
+                    // and hook up both inputs automatically.
+                    if (paramName == QLatin1String("base_color") && enabled && !path.trimmed().isEmpty()) {
+                        const Pbr::TextureSlotState prev = m_document.textureSlot(uvSet, slotKey);
+                        const QString prevNorm = QDir::fromNativeSeparators(prev.path.trimmed());
+                        const QString nextNorm = QDir::fromNativeSeparators(path.trimmed());
+                        if (prevNorm.compare(nextNorm, Qt::CaseInsensitive) != 0) {
+                            const QString resolved = TextureImage::resolvePath(path, m_textureRoot);
+                            const QFileInfo fi(resolved);
+                            if (fi.exists() && fi.isFile()) {
+                                const QImage loaded = TextureImage::load(resolved, m_textureRoot);
+                                if (!loaded.isNull() && loaded.hasAlphaChannel()) {
+                                    const QImage argb = (loaded.format() == QImage::Format_ARGB32)
+                                        ? loaded : loaded.convertToFormat(QImage::Format_ARGB32);
+                                    int minA = 255, maxA = 0;
+                                    const int stepY = std::max(1, argb.height() / 256);
+                                    const int stepX = std::max(1, argb.width() / 256);
+                                    for (int y = 0; y < argb.height(); y += stepY) {
+                                        const auto* row = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+                                        for (int x = 0; x < argb.width(); x += stepX) {
+                                            const int a = qAlpha(row[x]);
+                                            if (a < minA) minA = a;
+                                            if (a > maxA) maxA = a;
+                                        }
+                                    }
+                                    if (minA < 250 && maxA > minA) {
+                                        QString baseStem = fi.completeBaseName();
+                                        for (const QString& suf : {QStringLiteral("_base_color"), QStringLiteral("_bc"), QStringLiteral("_d")}) {
+                                            if (baseStem.endsWith(suf, Qt::CaseInsensitive) && baseStem.size() > suf.size()) {
+                                                baseStem.chop(suf.size());
+                                                break;
+                                            }
+                                        }
+                                        const QString opacityFile = QDir::fromNativeSeparators(
+                                            fi.absoluteDir().filePath(baseStem + QStringLiteral("_geometry_opacity.png")));
+                                        const bool isPng = fi.suffix().compare(QLatin1String("png"), Qt::CaseInsensitive) == 0;
+                                        const QString rgbBaseFile = isPng
+                                            ? QDir::fromNativeSeparators(fi.absoluteFilePath())
+                                            : QDir::fromNativeSeparators(fi.absoluteDir().filePath(baseStem + QStringLiteral("_base_color.png")));
+
+                                        QMessageBox box(this);
+                                        box.setIcon(QMessageBox::Question);
+                                        box.setWindowTitle(tr("Alpha Channel Detected in Base Color"));
+                                        box.setText(tr("\"%1\" contains a transparency / opacity alpha channel.").arg(fi.fileName()));
+                                        box.setInformativeText(tr("Separate it into a clean RGB Base Color and a standalone Geometry Opacity mask (%1), and hook up both inputs?")
+                                                                   .arg(QFileInfo(opacityFile).fileName()));
+                                        QPushButton* splitBtn = box.addButton(tr("Separate && Hook Up Both"), QMessageBox::AcceptRole);
+                                        box.addButton(tr("Keep Base Color Only"), QMessageBox::RejectRole);
+                                        box.setDefaultButton(splitBtn);
+                                        box.exec();
+
+                                        if (box.clickedButton() == splitBtn) {
+                                            const int w = argb.width(), h = argb.height();
+                                            QImage opImg(w, h, QImage::Format_Grayscale8);
+                                            QImage rgbImg(w, h, QImage::Format_RGB888);
+                                            for (int y = 0; y < h; ++y) {
+                                                const auto* sRow = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+                                                uchar* oRow = opImg.scanLine(y);
+                                                uchar* rRow = rgbImg.scanLine(y);
+                                                for (int x = 0; x < w; ++x) {
+                                                    const QRgb px = sRow[x];
+                                                    oRow[x] = static_cast<uchar>(qAlpha(px));
+                                                    rRow[x * 3 + 0] = static_cast<uchar>(qRed(px));
+                                                    rRow[x * 3 + 1] = static_cast<uchar>(qGreen(px));
+                                                    rRow[x * 3 + 2] = static_cast<uchar>(qBlue(px));
+                                                }
+                                            }
+                                            if (opImg.save(opacityFile, "PNG") && rgbImg.save(rgbBaseFile, "PNG")) {
+                                                effectivePath = rgbBaseFile;
+                                                splitOpacityPath = opacityFile;
+                                            } else {
+                                                QMessageBox::warning(this, tr("Split Alpha Failed"),
+                                                    tr("Could not write separated PNG files next to \"%1\".").arg(fi.fileName()));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    applyDocumentChange(splitOpacityPath.isEmpty() ? tr("Edit %1").arg(paramName) : tr("Split Base Color && Opacity"), [&] {
                         Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
                         s.values.insert(paramName + QStringLiteral("_enabled"), enabled);
-                        const bool hasTex = enabled && !path.isEmpty();
+                        const bool hasTex = enabled && !effectivePath.isEmpty();
                         if (!overrideKey.isEmpty())
                             s.values.insert(overrideKey, !hasTex);
                         if (enabled) {
                             s.enabled = true;
                             s.values.insert(paramName, constantVal);
                             if (swapKey.isEmpty()) {
-                                s.path = hasTex ? path : QString();
+                                s.path = hasTex ? effectivePath : QString();
                             } else {
                                 if (hasTex) {
-                                    s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), path}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                                    s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), effectivePath}, {QStringLiteral("channel"), QStringLiteral("R")}});
                                     if (paramName == QLatin1String("geometry_height"))
                                         s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
                                     if (paramName == QLatin1String("curvature"))
@@ -1153,6 +1240,21 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                                         s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
                                 } else {
                                     s.values.remove(swapKey);
+                                }
+                            }
+                            if (!splitOpacityPath.isEmpty()) {
+                                s.values.insert(QStringLiteral("geometry_opacity_enabled"), true);
+                                s.values.insert(QStringLiteral("geometry_opacity_override"), false);
+                                s.values.insert(QStringLiteral("swapA"), QJsonObject{
+                                    {QStringLiteral("path"), splitOpacityPath},
+                                    {QStringLiteral("channel"), QStringLiteral("R")}
+                                });
+                                const QString curMode = m_document.setting(
+                                    QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString();
+                                if (curMode == QLatin1String("Opaque") || curMode.isEmpty()) {
+                                    m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Alpha Test"));
+                                    if (!m_document.settingGroup(QStringLiteral("Transparency/Composition")).contains(QStringLiteral("threshold")))
+                                        m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("threshold"), 0.5);
                                 }
                             }
                         } else {
@@ -1555,18 +1657,6 @@ QFrame* MainWindow::addSettingsCard(QVBoxLayout* layout, const QString& section,
     auto* heading = new QLabel(title, card);
     heading->setObjectName(QStringLiteral("SectionTitle"));
     header->addWidget(heading, 1);
-    const QJsonObject authored = m_document.settingGroup(section);
-    bool runtimeDriven = false;
-    for (const FieldSpec& field : fields)
-        runtimeDriven = runtimeDriven || field.tooltip.contains(QStringLiteral("runtime"), Qt::CaseInsensitive)
-            || field.tooltip.contains(QStringLiteral("controller"), Qt::CaseInsensitive);
-    const QString stateText = runtimeDriven ? tr("RUNTIME") : (authored.isEmpty() ? tr("DEFAULT") : tr("OVERRIDE"));
-    auto* stateBadge = new QLabel(QStringLiteral("●"), card);
-    stateBadge->setObjectName(QStringLiteral("StateBadge"));
-    stateBadge->setToolTip(stateText);
-    stateBadge->setProperty("stateKind", runtimeDriven ? QStringLiteral("runtime")
-        : (authored.isEmpty() ? QStringLiteral("default") : QStringLiteral("override")));
-    header->addWidget(stateBadge);
     auto* reset = new QToolButton(card);
     reset->setText(tr("Reset"));
     reset->setToolTip(tr("Restore every setting in this group to its default."));

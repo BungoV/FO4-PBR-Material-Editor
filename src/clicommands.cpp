@@ -1278,6 +1278,7 @@ int runCompile(const QStringList& args)
     opts.opaqueBaseColor = doc.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
     opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
     opts.packIntoNormalBA = target.packIntoNormalBA;
+    opts.normalPackMode = target.normalPackMode;
     opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
     opts.foldConstantChannels = target.foldConstantChannels;
     opts.toksvigRoughnessMips = target.toksvigRoughnessMips;

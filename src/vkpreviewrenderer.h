@@ -57,6 +57,7 @@ struct VkPbrFrameUniforms {
     float uTransmissionColor[4];   // rgb = transmission_color (sRGB), w = distortion_strength
     float uTransmissionScatter[4]; // rgb = transmission_scatter (sRGB), w = subsurface_thickness_atten
     float uSurfaceDataExtra[4];    // x = curvature_val, y = curvature_mode (0=off,1=const,2=map), z = porosity_val, w = porosity_mode (0=off,1=const,2=map)
+    float uPreviewExtra[4];        // x = uvTiling, y = wireframeOverlay, z = 0, w = 0
 };
 
 struct VkPbrVertex {
@@ -104,9 +105,11 @@ public:
         int height = 512;
         int msaaSamples = 4;
         int backgroundMode = 0;
+        float backgroundBlur = 0.0f;
         bool drawGround = false;
         bool drawGrid = true;
         bool wireframe = false;
+        bool wireframeOverlay = false;
         bool bloomEnabled = false;
         float bloomStrength = 0.4f;
         bool ssaoEnabled = false;
@@ -148,8 +151,10 @@ private:
     VkDescriptorSetLayout m_meshDescLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_meshDescSet = VK_NULL_HANDLE;
     VkDescriptorSet m_groundDescSet = VK_NULL_HANDLE;
+    VkDescriptorSet m_wireOverlayDescSet = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_bgDescLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_bgDescSet = VK_NULL_HANDLE;
+    bool m_bgBoundPrefilter = false;
     VkDescriptorSetLayout m_bloomDescLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_bloomDescSets[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet m_bloomSsaoDescSets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -208,6 +213,7 @@ private:
     // Uniform buffers (persistently mapped)
     VkBufferHandle m_uniformBuffer;
     VkBufferHandle m_groundUbo;
+    VkBufferHandle m_wireOverlayUbo;
 
     // Mesh, ground & grid geometry
     VkBufferHandle m_meshVbo;

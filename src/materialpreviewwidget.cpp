@@ -5,6 +5,7 @@
 #include "previewenvironmentsettings.h"
 #include "texturecache.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "wheelfocusguard.h"
 
 #include <QCheckBox>
@@ -193,6 +194,18 @@ QImage resolvedPackedImage(const Pbr::TextureSlotState& state, const QString& ro
     QImage source=loadTexture(state,root);
     QVector4D resolvedUse=useTexture;
     if(source.isNull()){source=QImage(1,1,QImage::Format_RGBA8888);source.fill(Qt::white);resolvedUse=QVector4D();}
+    else {
+        const bool hasPacked = !state.path.trimmed().isEmpty();
+        auto chHasSrc = [&](const char* swapKey) -> bool {
+            if (hasPacked) return true;
+            const QJsonValue v = state.values.value(QLatin1String(swapKey));
+            return v.isObject() && !v.toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+        };
+        if (!chHasSrc("swapR")) resolvedUse.setX(0.0f);
+        if (!chHasSrc("swapG")) resolvedUse.setY(0.0f);
+        if (!chHasSrc("swapB")) resolvedUse.setZ(0.0f);
+        if (!(alphaFromRed ? chHasSrc("swapR") : chHasSrc("swapA"))) resolvedUse.setW(0.0f);
+    }
     if(source.width()>512||source.height()>512){
         const QSize bounded=source.size().scaled(QSize(512,512),Qt::KeepAspectRatio);
         source=source.scaled(bounded,Qt::IgnoreAspectRatio,Qt::FastTransformation);
@@ -646,15 +659,25 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     const bool specWeightOn = inputOn(rmaos, QStringLiteral("specular_weight"));
     const bool emissiveOn = inputOn(emissive, QStringLiteral("emission_color"));
 
-    m_hasBase = baseColorOn && !m_baseImage.isNull();
+    auto hasSwapPath = [](const Pbr::TextureSlotState& st, const char* swapKey) -> bool {
+        const QJsonValue v = st.values.value(QLatin1String(swapKey));
+        return v.isObject() && !v.toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+    };
+    const bool baseHasPacked = !base.path.trimmed().isEmpty();
+    const bool rmaosHasPacked = !rmaos.path.trimmed().isEmpty();
+    const bool emHasPacked = !emissive.path.trimmed().isEmpty();
+
+    m_hasBase = (baseColorOn || opacityOn) && !m_baseImage.isNull();
     m_hasNormal = normalOn && !m_normalImage.isNull() && !normal.path.trimmed().isEmpty();
     m_hasRmaos = rmaos.enabled && !m_rmaosImage.isNull();
     m_hasEmissive = emissiveOn && !m_emissiveImage.isNull();
+    const bool hasBaseColorTex = baseColorOn && !m_baseImage.isNull() && baseHasPacked;
+    const bool hasOpacityTex = opacityOn && !m_baseImage.isNull() && (baseHasPacked || hasSwapPath(base, "swapA"));
     const QColor baseColor(baseColorOn ? base.values.value(QStringLiteral("base_color")).toString(QStringLiteral("#FFFFFF")) : QStringLiteral("#FFFFFF"));
     m_baseColor = baseColor.isValid() ? baseColor : Qt::white;
     m_opacity = opacityOn ? numberValue(base.values, QStringLiteral("geometry_opacity"), 1.0f) : 1.0f;
-    m_overrideBaseColor = !baseColorOn || boolValue(base.values, QStringLiteral("base_color_override"), !m_hasBase);
-    m_overrideOpacity = !opacityOn || boolValue(base.values, QStringLiteral("geometry_opacity_override"), m_baseImage.isNull());
+    m_overrideBaseColor = !hasBaseColorTex || boolValue(base.values, QStringLiteral("base_color_override"), !hasBaseColorTex);
+    m_overrideOpacity = !hasOpacityTex || boolValue(base.values, QStringLiteral("geometry_opacity_override"), !hasOpacityTex);
     auto blendTint = [](const QColor& raw, float amount) -> QColor {
         const QColor c = raw.isValid() ? raw : QColor(Qt::white);
         const float t = std::clamp(amount, 0.0f, 1.0f);
@@ -682,10 +705,14 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_metallic = metalOn ? numberValue(rmaos.values, QStringLiteral("base_metalness"), 0.0f) : 0.0f;
     m_ao = aoOn ? numberValue(rmaos.values, QStringLiteral("ambient_occlusion"), 1.0f) : 1.0f;
     m_specularWeight = specWeightOn ? numberValue(rmaos.values, QStringLiteral("specular_weight"), 1.0f) : 1.0f;
-    m_useRoughness = roughOn && m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !m_hasRmaos);
-    m_useMetallic = metalOn && m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !m_hasRmaos);
-    m_useAo = aoOn && m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasRmaos);
-    m_useSpecularWeight = specWeightOn && m_hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !m_hasRmaos);
+    const bool hasRoughTex = m_hasRmaos && (rmaosHasPacked || hasSwapPath(rmaos, "swapR"));
+    const bool hasMetalTex = m_hasRmaos && (rmaosHasPacked || hasSwapPath(rmaos, "swapG"));
+    const bool hasAoTex = m_hasRmaos && (rmaosHasPacked || hasSwapPath(rmaos, "swapB"));
+    const bool hasSpecWTex = m_hasRmaos && (rmaosHasPacked || hasSwapPath(rmaos, "swapA"));
+    m_useRoughness = roughOn && hasRoughTex && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !hasRoughTex);
+    m_useMetallic = metalOn && hasMetalTex && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !hasMetalTex);
+    m_useAo = aoOn && hasAoTex && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !hasAoTex);
+    m_useSpecularWeight = specWeightOn && hasSpecWTex && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !hasSpecWTex);
     // Alpha duty: RMAOS.A carries specular weight (v6) or porosity. The weight
     // samples the channel only while it owns it; porosity resolves alpha ->
     // constant -> derived saturate(rough * (1 - metal)).
@@ -710,9 +737,11 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     // alphaTintMask: alpha is the emissive tint mask, filled with the emission colour (the runtime's E default),
     // so the RGB is read as overridden; off keeps alpha as the intensity scalar.
     m_emissiveAlphaTint = emissiveOn && boolValue(emissive.values, QStringLiteral("emission_alpha_tint_mask"), false);
-    m_overrideEmissiveColor = !emissiveOn || m_emissiveAlphaTint || boolValue(emissive.values, QStringLiteral("emission_color_override"), !m_hasEmissive);
+    const bool hasEmColorTex = emissiveOn && !m_emissiveImage.isNull() && emHasPacked;
+    const bool hasEmMaskTex = !m_emissiveImage.isNull() && (emHasPacked || hasSwapPath(emissive, "swapA"));
+    m_overrideEmissiveColor = !hasEmColorTex || m_emissiveAlphaTint || boolValue(emissive.values, QStringLiteral("emission_color_override"), !hasEmColorTex);
     const bool emissiveMaskOn = inputOn(emissive, QStringLiteral("emission_mask"));
-    m_overrideEmissiveMask = !emissiveMaskOn || boolValue(emissive.values, QStringLiteral("emission_mask_override"), !m_hasEmissive);
+    m_overrideEmissiveMask = !emissiveMaskOn || !hasEmMaskTex || boolValue(emissive.values, QStringLiteral("emission_mask_override"), !hasEmMaskTex);
     m_emissiveMask = emissiveMaskOn ? numberValue(emissive.values, QStringLiteral("emission_mask"), 1.0f) : 1.0f;
     const auto emParamsSlot = document.textureSlot(set, prefix + QStringLiteral("EmissiveParams"));
     const bool emLumOn = inputOn(emParamsSlot, QStringLiteral("emission_luminance"));
@@ -752,8 +781,11 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_secondaryTint = blendTint(secondaryTint, numberValue(secondaryBase.values, QStringLiteral("base_color_tint_amount"), 1.0f));
     m_secondaryOpacity = numberValue(secondaryBase.values, QStringLiteral("geometry_opacity"), 1.0f);
     m_secondaryColorScale = numberValue(secondaryBase.values, QStringLiteral("base_weight"), 1.0f);
-    m_overrideSecondaryBaseColor = boolValue(secondaryBase.values, QStringLiteral("base_color_override"), !m_hasSecondaryBase);
-    m_overrideSecondaryOpacity = boolValue(secondaryBase.values, QStringLiteral("geometry_opacity_override"), !m_hasSecondaryBase);
+    const bool secBasePacked = !secondaryBase.path.trimmed().isEmpty();
+    const bool secHasBaseCol = m_hasSecondaryBase && secBasePacked;
+    const bool secHasOp = m_hasSecondaryBase && (secBasePacked || hasSwapPath(secondaryBase, "swapA"));
+    m_overrideSecondaryBaseColor = !secHasBaseCol || boolValue(secondaryBase.values, QStringLiteral("base_color_override"), !secHasBaseCol);
+    m_overrideSecondaryOpacity = !secHasOp || boolValue(secondaryBase.values, QStringLiteral("geometry_opacity_override"), !secHasOp);
     const auto blendModeIndex = [](const QString& blend) {
         return blend == QStringLiteral("Multiply") ? 1
             : blend == QStringLiteral("Modulate 2x") ? 2
@@ -773,14 +805,22 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_secondaryMetallic = numberValue(secondaryRmaos.values, QStringLiteral("base_metalness"), 0.0f);
     m_secondaryAo = numberValue(secondaryRmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
     m_secondarySpecularWeight = numberValue(secondaryRmaos.values, QStringLiteral("specular_weight"), 1.0f);
-    m_useSecondaryRoughness = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("specular_roughness_override"), !m_hasSecondaryRmaos);
-    m_useSecondaryMetallic = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("base_metalness_override"), !m_hasSecondaryRmaos);
-    m_useSecondaryAo = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasSecondaryRmaos);
-    m_useSecondarySpecularWeight = m_hasSecondaryRmaos && !boolValue(secondaryRmaos.values, QStringLiteral("specular_weight_override"), !m_hasSecondaryRmaos);
+    const bool secRmaosPacked = !secondaryRmaos.path.trimmed().isEmpty();
+    const bool secHasR = m_hasSecondaryRmaos && (secRmaosPacked || hasSwapPath(secondaryRmaos, "swapR"));
+    const bool secHasM = m_hasSecondaryRmaos && (secRmaosPacked || hasSwapPath(secondaryRmaos, "swapG"));
+    const bool secHasAo = m_hasSecondaryRmaos && (secRmaosPacked || hasSwapPath(secondaryRmaos, "swapB"));
+    const bool secHasSw = m_hasSecondaryRmaos && (secRmaosPacked || hasSwapPath(secondaryRmaos, "swapA"));
+    m_useSecondaryRoughness = secHasR && !boolValue(secondaryRmaos.values, QStringLiteral("specular_roughness_override"), !secHasR);
+    m_useSecondaryMetallic = secHasM && !boolValue(secondaryRmaos.values, QStringLiteral("base_metalness_override"), !secHasM);
+    m_useSecondaryAo = secHasAo && !boolValue(secondaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !secHasAo);
+    m_useSecondarySpecularWeight = secHasSw && !boolValue(secondaryRmaos.values, QStringLiteral("specular_weight_override"), !secHasSw);
     const QColor secondaryEmission(secondaryEmissive.values.value(QStringLiteral("emission_color")).toString(QStringLiteral("#FFFFFF")));
     m_secondaryEmissiveColor = secondaryEmission.isValid() ? secondaryEmission : Qt::white;
-    m_overrideSecondaryEmissiveColor = boolValue(secondaryEmissive.values, QStringLiteral("emission_color_override"), !m_hasSecondaryEmissive);
-    m_overrideSecondaryEmissiveMask = boolValue(secondaryEmissive.values, QStringLiteral("emission_mask_override"), !m_hasSecondaryEmissive);
+    const bool secEmPacked = !secondaryEmissive.path.trimmed().isEmpty();
+    const bool secHasEmCol = m_hasSecondaryEmissive && secEmPacked;
+    const bool secHasEmMask = m_hasSecondaryEmissive && (secEmPacked || hasSwapPath(secondaryEmissive, "swapA"));
+    m_overrideSecondaryEmissiveColor = !secHasEmCol || boolValue(secondaryEmissive.values, QStringLiteral("emission_color_override"), !secHasEmCol);
+    m_overrideSecondaryEmissiveMask = !secHasEmMask || boolValue(secondaryEmissive.values, QStringLiteral("emission_mask_override"), !secHasEmMask);
     m_secondaryEmissiveMask = numberValue(secondaryEmissive.values, QStringLiteral("emission_mask"), 1.0f);
     m_secondaryEmissiveIntensity = numberValue(secondaryEmissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     const QJsonObject layer = document.settingGroup(QStringLiteral("UV1/Composition"));
@@ -814,8 +854,11 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_tertiaryTint = blendTint(tertiaryTint, numberValue(tertiaryBase.values, QStringLiteral("base_color_tint_amount"), 1.0f));
     m_tertiaryOpacity = numberValue(tertiaryBase.values, QStringLiteral("geometry_opacity"), 1.0f);
     m_tertiaryColorScale = numberValue(tertiaryBase.values, QStringLiteral("base_weight"), 1.0f);
-    m_overrideTertiaryBaseColor = boolValue(tertiaryBase.values, QStringLiteral("base_color_override"), !m_hasTertiaryBase);
-    m_overrideTertiaryOpacity = boolValue(tertiaryBase.values, QStringLiteral("geometry_opacity_override"), !m_hasTertiaryBase);
+    const bool terBasePacked = !tertiaryBase.path.trimmed().isEmpty();
+    const bool terHasBaseCol = m_hasTertiaryBase && terBasePacked;
+    const bool terHasOp = m_hasTertiaryBase && (terBasePacked || hasSwapPath(tertiaryBase, "swapA"));
+    m_overrideTertiaryBaseColor = !terHasBaseCol || boolValue(tertiaryBase.values, QStringLiteral("base_color_override"), !terHasBaseCol);
+    m_overrideTertiaryOpacity = !terHasOp || boolValue(tertiaryBase.values, QStringLiteral("geometry_opacity_override"), !terHasOp);
     m_tertiaryBlendMode = blendModeIndex(tertiaryBase.values.value(QStringLiteral("base_layer_blend")).toString(QStringLiteral("Masked Replace")));
     const QColor tertiaryNormalColor(tertiaryNormal.values.value(QStringLiteral("geometry_normal")).toString(QStringLiteral("#8080FF")));
     m_tertiaryNormalColor = tertiaryNormalColor.isValid() ? tertiaryNormalColor : QColor(QStringLiteral("#8080FF"));
@@ -825,10 +868,15 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_tertiaryMetallic = numberValue(tertiaryRmaos.values, QStringLiteral("base_metalness"), 0.0f);
     m_tertiaryAo = numberValue(tertiaryRmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
     m_tertiarySpecularWeight = numberValue(tertiaryRmaos.values, QStringLiteral("specular_weight"), 1.0f);
-    m_useTertiaryRoughness = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_roughness_override"), !m_hasTertiaryRmaos);
-    m_useTertiaryMetallic = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("base_metalness_override"), !m_hasTertiaryRmaos);
-    m_useTertiaryAo = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !m_hasTertiaryRmaos);
-    m_useTertiarySpecularWeight = m_hasTertiaryRmaos && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_weight_override"), !m_hasTertiaryRmaos);
+    const bool terRmaosPacked = !tertiaryRmaos.path.trimmed().isEmpty();
+    const bool terHasR = m_hasTertiaryRmaos && (terRmaosPacked || hasSwapPath(tertiaryRmaos, "swapR"));
+    const bool terHasM = m_hasTertiaryRmaos && (terRmaosPacked || hasSwapPath(tertiaryRmaos, "swapG"));
+    const bool terHasAo = m_hasTertiaryRmaos && (terRmaosPacked || hasSwapPath(tertiaryRmaos, "swapB"));
+    const bool terHasSw = m_hasTertiaryRmaos && (terRmaosPacked || hasSwapPath(tertiaryRmaos, "swapA"));
+    m_useTertiaryRoughness = terHasR && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_roughness_override"), !terHasR);
+    m_useTertiaryMetallic = terHasM && !boolValue(tertiaryRmaos.values, QStringLiteral("base_metalness_override"), !terHasM);
+    m_useTertiaryAo = terHasAo && !boolValue(tertiaryRmaos.values, QStringLiteral("ambient_occlusion_override"), !terHasAo);
+    m_useTertiarySpecularWeight = terHasSw && !boolValue(tertiaryRmaos.values, QStringLiteral("specular_weight_override"), !terHasSw);
     const QColor tertiaryEmission(tertiaryEmissive.values.value(QStringLiteral("emission_color")).toString(QStringLiteral("#FFFFFF")));
     m_tertiaryEmissiveColor = tertiaryEmission.isValid() ? tertiaryEmission : Qt::white;
     m_overrideTertiaryEmissiveColor = boolValue(tertiaryEmissive.values, QStringLiteral("emission_color_override"), !m_hasTertiaryEmissive);
@@ -934,11 +982,12 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
         const auto state=stateFor(QStringLiteral("Subsurface"));const QVector3D color=jsonColor(state.values,"subsurface_color","#FFFFFF");
         // Use base colour: the colour is the shaped base colour (shader), the map is a one-channel weight mask in R.
         const bool useBase=boolValue(state.values,QStringLiteral("subsurface_use_base_color"),false);
+        const bool hasWeightSwapA = !state.values.value(QStringLiteral("swapA")).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
         const float useColor=useBase?0.0f:used(state.values,"subsurface_color_override");
         const auto params=stateFor(QStringLiteral("SubsurfaceParams"));
         const float thickness=params.enabled?numberValue(params.values,"subsurface_thickness",1):1.0f;
         addSpecial(SubsurfaceLayer,QStringLiteral("Subsurface"),QVector4D(color,thickness),
-            QVector4D(useColor,useColor,useColor,1.0f),QString(),QString(),useBase);
+            QVector4D(useColor,useColor,useColor,1.0f),QString(),QString(),useBase && !hasWeightSwapA);
         m_sssAlphaAuthored=false;
     }
     {
@@ -1228,8 +1277,15 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
     }
     companion.opacity = numberValue(base.values, QStringLiteral("geometry_opacity"), 1.0f);
     companion.colorScale = numberValue(base.values, QStringLiteral("base_weight"), 1.0f);
-    companion.overrideBaseColor = boolValue(base.values, QStringLiteral("base_color_override"), !companion.hasBase);
-    companion.overrideOpacity = boolValue(base.values, QStringLiteral("geometry_opacity_override"), !companion.hasBase);
+    auto compHasSwap = [](const Pbr::TextureSlotState& st, const char* swapKey) -> bool {
+        const QJsonValue v = st.values.value(QLatin1String(swapKey));
+        return v.isObject() && !v.toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+    };
+    const bool compBasePacked = !base.path.trimmed().isEmpty();
+    const bool compHasBaseCol = companion.hasBase && compBasePacked;
+    const bool compHasOp = companion.hasBase && (compBasePacked || compHasSwap(base, "swapA"));
+    companion.overrideBaseColor = !compHasBaseCol || boolValue(base.values, QStringLiteral("base_color_override"), !compHasBaseCol);
+    companion.overrideOpacity = !compHasOp || boolValue(base.values, QStringLiteral("geometry_opacity_override"), !compHasOp);
     companion.normalFallback = jsonColor(normal.values, QStringLiteral("geometry_normal"), QStringLiteral("#8080FF"));
     companion.overrideNormal = boolValue(normal.values, QStringLiteral("geometry_normal_override"), !companion.hasNormal);
     companion.normalStrength = numberValue(normal.values, QStringLiteral("geometry_normal_strength"), 1.0f);
@@ -1237,14 +1293,22 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
     companion.metallic = numberValue(rmaos.values, QStringLiteral("base_metalness"), 0.0f);
     companion.ao = numberValue(rmaos.values, QStringLiteral("ambient_occlusion"), 1.0f);
     companion.specularWeight = numberValue(rmaos.values, QStringLiteral("specular_weight"), 1.0f);
-    companion.useRoughness = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !companion.hasRmaos);
-    companion.useMetallic = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !companion.hasRmaos);
-    companion.useAo = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !companion.hasRmaos);
-    companion.useSpecularWeight = companion.hasRmaos && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !companion.hasRmaos);
+    const bool compRmaosPacked = !rmaos.path.trimmed().isEmpty();
+    const bool compHasR = companion.hasRmaos && (compRmaosPacked || compHasSwap(rmaos, "swapR"));
+    const bool compHasM = companion.hasRmaos && (compRmaosPacked || compHasSwap(rmaos, "swapG"));
+    const bool compHasAo = companion.hasRmaos && (compRmaosPacked || compHasSwap(rmaos, "swapB"));
+    const bool compHasSw = companion.hasRmaos && (compRmaosPacked || compHasSwap(rmaos, "swapA"));
+    companion.useRoughness = compHasR && !boolValue(rmaos.values, QStringLiteral("specular_roughness_override"), !compHasR);
+    companion.useMetallic = compHasM && !boolValue(rmaos.values, QStringLiteral("base_metalness_override"), !compHasM);
+    companion.useAo = compHasAo && !boolValue(rmaos.values, QStringLiteral("ambient_occlusion_override"), !compHasAo);
+    companion.useSpecularWeight = compHasSw && !boolValue(rmaos.values, QStringLiteral("specular_weight_override"), !compHasSw);
     companion.emissiveColor = jsonColor(emissive.values, QStringLiteral("emission_color"), QStringLiteral("#FFFFFF"));
-    companion.overrideEmissiveColor = boolValue(emissive.values, QStringLiteral("emission_alpha_tint_mask"), false)
-        || boolValue(emissive.values, QStringLiteral("emission_color_override"), !companion.hasEmissive);
-    companion.overrideEmissiveMask = boolValue(emissive.values, QStringLiteral("emission_mask_override"), !companion.hasEmissive);
+    const bool compEmPacked = !emissive.path.trimmed().isEmpty();
+    const bool compHasEmCol = companion.hasEmissive && compEmPacked;
+    const bool compHasEmMask = companion.hasEmissive && (compEmPacked || compHasSwap(emissive, "swapA"));
+    companion.overrideEmissiveColor = !compHasEmCol || boolValue(emissive.values, QStringLiteral("emission_alpha_tint_mask"), false)
+        || boolValue(emissive.values, QStringLiteral("emission_color_override"), !compHasEmCol);
+    companion.overrideEmissiveMask = !compHasEmMask || boolValue(emissive.values, QStringLiteral("emission_mask_override"), !compHasEmMask);
     companion.emissiveMask = numberValue(emissive.values, QStringLiteral("emission_mask"), 1.0f);
     companion.emissiveIntensity = numberValue(emissive.values, QStringLiteral("emission_luminance"), 0.0f) / 100.0f;
     companion.uvTransform = QVector4D(
@@ -2411,10 +2475,37 @@ void PbrPreviewGL::freeCameraTick()
     }
 }
 
+void PbrPreviewGL::setFov(float degrees)
+{
+    m_fov = std::clamp(degrees, 20.0f, 90.0f);
+    m_accumSamples = 0;
+    update();
+}
+
+void PbrPreviewGL::setUvTiling(float scale)
+{
+    m_uvTiling = std::clamp(scale, 0.25f, 8.0f);
+    m_accumSamples = 0;
+    update();
+}
+
+void PbrPreviewGL::setBackgroundBlur(float blur)
+{
+    m_backgroundBlur = std::clamp(blur, 0.0f, 1.0f);
+    m_accumSamples = 0;
+    update();
+}
+
+void PbrPreviewGL::setWireframeOverlay(bool enabled)
+{
+    m_wireframeOverlay = enabled;
+    update();
+}
+
 QMatrix4x4 PbrPreviewGL::projectionMatrix() const
 {
     QMatrix4x4 projection; const float aspect=float(std::max(width(),1))/float(std::max(height(),1));
-    if(m_projection==Projection::Perspective)projection.perspective(45.0f,aspect,.02f,100.0f);
+    if(m_projection==Projection::Perspective)projection.perspective(m_fov,aspect,.02f,100.0f);
     else{const float h=1.45f*m_distance/3.2f;projection.ortho(-h*aspect,h*aspect,-h,h,-100.0f,100.0f);}
     return projection;
 }
@@ -2648,9 +2739,15 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     p.height = std::max(16, pixelHeight);
     p.msaaSamples = m_msaaSamples;
     p.backgroundMode = m_flatView ? 5 : int(m_background);
+    p.backgroundBlur = m_flatView ? 0.0f : m_backgroundBlur;
     p.drawGround = m_groundEnabled && !m_flatView;
     p.drawGrid = m_gridEnabled && !m_flatView;
     p.wireframe = (m_debugView == DebugView::Wireframe);
+    p.wireframeOverlay = m_wireframeOverlay && !m_flatView;
+    p.uniforms.uPreviewExtra[0] = m_flatView ? 1.0f : m_uvTiling;
+    p.uniforms.uPreviewExtra[1] = 0.0f;
+    p.uniforms.uPreviewExtra[2] = 0.0f;
+    p.uniforms.uPreviewExtra[3] = 0.0f;
     p.bloomEnabled = m_bloomEnabled && m_debugView == DebugView::Shaded && m_debugViewLeft == DebugView::Shaded;
     p.bloomStrength = m_bloomStrength;
     p.ssaoEnabled = m_ssaoEnabled && !m_flatView && m_debugView == DebugView::Shaded && m_debugViewLeft == DebugView::Shaded;
@@ -2670,7 +2767,10 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     QMatrix4x4 lightView, lightProj;
     lightView.lookAt(lightDir * 6.0f, QVector3D(), up);
     lightProj.ortho(-5.2f, 5.2f, -5.2f, 5.2f, 0.1f, 12.0f);
-    p.lightViewProj = lightProj * lightView;
+    QMatrix4x4 vkDepthRemap;
+    vkDepthRemap.scale(1.0f, 1.0f, 0.5f);
+    vkDepthRemap(2, 3) = 0.5f;
+    p.lightViewProj = vkDepthRemap * lightProj * lightView;
 
     const QVector3D eye = cameraEye();
     p.uniforms.uCameraPos[0] = eye.x();
@@ -2781,11 +2881,19 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     const bool sssAnisoOn = inputOn(sssParamsSlot, QStringLiteral("subsurface_scatter_anisotropy"));
     const bool sssScaleOn = inputOn(sssParamsSlot, QStringLiteral("subsurface_scale"));
     const bool diffRoughOn = inputOn(baseExtrasVk, QStringLiteral("base_diffuse_roughness"));
+    auto hasSwapPath = [](const Pbr::TextureSlotState& st, const QString& swapKey) {
+        return !st.values.value(swapKey).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+    };
+    const bool hasSssImg = !m_specialImages[SubsurfaceLayer].isNull();
+    const bool hasSssColorMap = sssColorOn && hasSssImg && !sssSlot.path.trimmed().isEmpty()
+        && !sssSlot.values.value(QStringLiteral("subsurface_color_override")).toBool(false);
+    const bool hasSssWeightMap = sssWeightOn && hasSssImg && hasSwapPath(sssSlot, QStringLiteral("swapA"))
+        && !sssSlot.values.value(QStringLiteral("subsurface_weight_override")).toBool(false);
     const QColor sssCol(sssColorOn ? sssSlot.values.value(QStringLiteral("subsurface_color")).toString(QStringLiteral("#FFFFFF")) : QStringLiteral("#FFFFFF"));
     p.uniforms.uSubsurfaceColorW[0] = float(sssCol.redF());
     p.uniforms.uSubsurfaceColorW[1] = float(sssCol.greenF());
     p.uniforms.uSubsurfaceColorW[2] = float(sssCol.blueF());
-    p.uniforms.uSubsurfaceColorW[3] = sssWeightOn ? float(sssSlot.values.value(QStringLiteral("subsurface_weight")).toDouble(1.0)) : 0.0f;
+    p.uniforms.uSubsurfaceColorW[3] = hasSssWeightMap ? 1.0f : (sssWeightOn ? float(sssSlot.values.value(QStringLiteral("subsurface_weight")).toDouble(1.0)) : 0.0f);
     p.uniforms.uSubsurfaceParams[0] = (m_document.thinWalled() && sssWeightOn) ? 1.0f : 0.0f;
     p.uniforms.uSubsurfaceParams[1] = sssAnisoOn ? float(sssParamsSlot.values.value(QStringLiteral("subsurface_scatter_anisotropy")).toDouble(0.0)) : 0.0f;
     p.uniforms.uSubsurfaceParams[2] = float((diffRoughOn && baseExtrasVk.values.contains(QStringLiteral("base_diffuse_roughness")))
@@ -2799,14 +2907,6 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     const auto baseSlotVk = slot(QStringLiteral("BaseColor"));
     const auto emSlotVk = slot(QStringLiteral("Emissive"));
     const auto coatSlotVk = slot(QStringLiteral("Coat"));
-    auto hasSwapPath = [](const Pbr::TextureSlotState& st, const QString& swapKey) {
-        return !st.values.value(swapKey).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
-    };
-    const bool hasSssImg = !m_specialImages[SubsurfaceLayer].isNull();
-    const bool hasSssColorMap = sssColorOn && hasSssImg && !sssSlot.path.trimmed().isEmpty()
-        && !sssSlot.values.value(QStringLiteral("subsurface_color_override")).toBool(false);
-    const bool hasSssWeightMap = sssWeightOn && hasSssImg && hasSwapPath(sssSlot, QStringLiteral("swapA"))
-        && !sssSlot.values.value(QStringLiteral("subsurface_weight_override")).toBool(false);
     const bool hasOpacityMap = inputOn(baseSlotVk, QStringLiteral("geometry_opacity")) && !m_baseImage.isNull() && (!m_overrideOpacity)
         && (hasSwapPath(baseSlotVk, QStringLiteral("swapA")) || !baseSlotVk.path.trimmed().isEmpty());
     const bool hasEmissiveMaskMap = inputOn(emSlotVk, QStringLiteral("emission_mask")) && !m_emissiveImage.isNull() && hasSwapPath(emSlotVk, QStringLiteral("swapA"))
@@ -3494,17 +3594,45 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_twoSided=new QCheckBox(tr("Two-sided"),m_planeOptions);m_twoSided->setChecked(true);planeRow->addWidget(m_twoSided);sceneForm->addRow(m_planeOptionsLabel,m_planeOptions);
     m_uvSetLabel=new QLabel(tr("Material layers"),scene);
     m_uvSet=new QComboBox(scene);m_uvSet->setObjectName(QStringLiteral("PreviewMaterialLayers"));m_uvSet->addItems({tr("Primary Material (UV0)"),tr("Secondary Material (UV1)"),tr("Tertiary Material (UV2)"),tr("Combined Material (All Layers)")});m_uvSet->setToolTip(tr("Choose which authored material layer and mesh UV set to preview."));sceneForm->addRow(m_uvSetLabel,m_uvSet);
+    m_uvTiling=new DragNumericEdit(scene);m_uvTiling->setRange(0.25,8.0);m_uvTiling->setSingleStep(0.25);m_uvTiling->setDecimals(2);m_uvTiling->setDragSensitivity(0.05);m_uvTiling->setValue(1.0);m_uvTiling->setSuffix(QStringLiteral("x"));
+    m_uvTiling->setToolTip(tr("Preview UV repeat multiplier on 3D geometry (Sphere, Cube, Plane, or Imported Mesh)."));
+    sceneForm->addRow(tr("UV tiling"),m_uvTiling);
     m_landscapeLayerLabel=new QLabel(tr("Landscape layer"),scene);m_landscapeLayer=new QComboBox(scene);for(int i=0;i<16;++i)m_landscapeLayer->addItem(tr("Layer %1").arg(i),i);sceneForm->addRow(m_landscapeLayerLabel,m_landscapeLayer);
     m_submeshLabel=new QLabel(tr("Submeshes"),scene);
     m_submeshOptions=new QWidget(scene);auto* submeshRow=new QHBoxLayout(m_submeshOptions);submeshRow->setContentsMargins(0,0,0,0);submeshRow->setSpacing(6);
     m_submesh=new QComboBox(m_submeshOptions);submeshRow->addWidget(m_submesh,1);m_allSubmeshes=new QCheckBox(tr("All"),m_submeshOptions);m_allSubmeshes->setToolTip(tr("Apply the material to every submesh in the imported model."));m_allSubmeshes->setChecked(true);submeshRow->addWidget(m_allSubmeshes);
     m_submeshMaterials=new QPushButton(tr("Materials…"),m_submeshOptions);m_submeshMaterials->setToolTip(tr("Assign saved .pbrm materials to individual submeshes. Unassigned submeshes use the material being edited. Assignments are stored next to the mesh in a .pbrmset file."));submeshRow->addWidget(m_submeshMaterials);sceneForm->addRow(m_submeshLabel,m_submeshOptions);
     m_importStatus=new QLabel(scene);m_importStatus->setObjectName(QStringLiteral("Muted"));m_importStatus->setWordWrap(true);sceneForm->addRow(m_importStatus);
+
+    addHeading(sceneForm,tr("Stage"));
+    m_ground=new QCheckBox(tr("Show ground plane"),scene);m_ground->setChecked(true);
+    m_grid=new QCheckBox(tr("Ground grid with axis directions"),scene);m_grid->setChecked(true);m_grid->setToolTip(tr("NifSkope-style grid on the ground: X axis red, Z axis blue, direction labels at the ends."));
+    sceneForm->addRow(QString(),m_ground);
+    sceneForm->addRow(QString(),m_grid);
+
     addHeading(sceneForm,tr("Camera"));
     m_projection=new QComboBox(scene);m_projection->addItems({tr("Perspective"),tr("Orthographic")});sceneForm->addRow(tr("Projection"),m_projection);
+    m_fov=new DragNumericEdit(scene);m_fov->setRange(20.0,90.0);m_fov->setSingleStep(1.0);m_fov->setDecimals(0);m_fov->setDragSensitivity(0.5);m_fov->setValue(45.0);m_fov->setSuffix(tr("°"));
+    m_fov->setToolTip(tr("Vertical camera field of view in Perspective mode."));
+    sceneForm->addRow(tr("Field of view"),m_fov);
     m_view=new QComboBox(scene);m_view->addItems({tr("Free"),tr("Front"),tr("Back"),tr("Left"),tr("Right"),tr("Top"),tr("Bottom")});m_view->setToolTip(tr("Snap the camera to a standard axis view."));sceneForm->addRow(tr("Axis view"),m_view);
     auto* cameraActions=new QWidget(scene);auto* cameraRow=new QHBoxLayout(cameraActions);cameraRow->setContentsMargins(0,0,0,0);cameraRow->setSpacing(6);
     auto* frame=new QPushButton(tr("Frame Object"),cameraActions);frame->setToolTip(tr("Frame the preview object (F)."));auto* reset=new QPushButton(tr("Reset Camera"),cameraActions);reset->setToolTip(tr("Restore the default camera position (Home)."));cameraRow->addWidget(frame);cameraRow->addWidget(reset);cameraRow->addStretch();sceneForm->addRow(QString(),cameraActions);
+    auto* turntableRow=new QWidget(scene);auto* turntableLayout=new QHBoxLayout(turntableRow);turntableLayout->setContentsMargins(0,0,0,0);turntableLayout->setSpacing(6);
+    auto* turntable=new QCheckBox(tr("Turntable"),turntableRow);
+    turntable->setToolTip(tr("Continuously orbit the camera around the object so speculars and reflections sweep past without dragging."));
+    auto* turntableSpeed=new DragNumericEdit(turntableRow);
+    turntableSpeed->setRange(-180,180);turntableSpeed->setDecimals(0);turntableSpeed->setSingleStep(5);turntableSpeed->setValue(20);turntableSpeed->setSuffix(tr(" °/s"));turntableSpeed->setEnabled(false);
+    turntableSpeed->setToolTip(tr("Orbit speed; negative reverses direction."));
+    turntableLayout->addWidget(turntable);turntableLayout->addWidget(turntableSpeed,1);
+    sceneForm->addRow(QString(),turntableRow);
+    const auto applyTurntable=[this,turntable,turntableSpeed]{
+        turntableSpeed->setEnabled(turntable->isChecked());
+        m_materialCanvas->setTurntable(turntable->isChecked(),float(turntableSpeed->value()));
+    };
+    connect(turntable,&QCheckBox::toggled,this,[applyTurntable](bool){applyTurntable();});
+    connect(turntableSpeed,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[applyTurntable](double){applyTurntable();});
+
     addHeading(sceneForm,tr("Object Transform"));
     const auto makeObjectField=[scene](double minimum,double maximum,double step,const QString& tooltip,const QString& suffix=QString()){
         auto* field=new DragNumericEdit(scene);field->setRange(minimum,maximum);field->setSingleStep(step);field->setDecimals(2);field->setDragSensitivity(step);if(!suffix.isEmpty())field->setSuffix(suffix);field->setToolTip(tooltip);return field;
@@ -3535,22 +3663,8 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         for(DragNumericEdit* field:{m_objectRotationX,m_objectRotationY,m_objectRotationZ,m_objectPositionX,m_objectPositionY,m_objectPositionZ}){QSignalBlocker blocker(field);field->setValue(0);}
         applyObjectTransform();
     });
-    addHeading(sceneForm,tr("Turntable"));
-    auto* turntableRow=new QWidget(scene);auto* turntableLayout=new QHBoxLayout(turntableRow);turntableLayout->setContentsMargins(0,0,0,0);turntableLayout->setSpacing(6);
-    auto* turntable=new QCheckBox(tr("Spin"),turntableRow);
-    turntable->setToolTip(tr("Continuously orbit the camera around the object so speculars and state effects sweep past without dragging."));
-    auto* turntableSpeed=new DragNumericEdit(turntableRow);
-    turntableSpeed->setRange(-180,180);turntableSpeed->setDecimals(0);turntableSpeed->setSingleStep(5);turntableSpeed->setValue(20);turntableSpeed->setSuffix(tr(" °/s"));turntableSpeed->setEnabled(false);
-    turntableSpeed->setToolTip(tr("Orbit speed; negative reverses direction."));
-    turntableLayout->addWidget(turntable);turntableLayout->addWidget(turntableSpeed,1);
-    sceneForm->addRow(QString(),turntableRow);
-    const auto applyTurntable=[this,turntable,turntableSpeed]{
-        turntableSpeed->setEnabled(turntable->isChecked());
-        m_materialCanvas->setTurntable(turntable->isChecked(),float(turntableSpeed->value()));
-    };
-    connect(turntable,&QCheckBox::toggled,this,[applyTurntable](bool){applyTurntable();});
-    connect(turntableSpeed,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[applyTurntable](double){applyTurntable();});
-    addHeading(sceneForm,tr("Time"));
+
+    addHeading(sceneForm,tr("Animation"));
     auto* timePause=new QCheckBox(tr("Pause animation"),scene);
     timePause->setToolTip(tr("Freezes UV animation, flipbooks, advection, water, and vegetation motion for inspection."));
     auto* timeValue=new DragNumericEdit(scene);timeValue->setRange(0,100000);timeValue->setSingleStep(.01);timeValue->setDecimals(2);timeValue->setDragSensitivity(.02);timeValue->setSuffix(tr(" s"));timeValue->setEnabled(false);
@@ -3567,52 +3681,66 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     connect(timeValue,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double seconds){m_materialCanvas->setTimeValue(seconds);});
     connect(timeSpeed,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this,timePause](double scale){m_materialCanvas->setTimePlayback(timePause->isChecked(),float(scale));});
-    addHeading(sceneForm,tr("Particle Simulation"));
-    auto* particleAgeAuto=new QCheckBox(tr("Auto-loop age"),scene);particleAgeAuto->setChecked(true);
-    particleAgeAuto->setToolTip(tr("Loops particle age continuously. Uncheck to scrub a specific age."));
-    auto* particleAge=new DragNumericEdit(scene);particleAge->setRange(0,1);particleAge->setSingleStep(.005);particleAge->setDecimals(3);particleAge->setDragSensitivity(.004);particleAge->setValue(.5);particleAge->setEnabled(false);
-    particleAge->setToolTip(tr("Particle age from birth (0) to death (1); drives flipbooks, gradients, and erosion."));
-    auto* particleRate=new DragNumericEdit(scene);particleRate->setRange(.05,5);particleRate->setSingleStep(.01);particleRate->setDecimals(2);particleRate->setDragSensitivity(.01);particleRate->setValue(.2);particleRate->setSuffix(tr(" /s"));
-    particleRate->setToolTip(tr("Auto-loop speed: how much age advances per second."));
-    auto* particleSeed=new DragNumericEdit(scene);particleSeed->setRange(0,1);particleSeed->setSingleStep(.005);particleSeed->setDecimals(3);particleSeed->setDragSensitivity(.004);particleSeed->setValue(0);
-    particleSeed->setToolTip(tr("Per-particle random seed; drives start-frame, phase, and hue variation."));
-    sceneForm->addRow(QString(),particleAgeAuto);
-    sceneForm->addRow(tr("Age"),particleAge);
-    sceneForm->addRow(tr("Loop speed"),particleRate);
-    sceneForm->addRow(tr("Seed"),particleSeed);
-    const auto applyParticleSim=[this,particleAge,particleAgeAuto,particleRate,particleSeed]{
-        particleAge->setEnabled(!particleAgeAuto->isChecked());
-        m_materialCanvas->setParticleSimulation(float(particleAge->value()),particleAgeAuto->isChecked(),float(particleRate->value()),float(particleSeed->value()));
-    };
-    connect(particleAgeAuto,&QCheckBox::toggled,this,[applyParticleSim](bool){applyParticleSim();});
-    for(DragNumericEdit* field:{particleAge,particleRate,particleSeed})
-        connect(field,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[applyParticleSim](double){applyParticleSim();});
     tabs->addTab(wrapSettingsTab(scene),tr("Scene"));
 
     auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(8,8,8,8);lightingForm->setVerticalSpacing(6);
-    m_lightingPreset=new QComboBox(lighting);m_lightingPreset->addItems({tr("Studio"),tr("Direct Sun"),tr("Outdoor Shadow"),tr("Interior"),tr("Neutral Validation"),tr("Rim Backlight"),tr("Overhead Softbox"),tr("Custom")});m_lightingPreset->setToolTip(tr("Apply a complete preview-lighting preset."));lightingForm->addRow(tr("Lighting preset"),m_lightingPreset);
-    m_deriveExrLighting=new QCheckBox(tr("Lighting derived from the EXR"),lighting);m_deriveExrLighting->setObjectName(QStringLiteral("DeriveExrLighting"));m_deriveExrLighting->setEnabled(false);m_deriveExrLighting->setToolTip(tr("With an EXR environment loaded, the key light and shadow direction always derive from its dominant radiance — the EXR is the sole light source, so its bright region is never counted twice. Manual key-light controls return when a non-HDR cubemap is active."));lightingForm->addRow(QString(),m_deriveExrLighting);
+    addHeading(lightingForm,tr("Environment"));
+    m_cubemap=new QComboBox(lighting);
+    m_cubemap->setObjectName(QStringLiteral("PreviewEnvironment"));m_cubemap->setToolTip(tr("Choose an HDRI panorama (.exr / .hdr) or DDS cubemap for reflections and ambient light."));
+    auto* envMapField=new QWidget(lighting);auto* envMapRow=new QHBoxLayout(envMapField);envMapRow->setContentsMargins(0,0,0,0);envMapRow->setSpacing(6);
+    envMapRow->addWidget(m_cubemap,1);
+    auto* envBrowse=new QPushButton(tr("Browse…"),envMapField);
+    envBrowse->setToolTip(tr("Load an .exr, .hdr, or .dds environment map into the preview."));
+    envMapRow->addWidget(envBrowse);
+    connect(envBrowse,&QPushButton::clicked,this,[this]{
+        const QString fileName=QFileDialog::getOpenFileName(this,tr("Choose Environment Map"),QString(),tr("Environment maps (*.exr *.hdr *.dds)"));
+        if(fileName.isEmpty())return;
+        const QString clean=QDir::cleanPath(fileName);
+        int idx=m_cubemap->findData(clean);
+        if(idx<0){
+            QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);
+            QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
+            QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
+            names.append(QFileInfo(clean).completeBaseName());
+            paths.append(clean);
+            s.setValue(QStringLiteral("PreviewCubemaps/names"),names);
+            s.setValue(QStringLiteral("PreviewCubemaps/paths"),paths);
+            s.setValue(QStringLiteral("PreviewCubemaps/activePath"),clean);
+            s.sync();
+            reloadPreviewCubemaps();
+        } else {
+            m_cubemap->setCurrentIndex(idx);
+        }
+    });
+    m_deriveExrLighting=new QCheckBox(tr("Lighting derived from the EXR"),lighting);m_deriveExrLighting->setObjectName(QStringLiteral("DeriveExrLighting"));m_deriveExrLighting->setEnabled(false);m_deriveExrLighting->setToolTip(tr("With an EXR environment loaded, the key light and shadow direction derive from its dominant radiance so the sun is never counted twice."));
+    m_environmentIntensity=spin(0,8,.1,QString(),lighting);m_environmentYaw=spin(-360,360,1,tr("°"),lighting);
+    lightingForm->addRow(tr("Map"),envMapField);
+    lightingForm->addRow(QString(),m_deriveExrLighting);
+    lightingForm->addRow(tr("Intensity"),m_environmentIntensity);
+    lightingForm->addRow(tr("Rotation"),m_environmentYaw);
+
     addHeading(lightingForm,tr("Key Light"));
+    m_lightingPreset=new QComboBox(lighting);m_lightingPreset->addItems({tr("Studio"),tr("Direct Sun"),tr("Outdoor Shadow"),tr("Interior"),tr("Neutral Validation"),tr("Rim Backlight"),tr("Overhead Softbox"),tr("Custom")});m_lightingPreset->setToolTip(tr("Apply a complete preview-lighting preset."));
     m_keyIntensity=spin(0,20,.25,QString(),lighting);m_keyYaw=spin(-360,360,1,tr("°"),lighting);m_keyPitch=spin(-89,89,1,tr("°"),lighting);
     m_temperature=new QComboBox(lighting);m_temperature->setPlaceholderText(tr("From EXR"));m_temperature->addItem(tr("Warm 3200 K"),3200);m_temperature->addItem(tr("Neutral 5500 K"),5500);m_temperature->addItem(tr("Daylight 6500 K"),6500);m_temperature->addItem(tr("Cool 9000 K"),9000);m_temperature->setCurrentIndex(1);
     m_keyColor=new ColorEdit(temperatureColor(5500),false,lighting);
-    m_cubemap=new QComboBox(lighting);
-    m_cubemap->setObjectName(QStringLiteral("PreviewEnvironment"));m_cubemap->setToolTip(tr("Environment maps are managed in Editor Settings and may be DDS cubemaps or EXR panoramas."));
     m_shadows=new QCheckBox(tr("Cast"),lighting);m_shadows->setObjectName(QStringLiteral("PreviewShadows"));m_shadows->setChecked(true);
     m_shadowIntensity=spin(0,1,.05,QString(),lighting);m_shadowIntensity->setObjectName(QStringLiteral("PreviewShadowIntensity"));m_shadowIntensity->setValue(.75);
-    m_environmentIntensity=spin(0,8,.1,QString(),lighting);m_environmentYaw=spin(-360,360,1,tr("°"),lighting);m_exposure=spin(-8,8,.25,tr(" EV"),lighting);
-    lightingForm->addRow(tr("Intensity"),m_keyIntensity);lightingForm->addRow(tr("Color temperature"),m_temperature);lightingForm->addRow(tr("Color"),m_keyColor);
+    lightingForm->addRow(tr("Preset"),m_lightingPreset);
+    lightingForm->addRow(tr("Intensity"),m_keyIntensity);
+    lightingForm->addRow(tr("Color temperature"),m_temperature);
+    lightingForm->addRow(tr("Color"),m_keyColor);
     auto* directionField=new QWidget(lighting);auto* directionRow=new QHBoxLayout(directionField);directionRow->setContentsMargins(0,0,0,0);directionRow->setSpacing(6);directionRow->addWidget(new QLabel(tr("Azimuth"),directionField));directionRow->addWidget(m_keyYaw,1);directionRow->addWidget(new QLabel(tr("Elevation"),directionField));directionRow->addWidget(m_keyPitch,1);lightingForm->addRow(tr("Direction"),directionField);
     auto* shadowField=new QWidget(lighting);auto* shadowRow=new QHBoxLayout(shadowField);shadowRow->setContentsMargins(0,0,0,0);shadowRow->setSpacing(6);shadowRow->addWidget(m_shadows);shadowRow->addWidget(new QLabel(tr("Strength"),shadowField));shadowRow->addWidget(m_shadowIntensity,1);lightingForm->addRow(tr("Shadows"),shadowField);
-    addHeading(lightingForm,tr("Environment"));
-    lightingForm->addRow(tr("Map"),m_cubemap);lightingForm->addRow(tr("Intensity"),m_environmentIntensity);lightingForm->addRow(tr("Rotation"),m_environmentYaw);lightingForm->addRow(tr("Scene exposure"),m_exposure);
-    m_tonemap=new QComboBox(lighting);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)")});m_tonemap->setCurrentIndex(2);
-    m_tonemap->setToolTip(tr("HDR-to-display transform. ACES is filmic and punchy, AgX keeps saturated emissives from skewing hue, Reinhard is the soft legacy curve, Linear clamps raw output for honest comparisons."));
-    lightingForm->addRow(tr("Tonemap"),m_tonemap);
     tabs->addTab(wrapSettingsTab(lighting),tr("Lighting"));
+
     auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(8,8,8,8);displayForm->setVerticalSpacing(6);
+    m_exposure=spin(-8,8,.25,tr(" EV"),display);
+    m_tonemap=new QComboBox(display);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)")});m_tonemap->setCurrentIndex(2);
+    m_tonemap->setToolTip(tr("HDR-to-display transform. ACES is filmic and punchy, AgX keeps saturated emissives from skewing hue, Reinhard is the soft legacy curve, Linear clamps raw output for honest comparisons."));
     m_background=new QComboBox(display);m_background->addItems({tr("Environment"),tr("Neutral Gray"),tr("Black"),tr("White"),tr("Checkerboard")});
-    m_debug=new QComboBox(display);m_debug->setObjectName(QStringLiteral("PreviewRenderMode"));
+    // Kept as hidden backing controls synchronized with the viewport top-right overlay bar.
+    m_debug=new QComboBox(display);m_debug->setObjectName(QStringLiteral("PreviewRenderMode"));m_debug->hide();
     m_debugLeft=new QComboBox(display);m_debugLeft->setObjectName(QStringLiteral("PreviewRenderModeLeft"));
     m_debugLeft->setToolTip(tr("What the LEFT half of the split view renders. Shaded compares against the lit material; Base Color gives the flat unlit texture; any channel makes an A | B comparison."));
     const auto addRenderMode=[this](const QString& name,PbrPreviewGL::DebugView mode){m_debug->addItem(name,int(mode));m_debugLeft->addItem(name,int(mode));};
@@ -3657,13 +3785,9 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     ssaoLayout->addWidget(m_ssao);ssaoLayout->addWidget(m_ssaoStrength,1);
     m_antiAliasing=new QComboBox(display);m_antiAliasing->addItem(tr("Off"),1);m_antiAliasing->addItem(tr("MSAA 2x"),2);m_antiAliasing->addItem(tr("MSAA 4x"),4);m_antiAliasing->addItem(tr("MSAA 8x"),8);m_antiAliasing->setCurrentIndex(2);m_antiAliasing->setToolTip(tr("Multisampled viewport rendering. Editor preference only; never stored in the material."));
     auto* traceRow=new QWidget(display);auto* traceLayout=new QHBoxLayout(traceRow);traceLayout->setContentsMargins(0,0,0,0);traceLayout->setSpacing(6);
-    auto* flatRow=new QWidget(display);auto* flatLayout=new QHBoxLayout(flatRow);flatLayout->setContentsMargins(0,0,0,0);flatLayout->setSpacing(6);
-    m_flatView=new QCheckBox(tr("Flat 2D view"),flatRow);
-    m_flatView->setToolTip(tr("Show the material on a camera-facing plane instead of the 3D mesh, like Substance Painter's 2D view. The camera is locked square; only pan, zoom and environment spin apply."));
-    m_flatTiling=new QCheckBox(tr("Show repeats"),flatRow);
-    m_flatTiling->setToolTip(tr("Repeat the texture around the authored 0-1 tile so a seam shows up where the copies meet. 2D view only."));
-    m_flatTiling->setEnabled(false);
-    flatLayout->addWidget(m_flatView);flatLayout->addStretch();flatLayout->addWidget(m_flatTiling);
+    // Hidden backing checkboxes synchronized with the viewport top-right 3D/2D + Tile buttons.
+    m_flatView=new QCheckBox(display);m_flatView->hide();
+    m_flatTiling=new QCheckBox(display);m_flatTiling->setEnabled(false);m_flatTiling->hide();
     connect(m_flatView,&QCheckBox::toggled,this,[this](bool on){
         m_materialCanvas->setFlatView(on);
         m_shape->setEnabled(!on);
@@ -3691,18 +3815,42 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_traceFireflyEdit->setRange(1.0, 100.0); m_traceFireflyEdit->setDecimals(1); m_traceFireflyEdit->setSingleStep(1.0); m_traceFireflyEdit->setValue(20.0);
     m_traceFireflyEdit->setEnabled(false);
     m_traceFireflyEdit->setToolTip(tr("Clamps per-sample radiance spikes to reduce bright firefly noise."));
-    m_ground=new QCheckBox(tr("Show ground plane"),display);m_ground->setChecked(true);m_compare=new QCheckBox(tr("Compare with defaults (split view)"),display);m_compare->setToolTip(tr("Split the object between the current material and its default values."));
-    m_grid=new QCheckBox(tr("Ground grid with axis directions"),display);m_grid->setChecked(true);m_grid->setToolTip(tr("NifSkope-style grid on the ground: X axis red, Z axis blue, direction labels at the ends."));
-    displayForm->addRow(tr("Background"),m_background);displayForm->addRow(tr("Render mode"),m_debug);displayForm->addRow(tr("Material | map split"),m_debugSplit);displayForm->addRow(tr("Split left mode"),m_debugLeft);displayForm->addRow(tr("Anti-aliasing"),m_antiAliasing);displayForm->addRow(QString(),flatRow);displayForm->addRow(QString(),traceRow);displayForm->addRow(tr("Max bounces"),m_traceBouncesEdit);displayForm->addRow(tr("Max samples"),m_traceMaxSamplesEdit);displayForm->addRow(tr("Firefly clamp"),m_traceFireflyEdit);displayForm->addRow(QString(),bloomRow);displayForm->addRow(QString(),ssaoRow);displayForm->addRow(QString(),m_ground);displayForm->addRow(QString(),m_grid);displayForm->addRow(QString(),m_compare);
+    m_compare=new QCheckBox(display);m_compare->hide();
+
+    addHeading(displayForm,tr("Viewport"));
+    displayForm->addRow(tr("Background"),m_background);
+    m_backgroundBlur=new DragNumericEdit(display);m_backgroundBlur->setRange(0.0,1.0);m_backgroundBlur->setSingleStep(0.05);m_backgroundBlur->setDecimals(2);m_backgroundBlur->setDragSensitivity(0.02);m_backgroundBlur->setValue(0.0);
+    m_backgroundBlur->setToolTip(tr("Blur the HDRI skybox behind the model while keeping sharp surface reflections."));
+    displayForm->addRow(tr("Background blur"),m_backgroundBlur);
+    displayForm->addRow(tr("Anti-aliasing"),m_antiAliasing);
+    m_wireframeOverlay=new QCheckBox(tr("Wireframe overlay"),display);
+    m_wireframeOverlay->setToolTip(tr("Draw the mesh wireframe over the shaded preview."));
+    displayForm->addRow(QString(),m_wireframeOverlay);
+    auto* screenshotButton=new QPushButton(tr("Save Screenshot…"),display);
+    screenshotButton->setToolTip(tr("Save the current viewport render to a PNG, without the gizmo and overlays."));
+    displayForm->addRow(QString(),screenshotButton);
+
+    addHeading(displayForm,tr("Post-Processing"));
+    displayForm->addRow(tr("Exposure"),m_exposure);
+    displayForm->addRow(tr("Tonemap"),m_tonemap);
+    displayForm->addRow(QString(),bloomRow);
+    displayForm->addRow(QString(),ssaoRow);
+
+    addHeading(displayForm,tr("Split & Reference"));
+    displayForm->addRow(tr("Split divider"),m_debugSplit);
+    displayForm->addRow(tr("Split left mode"),m_debugLeft);
     auto* referenceRow=new QWidget(display);auto* referenceLayout=new QHBoxLayout(referenceRow);referenceLayout->setContentsMargins(0,0,0,0);referenceLayout->setSpacing(6);
     auto* referenceLoad=new QPushButton(tr("Load…"),referenceRow);referenceLoad->setToolTip(tr("Show a second read-only material beside this one with a synchronized camera. Lighting and environment are snapshotted when the reference loads."));
     auto* referenceClear=new QPushButton(tr("Clear"),referenceRow);referenceClear->setEnabled(false);
     m_referenceLabel=new QLabel(tr("None"),referenceRow);m_referenceLabel->setObjectName(QStringLiteral("Muted"));
     referenceLayout->addWidget(referenceLoad);referenceLayout->addWidget(referenceClear);referenceLayout->addWidget(m_referenceLabel,1);
     displayForm->addRow(tr("Reference"),referenceRow);
-    auto* screenshotButton=new QPushButton(tr("Save Screenshot…"),display);
-    screenshotButton->setToolTip(tr("Save the current viewport render to a PNG, without the gizmo and overlays."));
-    displayForm->addRow(QString(),screenshotButton);
+
+    addHeading(displayForm,tr("Path Tracing"));
+    displayForm->addRow(QString(),traceRow);
+    displayForm->addRow(tr("Max bounces"),m_traceBouncesEdit);
+    displayForm->addRow(tr("Max samples"),m_traceMaxSamplesEdit);
+    displayForm->addRow(tr("Firefly clamp"),m_traceFireflyEdit);
     connect(screenshotButton,&QPushButton::clicked,this,[this]{
         QSettings settings;
         const QString start=settings.value(QStringLiteral("Preview/screenshotDirectory"),settings.value(QStringLiteral("recentDirectory"))).toString();
@@ -3716,11 +3864,14 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     connect(referenceLoad,&QPushButton::clicked,this,[this,referenceClear]{
         QSettings settings;
         const QString start=settings.value(QStringLiteral("Preview/referenceDirectory"),settings.value(QStringLiteral("recentDirectory"))).toString();
-        const QString fileName=QFileDialog::getOpenFileName(this,tr("Load reference material"),start,tr("PBR materials (*.pbrm)"));
+        const QString fileName=QFileDialog::getOpenFileName(this,tr("Load reference material"),start,tr("PBR materials (*.pbrmsrc *.pbrm)"));
         if(fileName.isEmpty())return;
         QString error;
         Pbr::MaterialDocument reference;
-        if(!reference.load(fileName,&error)){QMessageBox::warning(this,tr("Reference material"),error);return;}
+        const bool loaded = fileName.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)
+            ? TexturePacker::loadSourceFile(fileName, &reference, nullptr, &error)
+            : reference.load(fileName, &error);
+        if(!loaded){QMessageBox::warning(this,tr("Reference material"),error);return;}
         settings.setValue(QStringLiteral("Preview/referenceDirectory"),QFileInfo(fileName).absolutePath());
         m_referenceDocument=reference;
         m_referenceCanvas->setShape(static_cast<PbrPreviewGL::Shape>(qMin(m_shape->currentIndex(),2)));
@@ -3769,7 +3920,8 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         for(DragNumericEdit* field:m_stateFields){QSignalBlocker blocker(field);field->setValue(0);field->setEnabled(true);}
         applyStateAmounts();
     });
-    tabs->addTab(wrapSettingsTab(states),tr("States"));
+    // Surface-state preview simulation is temporarily hidden until runtime state simulation is brought back.
+    states->hide();
     box->addWidget(tabs);
     layout->addWidget(m_controls);
 
@@ -3795,7 +3947,9 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         QSettings settings(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(settings);settings.setValue(QStringLiteral("PreviewCubemaps/activePath"),path);settings.sync();
         refreshDerivedEnvironmentLight(true);
     });
-    connect(m_projection,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setProjection(static_cast<PbrPreviewGL::Projection>(i));savePreviewSettings();});
+    connect(m_projection,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setProjection(static_cast<PbrPreviewGL::Projection>(i));m_fov->setEnabled(i==0);savePreviewSettings();});
+    connect(m_fov,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setFov(float(v));m_referenceCanvas->setFov(float(v));savePreviewSettings();});
+    connect(m_uvTiling,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setUvTiling(float(v));m_referenceCanvas->setUvTiling(float(v));savePreviewSettings();});
     connect(m_view,qOverload<int>(&QComboBox::activated),this,[this](int i){if(i>0)m_materialCanvas->setAxisView(static_cast<PbrPreviewGL::AxisView>(i-1));m_view->setCurrentIndex(0);});
     connect(frame,&QPushButton::clicked,m_materialCanvas,&PbrPreviewGL::frameObject);connect(reset,&QPushButton::clicked,m_materialCanvas,&PbrPreviewGL::resetView);
     connect(m_lightingPreset,qOverload<int>(&QComboBox::activated),this,[this](int index){if(index<m_lightingPreset->count()-1)applyLightingPreset(index);});
@@ -3819,7 +3973,9 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     auto updateShadows=[this]{m_shadowIntensity->setEnabled(m_shadows->isChecked());m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));savePreviewSettings();};
     connect(m_shadows,&QCheckBox::toggled,this,[updateShadows](bool){updateShadows();});connect(m_shadowIntensity,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[updateShadows](double){updateShadows();});
-    connect(m_background,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(i));savePreviewSettings();});
+    connect(m_background,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(i));m_backgroundBlur->setEnabled(i==0);savePreviewSettings();});
+    connect(m_backgroundBlur,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setBackgroundBlur(float(v));m_referenceCanvas->setBackgroundBlur(float(v));savePreviewSettings();});
+    connect(m_wireframeOverlay,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setWireframeOverlay(v);m_referenceCanvas->setWireframeOverlay(v);savePreviewSettings();});
     connect(m_debug,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->itemData(i).toInt()));savePreviewSettings();});
     connect(m_ground,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setGroundEnabled(v);savePreviewSettings();});connect(m_compare,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setComparisonEnabled(v);savePreviewSettings();});
     connect(m_grid,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setGridEnabled(v);m_referenceCanvas->setGridEnabled(v);savePreviewSettings();});
@@ -4097,8 +4253,13 @@ void MaterialPreviewWidget::refreshDerivedEnvironmentLight(bool enableShadows)
         // way back. Lift it to full rather than go dark.
         if(m_environmentIntensity->value()<=0.0)m_environmentIntensity->setValue(1);
         m_keyIntensity->setValue(0);m_keyYaw->setValue(light.yaw);m_keyPitch->setValue(light.pitch);m_keyColor->setColor(light.color);m_temperature->setCurrentIndex(-1);m_lightingPreset->setCurrentIndex(m_lightingPreset->count()-1);if(enableShadows)m_shadows->setChecked(true);
-        const float directionalWeight=std::clamp((light.intensity-1.0f)/7.0f,.2f,.85f);setDerivedLightingControls(true);m_materialCanvas->setDerivedEnvironmentShadow(true,directionalWeight);
-        m_materialCanvas->setLighting(0,m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));
+        const float directionalWeight=std::clamp((light.intensity-1.0f)/7.0f,.2f,.85f);
+        if(!wasActive||enableShadows){
+            setDerivedLightingControls(true);
+            m_materialCanvas->setDerivedEnvironmentShadow(true,directionalWeight);
+            m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));
+        }
+        m_materialCanvas->setLighting(0,m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));
     }else if(wasActive)restoreManualLight();else{setDerivedLightingControls(false);m_materialCanvas->setDerivedEnvironmentShadow(false,0);}
     m_applyingDerivedLight=false;savePreviewSettings();
 }
@@ -4162,24 +4323,95 @@ void MaterialPreviewWidget::loadPreviewSettings()
                                                  :QStringLiteral("Preview/flatView"),
         m_converterMode).toBool());
     m_flatTiling->setChecked(s.value(QStringLiteral("Preview/flatTiling"),false).toBool());
-    m_materialCanvas->setProjection(static_cast<PbrPreviewGL::Projection>(m_projection->currentIndex()));m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(m_background->currentIndex()));m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->currentData().toInt()));m_materialCanvas->setGroundEnabled(m_ground->isChecked());m_materialCanvas->setComparisonEnabled(m_compare->isChecked());m_materialCanvas->setUvSet(m_uvSet->currentIndex());
+    m_materialCanvas->setProjection(static_cast<PbrPreviewGL::Projection>(m_projection->currentIndex()));m_fov->setEnabled(m_projection->currentIndex()==0);
+    {QSignalBlocker fb(m_fov),ub(m_uvTiling),bb(m_backgroundBlur),wb(m_wireframeOverlay);
+     m_fov->setValue(s.value(QStringLiteral("Preview/fov"),45.0).toDouble());
+     m_uvTiling->setValue(s.value(QStringLiteral("Preview/uvTiling"),1.0).toDouble());
+     m_backgroundBlur->setValue(s.value(QStringLiteral("Preview/backgroundBlur"),0.0).toDouble());
+     m_wireframeOverlay->setChecked(s.value(QStringLiteral("Preview/wireframeOverlay"),false).toBool());}
+    m_backgroundBlur->setEnabled(m_background->currentIndex()==0);
+    m_materialCanvas->setFov(float(m_fov->value()));m_referenceCanvas->setFov(float(m_fov->value()));
+    m_materialCanvas->setUvTiling(float(m_uvTiling->value()));m_referenceCanvas->setUvTiling(float(m_uvTiling->value()));
+    m_materialCanvas->setBackgroundBlur(float(m_backgroundBlur->value()));m_referenceCanvas->setBackgroundBlur(float(m_backgroundBlur->value()));
+    m_materialCanvas->setWireframeOverlay(m_wireframeOverlay->isChecked());m_referenceCanvas->setWireframeOverlay(m_wireframeOverlay->isChecked());
+    m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(m_background->currentIndex()));m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->currentData().toInt()));m_materialCanvas->setGroundEnabled(m_ground->isChecked());m_materialCanvas->setComparisonEnabled(m_compare->isChecked());m_materialCanvas->setUvSet(m_uvSet->currentIndex());
     m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));reloadPreviewCubemaps();refreshMeshControls();if(needsSave)savePreviewSettings();
+}
+
+MaterialPreviewWidget::~MaterialPreviewWidget()
+{
+    if (m_saveSettingsTimer && m_saveSettingsTimer->isActive()) {
+        m_saveSettingsTimer->stop();
+        writePreviewSettingsNow();
+    }
 }
 
 void MaterialPreviewWidget::savePreviewSettings() const
 {
+    if (!m_saveSettingsTimer) {
+        auto* self = const_cast<MaterialPreviewWidget*>(this);
+        m_saveSettingsTimer = new QTimer(self);
+        m_saveSettingsTimer->setSingleShot(true);
+        QObject::connect(m_saveSettingsTimer, &QTimer::timeout, self, [self]{ self->writePreviewSettingsNow(); });
+    }
+    m_saveSettingsTimer->start(250);
+}
+
+void MaterialPreviewWidget::writePreviewSettingsNow() const
+{
     const bool preserveManual=m_manualLightStored&&m_deriveExrLighting->isChecked();
     QSettings s;s.setValue(QStringLiteral("Preview/settingsVersion"),1);s.setValue(QStringLiteral("Preview/shape"),m_shape->currentIndex());s.setValue(QStringLiteral("Preview/planeOrientation"),m_planeOrientation->currentIndex());s.setValue(QStringLiteral("Preview/twoSided"),m_twoSided->isChecked());s.setValue(m_converterMode?QStringLiteral("Preview/convProjection")
         :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoise"),m_traceDenoise->isChecked());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
+    s.setValue(QStringLiteral("Preview/fov"),m_fov->value());
+    s.setValue(QStringLiteral("Preview/uvTiling"),m_uvTiling->value());
+    s.setValue(QStringLiteral("Preview/backgroundBlur"),m_backgroundBlur->value());
+    s.setValue(QStringLiteral("Preview/wireframeOverlay"),m_wireframeOverlay->isChecked());
 }
 
 void MaterialPreviewWidget::reloadPreviewCubemaps()
 {
-    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);const QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),PreviewEnvironmentSettings::defaultEnvironmentPath()).toString();
-    const QString active=s.value(QStringLiteral("PreviewCubemaps/activePath"),defaultPath).toString();const QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();const QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
-    QSignalBlocker blocker(m_cubemap);m_cubemap->clear();m_cubemap->addItem(tr("Default — %1").arg(QFileInfo(defaultPath).fileName()),defaultPath);
-    for(int i=0;i<qMin(names.size(),paths.size());++i)m_cubemap->addItem(names[i],paths[i]);
-    int index=m_cubemap->findData(active);if(index<0)index=0;m_cubemap->setCurrentIndex(index);m_materialCanvas->setEnvironmentCubemap(m_cubemap->currentData().toString(),m_textureRoot);refreshDerivedEnvironmentLight(true);
+    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);
+    const QString bundledDefault=PreviewEnvironmentSettings::defaultEnvironmentPath();
+    QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),bundledDefault).toString();
+    if(defaultPath.compare(QLatin1String("Shared/Cubemaps/mipblur_DefaultOutside1.dds"),Qt::CaseInsensitive)==0
+       && QFile::exists(bundledDefault))
+        defaultPath=bundledDefault;
+    QString active=s.value(QStringLiteral("PreviewCubemaps/activePath"),defaultPath).toString();
+    if(QFileInfo(active).isAbsolute() && !QFile::exists(active))
+        active=defaultPath;
+    const QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();const QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
+    auto cleanEnvLabel = [](const QString& filePath) {
+        QString label = QFileInfo(filePath).completeBaseName();
+        label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]_HDR$")));
+        label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]$")));
+        return label;
+    };
+    QSignalBlocker blocker(m_cubemap);m_cubemap->clear();
+    QSet<QString> seenPaths;
+    auto addUnique = [&](const QString& label, const QString& rawPath) {
+        const QString clean = QDir::cleanPath(rawPath);
+        const QString key = clean.toLower();
+        if (seenPaths.contains(key)) return;
+        seenPaths.insert(key);
+        m_cubemap->addItem(label, clean);
+    };
+    addUnique(tr("Default — %1").arg(cleanEnvLabel(defaultPath)), defaultPath);
+    if (QFile::exists(bundledDefault)) {
+        const QDir envDir(QFileInfo(bundledDefault).absolutePath());
+        const QStringList bundled = envDir.entryList({QStringLiteral("*.exr"), QStringLiteral("*.hdr"), QStringLiteral("*.dds")}, QDir::Files, QDir::Name);
+        for (const QString& f : bundled) {
+            const QString full = envDir.filePath(f);
+            addUnique(cleanEnvLabel(full), full);
+        }
+    }
+    for(int i=0;i<qMin(names.size(),paths.size());++i) addUnique(names[i], paths[i]);
+    const QString activeNorm = QDir::cleanPath(active).toLower();
+    int index = -1;
+    for (int i = 0; i < m_cubemap->count(); ++i) {
+        if (m_cubemap->itemData(i).toString().toLower() == activeNorm) { index = i; break; }
+    }
+    if(index<0)index=0;
+    m_cubemap->setCurrentIndex(index);m_materialCanvas->setEnvironmentCubemap(m_cubemap->currentData().toString(),m_textureRoot);refreshDerivedEnvironmentLight(true);
 }
 
 void MaterialPreviewWidget::dragEnterEvent(QDragEnterEvent* event)
