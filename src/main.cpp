@@ -14,7 +14,11 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDialog>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLineEdit>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -2438,6 +2442,151 @@ int main(int argc, char* argv[])
             reportFile.write(report.join(QChar('\n')).toUtf8() + '\n');
         else ++failures;
         return failures ? 1 : 0;
+    }
+
+    // Preview-panel resets: the three tabs' Reset to Defaults buttons and the
+    // right-click "Reset to Default" on one field. Runs in a scratch settings
+    // scope seeded with non-default values, so the user's saved preview
+    // settings are never read or written. The default environment map's path is
+    // written to the data folder's preview-environments.ini; callers who care
+    // back that file up around the run.
+    const int resetIndex = application.arguments().indexOf(QStringLiteral("--reset-check"));
+    if (resetIndex >= 0 && resetIndex + 1 < application.arguments().size()) {
+        const QString reportPath = application.arguments().at(resetIndex + 1);
+        const QString realApp = QCoreApplication::applicationName();
+        struct RestoreSettingsScope {
+            QString name;
+            ~RestoreSettingsScope()
+            {
+                QSettings scratch;
+                scratch.clear();
+                scratch.sync();
+                QCoreApplication::setApplicationName(name);
+            }
+        } restoreSettingsScope{realApp};
+        QCoreApplication::setApplicationName(realApp + QStringLiteral("-HarnessScratch"));
+        {
+            QSettings seed;
+            seed.clear();
+            seed.setValue(QStringLiteral("Preview/settingsVersion"), 1);
+            seed.setValue(QStringLiteral("Preview/fov"), 70.0);
+            seed.setValue(QStringLiteral("Preview/uvTiling"), 3.0);
+            seed.setValue(QStringLiteral("Preview/grid"), false);
+            seed.setValue(QStringLiteral("Preview/objectRotationY"), 45.0);
+            seed.setValue(QStringLiteral("Preview/keyIntensity"), 9.0);
+            seed.setValue(QStringLiteral("Preview/keyYaw"), 10.0);
+            seed.setValue(QStringLiteral("Preview/deriveExrLighting"), false);
+            seed.setValue(QStringLiteral("Preview/environmentIntensity"), 2.5);
+            seed.setValue(QStringLiteral("Preview/fillEnabled"), true);
+            seed.setValue(QStringLiteral("Preview/fillIntensity"), 5.0);
+            seed.setValue(QStringLiteral("Preview/rimEnabled"), true);
+            seed.setValue(QStringLiteral("Preview/tonemap"), 0);
+            seed.setValue(QStringLiteral("Preview/exposure"), 2.0);
+            seed.setValue(QStringLiteral("Preview/bloomStrength"), 1.2);
+            seed.sync();
+        }
+        int failures = 0;
+        QStringList report;
+        const auto require = [&failures, &report](bool condition, const QString& what) {
+            report << QStringLiteral("%1: %2").arg(condition ? QStringLiteral("PASS") : QStringLiteral("FAIL"), what);
+            if (!condition) ++failures;
+        };
+        auto* preview = new MaterialPreviewWidget(nullptr, false);
+        preview->resize(1100, 900);
+        preview->show();
+        const auto fieldFor = [preview](const QString& label) -> QWidget* {
+            for (QFormLayout* form : preview->findChildren<QFormLayout*>()) {
+                for (int row = 0; row < form->rowCount(); ++row) {
+                    QLayoutItem* labelItem = form->itemAt(row, QFormLayout::LabelRole);
+                    QLayoutItem* fieldItem = form->itemAt(row, QFormLayout::FieldRole);
+                    auto* text = labelItem ? qobject_cast<QLabel*>(labelItem->widget()) : nullptr;
+                    if (text && fieldItem && fieldItem->widget() && text->text() == label)
+                        return fieldItem->widget();
+                }
+            }
+            return nullptr;
+        };
+        const auto spinValue = [](QWidget* w) {
+            auto* spin = qobject_cast<QDoubleSpinBox*>(w);
+            return spin ? spin->value() : -9999.0;
+        };
+
+        QTimer::singleShot(1500, preview, [&] {
+            QWidget* fov = fieldFor(QStringLiteral("Field of view"));
+            QWidget* tiling = fieldFor(QStringLiteral("UV tiling"));
+            require(fov && tiling, QStringLiteral("found the Field of view and UV tiling fields"));
+            require(spinValue(fov) == 70.0 && spinValue(tiling) == 3.0,
+                QStringLiteral("the seeded values loaded (fov %1, tiling %2)").arg(spinValue(fov)).arg(spinValue(tiling)));
+
+            // Right-click on the field's text box: the menu offers the one-field
+            // reset, the whole-tab reset and the usual edit actions.
+            QStringList menuItems;
+            if (QLineEdit* edit = fov ? fov->findChild<QLineEdit*>() : nullptr) {
+                QTimer::singleShot(300, preview, [&menuItems] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!menu) return;
+                    QAction* resetOne = nullptr;
+                    for (QAction* action : menu->actions()) {
+                        if (!action->isSeparator()) menuItems << action->text();
+                        if (action->text() == QObject::tr("Reset to Default")) resetOne = action;
+                    }
+                    if (resetOne) resetOne->trigger();
+                    menu->close();
+                });
+                QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(4, 4), edit->mapToGlobal(QPoint(4, 4)));
+                QApplication::sendEvent(edit, &event);
+            }
+            report << QStringLiteral("menu: %1").arg(menuItems.join(QStringLiteral(" | ")));
+            require(menuItems.value(0) == QStringLiteral("Reset to Default")
+                    && menuItems.value(1) == QStringLiteral("Reset All Scene Settings"),
+                QStringLiteral("the field's menu leads with Reset to Default, then Reset All Scene Settings"));
+            require(menuItems.size() > 4, QStringLiteral("the usual edit actions follow (%1 items)").arg(menuItems.size()));
+            require(spinValue(fov) == 45.0, QStringLiteral("Reset to Default put the field of view back to 45 (%1)").arg(spinValue(fov)));
+            require(spinValue(tiling) == 3.0, QStringLiteral("and left UV tiling alone (%1)").arg(spinValue(tiling)));
+
+            QList<QPushButton*> buttons;
+            for (QPushButton* button : preview->findChildren<QPushButton*>())
+                if (button->text() == QObject::tr("Reset to Defaults")) buttons << button;
+            require(buttons.size() == 3, QStringLiteral("one Reset to Defaults button on each of Scene, Lighting, Display (%1)").arg(buttons.size()));
+            for (QPushButton* button : buttons) button->click();
+
+            QTimer::singleShot(800, preview, [&] {
+                QSettings saved;
+                const auto savedValue = [&saved](const char* key) { return saved.value(QStringLiteral("Preview/") + QLatin1String(key)); };
+                const auto expect = [&](const char* key, const QVariant& want) {
+                    const QVariant got = savedValue(key);
+                    const bool same = want.typeId() == QMetaType::Bool ? got.toBool() == want.toBool()
+                                                                       : std::abs(got.toDouble() - want.toDouble()) < 1e-6;
+                    require(same, QStringLiteral("saved %1 = %2 (got %3)").arg(QLatin1String(key), want.toString(), got.toString()));
+                };
+                expect("fov", 45.0);
+                expect("uvTiling", 1.0);
+                expect("grid", true);
+                expect("objectRotationY", 0.0);
+                expect("environmentIntensity", 1.0);
+                expect("keyIntensity", 4.0);
+                expect("keyYaw", -35.0);
+                expect("keyPitch", 45.0);
+                expect("temperature", 5500);
+                expect("fillEnabled", false);
+                expect("fillIntensity", 1.5);
+                expect("rimEnabled", false);
+                expect("deriveExrLighting", true);
+                expect("tonemap", 2);
+                expect("exposure", 0.0);
+                expect("bloomStrength", 0.4);
+                report << QStringLiteral("deriving from the EXR after reset: %1").arg(savedValue("deriveExrLighting").toString());
+                report << QStringLiteral("Failures: %1").arg(failures);
+                QFile out(reportPath);
+                if (out.open(QIODevice::WriteOnly | QIODevice::Text))
+                    out.write(report.join(QChar('\n')).toUtf8() + '\n');
+                else
+                    ++failures;
+                preview->deleteLater();
+                QTimer::singleShot(200, &application, [&application, &failures] { application.exit(failures ? 1 : 0); });
+            });
+        });
+        return application.exec();
     }
 
     // Exercises the left-half view picker without driving the converter by

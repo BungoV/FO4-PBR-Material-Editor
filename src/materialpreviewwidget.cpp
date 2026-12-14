@@ -54,8 +54,92 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <QAbstractSpinBox>
+#include <QContextMenuEvent>
+#include <QMenu>
 
 namespace {
+
+// Right-click "Reset to Default" for preview-panel controls, plus "Reset All <tab>
+// Settings" for the tab the control sits on. Spin boxes keep their usual edit actions
+// below the reset entries. A filter with no per-control reset (the tab page itself, which
+// sees right-clicks on labels and empty space) offers only the tab reset.
+class ResetMenuFilter final : public QObject {
+public:
+    ResetMenuFilter(QObject* parent, std::function<void()> resetOne, QString tabResetLabel, std::function<void()> resetTab)
+        : QObject(parent), m_resetOne(std::move(resetOne)), m_tabResetLabel(std::move(tabResetLabel)), m_resetTab(std::move(resetTab)) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::ContextMenu)
+            return QObject::eventFilter(watched, event);
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget)
+            return false;
+        QMenu menu(widget);
+        if (m_resetOne)
+            menu.addAction(QObject::tr("Reset to Default"), m_resetOne);
+        if (m_resetTab)
+            menu.addAction(m_tabResetLabel, m_resetTab);
+        std::unique_ptr<QMenu> editMenu;
+        QLineEdit* edit = qobject_cast<QLineEdit*>(widget);
+        if (!edit) {
+            if (auto* spin = qobject_cast<QAbstractSpinBox*>(widget))
+                edit = spin->findChild<QLineEdit*>();
+        }
+        if (edit && m_resetOne) {
+            editMenu.reset(edit->createStandardContextMenu());
+            menu.addSeparator();
+            menu.addActions(editMenu->actions());
+        }
+        menu.exec(static_cast<QContextMenuEvent*>(event)->globalPos());
+        return true;
+    }
+
+private:
+    std::function<void()> m_resetOne;
+    QString m_tabResetLabel;
+    std::function<void()> m_resetTab;
+};
+
+// One tab's resets: each control with its own default, run in order for the whole tab.
+struct TabResets {
+    QString label;
+    std::vector<std::pair<QWidget*, std::function<void()>>> controls;
+    std::function<void()> before; // runs ahead of the controls (e.g. suppress derived-light side effects)
+    std::function<void()> after;  // runs after them (e.g. re-derive lighting, reset the camera)
+
+    void add(QWidget* control, std::function<void()> reset) { controls.emplace_back(control, std::move(reset)); }
+    void resetAll() const
+    {
+        if (before) before();
+        for (const auto& entry : controls) entry.second();
+        if (after) after();
+    }
+    // Hooks the right-click menus up and adds the visible button at the end of the form.
+    void install(QWidget* page, QFormLayout* form, const QString& buttonTooltip) const
+    {
+        auto shared = std::make_shared<TabResets>(*this);
+        const QString tabLabel = QObject::tr("Reset All %1 Settings").arg(label);
+        const auto resetTab = [shared] { shared->resetAll(); };
+        page->installEventFilter(new ResetMenuFilter(page, nullptr, tabLabel, resetTab));
+        for (const auto& entry : shared->controls) {
+            auto* filter = new ResetMenuFilter(entry.first, entry.second, tabLabel, resetTab);
+            entry.first->installEventFilter(filter);
+            for (QLineEdit* child : entry.first->findChildren<QLineEdit*>())
+                child->installEventFilter(filter);
+        }
+        auto* button = new QPushButton(QObject::tr("Reset to Defaults"), page);
+        button->setToolTip(buttonTooltip + QObject::tr("\nRight-click any setting to reset just that one."));
+        QObject::connect(button, &QPushButton::clicked, page, resetTab);
+        form->addRow(QString(), button);
+    }
+};
 
 void reportShaderFailure(const char* label, const QString& log)
 {
@@ -3733,6 +3817,26 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     connect(timeValue,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double seconds){m_materialCanvas->setTimeValue(seconds);});
     connect(timeSpeed,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this,timePause](double scale){m_materialCanvas->setTimePlayback(timePause->isChecked(),float(scale));});
+    {
+        // The model, its submeshes, the material layer and the landscape layer say WHAT is
+        // previewed rather than how; a reset leaves them alone.
+        TabResets r;r.label=tr("Scene");
+        r.add(m_planeOrientation,[this]{m_planeOrientation->setCurrentIndex(0);});
+        r.add(m_twoSided,[this]{m_twoSided->setChecked(true);});
+        r.add(m_uvTiling,[this]{m_uvTiling->setValue(1.0);});
+        r.add(m_ground,[this]{m_ground->setChecked(true);});
+        r.add(m_grid,[this]{m_grid->setChecked(true);});
+        r.add(m_projection,[this]{m_projection->setCurrentIndex(0);});
+        r.add(m_fov,[this]{m_fov->setValue(45.0);});
+        r.add(turntableSpeed,[turntableSpeed]{turntableSpeed->setValue(20);});
+        r.add(turntable,[turntable]{turntable->setChecked(false);});
+        for(DragNumericEdit* field:{m_objectRotationX,m_objectRotationY,m_objectRotationZ,m_objectPositionX,m_objectPositionY,m_objectPositionZ})
+            r.add(field,[field]{field->setValue(0.0);});
+        r.add(timeSpeed,[timeSpeed]{timeSpeed->setValue(1.0);});
+        r.add(timePause,[timePause]{timePause->setChecked(false);});
+        r.after=[this]{m_materialCanvas->resetView();};
+        r.install(scene,sceneForm,tr("Put the plane setup, UV tiling, stage, camera, object transform and animation back to their defaults, and reset the camera. The model and material layer stay as they are."));
+    }
     tabs->addTab(wrapSettingsTab(scene),tr("Scene"));
 
     auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(8,8,8,8);lightingForm->setVerticalSpacing(6);
@@ -3807,6 +3911,49 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     lightingForm->addRow(tr("Color"),m_rimColor);
     auto* rimDirField=new QWidget(lighting);auto* rimDirRow=new QHBoxLayout(rimDirField);rimDirRow->setContentsMargins(0,0,0,0);rimDirRow->setSpacing(6);rimDirRow->addWidget(new QLabel(tr("Azimuth"),rimDirField));rimDirRow->addWidget(m_rimYaw,1);rimDirRow->addWidget(new QLabel(tr("Elevation"),rimDirField));rimDirRow->addWidget(m_rimPitch,1);lightingForm->addRow(tr("Direction"),rimDirField);
 
+    {
+        // Fresh-install lighting: the default environment, lit by its own EXR when it has
+        // one, with the stock key rig (4, -35/45, 5500 K) underneath for when it does not.
+        TabResets r;r.label=tr("Lighting");
+        // Derived mode parks the key controls (disabled, intensity 0). Leave it first so the
+        // stock rig lands on live controls; the derive checkbox, reset last, then captures
+        // that rig as the manual light and hands the scene back to the EXR.
+        r.before=[this]{
+            m_applyingLightingPreset=true;
+            if(m_deriveExrLighting->isChecked()){m_deriveExrLightingPreferred=false;refreshDerivedEnvironmentLight(false);}
+        };
+        r.add(m_environmentIntensity,[this]{m_environmentIntensity->setValue(1.0);});
+        r.add(m_environmentYaw,[this]{m_environmentYaw->setValue(0.0);});
+        r.add(m_keyIntensity,[this]{m_keyIntensity->setValue(4.0);});
+        r.add(m_keyYaw,[this]{m_keyYaw->setValue(-35.0);});
+        r.add(m_keyPitch,[this]{m_keyPitch->setValue(45.0);});
+        r.add(m_temperature,[this]{const int i=m_temperature->findData(5500);if(i>=0)m_temperature->setCurrentIndex(i);m_keyColor->setColor(temperatureColor(5500));});
+        r.add(m_keyColor,[this]{m_keyColor->setColor(temperatureColor(m_temperature->currentIndex()>=0?m_temperature->currentData().toInt():5500));});
+        r.add(m_shadowIntensity,[this]{m_shadowIntensity->setValue(0.75);});
+        r.add(m_shadows,[this]{m_shadows->setChecked(true);});
+        r.add(m_fillIntensity,[this]{m_fillIntensity->setValue(1.5);});
+        r.add(m_fillColor,[this]{m_fillColor->setColor(QColor(QStringLiteral("#DCE8FF")));});
+        r.add(m_fillYaw,[this]{m_fillYaw->setValue(55.0);});
+        r.add(m_fillPitch,[this]{m_fillPitch->setValue(20.0);});
+        r.add(m_fillEnabled,[this]{m_fillEnabled->setChecked(false);});
+        r.add(m_rimIntensity,[this]{m_rimIntensity->setValue(2.5);});
+        r.add(m_rimColor,[this]{m_rimColor->setColor(QColor(QStringLiteral("#FFF0DC")));});
+        r.add(m_rimYaw,[this]{m_rimYaw->setValue(155.0);});
+        r.add(m_rimPitch,[this]{m_rimPitch->setValue(35.0);});
+        r.add(m_rimEnabled,[this]{m_rimEnabled->setChecked(false);});
+        r.add(m_cubemap,[this]{m_cubemap->setCurrentIndex(0);});
+        r.add(m_deriveExrLighting,[this]{m_deriveExrLighting->setChecked(true);});
+        r.after=[this]{
+            // The checkbox handler does nothing while it is disabled (no EXR to derive
+            // from); the preference still goes back to "derive" for the next EXR.
+            m_deriveExrLightingPreferred=true;
+            refreshDerivedEnvironmentLight(true);
+            m_applyingLightingPreset=false;
+            m_lightingPreset->setCurrentIndex(m_lightingPreset->count()-1);
+            savePreviewSettings();
+        };
+        r.install(lighting,lightingForm,tr("Put the environment, key, fill and rim lights and shadows back to their defaults: the default environment map, lit by its own EXR."));
+    }
     tabs->addTab(wrapSettingsTab(lighting),tr("Lighting"));
 
     auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(8,8,8,8);displayForm->setVerticalSpacing(6);
@@ -3939,32 +4086,31 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     displayForm->addRow(tr("Max bounces"),m_traceBouncesEdit);
     displayForm->addRow(tr("Max samples"),m_traceMaxSamplesEdit);
     displayForm->addRow(tr("Firefly clamp"),m_traceFireflyEdit);
-    auto* displayReset=new QPushButton(tr("Reset to Defaults"),display);
-    displayReset->setToolTip(tr("Put every setting on this tab back to its default. The reference material and the camera are not touched."));
-    displayForm->addRow(QString(),displayReset);
-    // Same defaults loadPreviewSettings() uses for a fresh install. Each control's own
-    // handler applies the value to the canvases and saves it, so no signals are blocked.
-    connect(displayReset,&QPushButton::clicked,this,[this]{
-        m_background->setCurrentIndex(0);
-        m_backgroundBlur->setValue(0.0);
-        m_antiAliasing->setCurrentIndex(m_antiAliasing->findData(4));
-        m_wireframeOverlay->setChecked(false);
-        m_exposure->setValue(0.0);
-        m_tonemap->setCurrentIndex(2);
-        m_bloomStrength->setValue(0.4);
-        m_glareFNumber->setValue(8.0);
-        m_glare->setChecked(false);
-        m_bloom->setChecked(true);
-        m_ssaoStrength->setValue(0.5);
-        m_ssao->setChecked(true);
-        m_debugSplit->setValue(m_converterMode?50.0:0.0);
-        m_debugLeft->setCurrentIndex(std::max(0,m_debugLeft->findData(int(PbrPreviewGL::DebugView::Shaded))));
-        m_traceBouncesEdit->setValue(4);
-        m_traceMaxSamplesEdit->setValue(512);
-        m_traceFireflyEdit->setValue(20.0);
-        m_traceDenoise->setChecked(true);
-        m_pathTrace->setChecked(false);
-    });
+    {
+        // Same defaults loadPreviewSettings() uses for a fresh install. Each control's own
+        // handler applies the value to the canvases and saves it, so no signals are blocked.
+        TabResets r;r.label=tr("Display");
+        r.add(m_background,[this]{m_background->setCurrentIndex(0);});
+        r.add(m_backgroundBlur,[this]{m_backgroundBlur->setValue(0.0);});
+        r.add(m_antiAliasing,[this]{m_antiAliasing->setCurrentIndex(m_antiAliasing->findData(4));});
+        r.add(m_wireframeOverlay,[this]{m_wireframeOverlay->setChecked(false);});
+        r.add(m_exposure,[this]{m_exposure->setValue(0.0);});
+        r.add(m_tonemap,[this]{m_tonemap->setCurrentIndex(2);});
+        r.add(m_bloomStrength,[this]{m_bloomStrength->setValue(0.4);});
+        r.add(m_glareFNumber,[this]{m_glareFNumber->setValue(8.0);});
+        r.add(m_glare,[this]{m_glare->setChecked(false);});
+        r.add(m_bloom,[this]{m_bloom->setChecked(true);});
+        r.add(m_ssaoStrength,[this]{m_ssaoStrength->setValue(0.5);});
+        r.add(m_ssao,[this]{m_ssao->setChecked(true);});
+        r.add(m_debugSplit,[this]{m_debugSplit->setValue(m_converterMode?50.0:0.0);});
+        r.add(m_debugLeft,[this]{m_debugLeft->setCurrentIndex(std::max(0,m_debugLeft->findData(int(PbrPreviewGL::DebugView::Shaded))));});
+        r.add(m_traceBouncesEdit,[this]{m_traceBouncesEdit->setValue(4);});
+        r.add(m_traceMaxSamplesEdit,[this]{m_traceMaxSamplesEdit->setValue(512);});
+        r.add(m_traceFireflyEdit,[this]{m_traceFireflyEdit->setValue(20.0);});
+        r.add(m_traceDenoise,[this]{m_traceDenoise->setChecked(true);});
+        r.add(m_pathTrace,[this]{m_pathTrace->setChecked(false);});
+        r.install(display,displayForm,tr("Put every setting on this tab back to its default. The reference material and the camera are not touched."));
+    }
     connect(screenshotButton,&QPushButton::clicked,this,[this]{
         QSettings settings;
         const QString start=settings.value(QStringLiteral("Preview/screenshotDirectory"),settings.value(QStringLiteral("recentDirectory"))).toString();
