@@ -564,6 +564,10 @@ int main(int argc, char* argv[])
         preview.setShape(PbrPreviewGL::Shape::Sphere);
         preview.setSyncTextureLoading(true);
         preview.setGroundEnabled(true);
+        // --tonemap N: 0 ACES, 1 AgX, 2 Reinhard, 3 Linear, 4 GT7 (Physical)
+        const int tonemapIndex = args.indexOf(QStringLiteral("--tonemap"));
+        if (tonemapIndex >= 0 && tonemapIndex + 1 < args.size())
+            preview.setTonemapOperator(args.at(tonemapIndex + 1).toInt());
         if (pathTraced) {
             preview.setPathTraced(true);
             preview.setPathTraceSettings(4, 48, 20.0f);

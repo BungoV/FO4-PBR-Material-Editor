@@ -180,6 +180,8 @@ float sampleShadow(float4 lightPos, float nDotL) {
     return lerp(1.0, lit, uEnvParams.z);
 }
 
+#include "gt7_tonemap.hlsli"
+
 float3 tonemap(float3 c, float exposure, int op) {
     c *= exp2(exposure);
     if (op == 0) {
@@ -197,6 +199,8 @@ float3 tonemap(float3 c, float exposure, int op) {
         return clamp(c, 0.0, 1.0);
     } else if (op == 2) {
         c = c / (c + 1.0);
+    } else if (op == 4) {
+        c = gt7ToneMapSdrLinear(c);
     } else {
         c = clamp(c, 0.0, 1.0);
     }

@@ -179,6 +179,8 @@ float3 thinFilmColor(float noV, float thickness, float ior) {
     return 0.5 + 0.5 * cos(6.2831853 * (float3(0.0, 0.333, 0.667) + phase));
 }
 
+#include "gt7_tonemap.hlsli"
+
 float3 tonemap(float3 c, float exposure, int op) {
     c *= exp2(exposure);
     if (op == 0) {
@@ -196,6 +198,8 @@ float3 tonemap(float3 c, float exposure, int op) {
         return clamp(c, 0.0, 1.0);
     } else if (op == 2) {
         c = c / (c + 1.0);
+    } else if (op == 4) {
+        c = gt7ToneMapSdrLinear(c);
     } else {
         c = clamp(c, 0.0, 1.0);
     }
