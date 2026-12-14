@@ -151,6 +151,8 @@ public:
     void setNodeOutputImage(const QImage& image);
     bool hasNodeOutput() const { return !m_nodeOutputImage.isNull(); }
     void setBloom(bool enabled, float strength);
+    void setGlare(bool enabled, float fNumber);
+    void setExposure(float ev);
     void setTonemapOperator(int op);
     void setTurntable(bool enabled, float degreesPerSecond);
     QImage captureScreenshot();
@@ -443,6 +445,8 @@ private:
     void dragDebugSplit(const QPointF& point);
     bool m_bloomEnabled = true;
     float m_bloomStrength = 0.4f;
+    bool m_glareEnabled = false;
+    float m_glareFNumber = 8.0f;
     int m_tonemapOperator = 2; // 0 ACES, 1 AgX, 2 Reinhard (legacy default), 3 None
     QTimer* m_turntableTimer = nullptr;
     float m_turntableSpeed = 20.0f;
@@ -711,6 +715,8 @@ private:
     DragNumericEdit* m_debugSplit = nullptr;
     QCheckBox* m_bloom = nullptr;
     DragNumericEdit* m_bloomStrength = nullptr;
+    QCheckBox* m_glare = nullptr;
+    DragNumericEdit* m_glareFNumber = nullptr;
     QCheckBox* m_ssao = nullptr;
     DragNumericEdit* m_ssaoStrength = nullptr;
     QCheckBox* m_pathTrace = nullptr;

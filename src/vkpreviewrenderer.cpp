@@ -1,5 +1,6 @@
 #include "vkpreviewrenderer.h"
 #include "previewenvironmentsettings.h"
+#include "glareweights.h"
 
 #include <QDir>
 #include <QFile>
@@ -114,6 +115,20 @@ struct PostBloomPushConstants {
     float threshold;
     float pad;
 };
+
+struct GlarePushConstants {
+    uint32_t outW;
+    uint32_t outH;
+    uint32_t srcW;
+    uint32_t srcH;
+    uint32_t mode;
+    float sigma;
+    int32_t tonemapOp;
+    uint32_t hasCoarser;
+    float weight[4];
+    float keep[4];
+};
+static_assert(sizeof(GlarePushConstants) == 64, "GlarePush layout must match glare.hlsl");
 
 struct PtPushConstants {
     float invViewProj[16];
@@ -230,9 +245,9 @@ bool VkPreviewRenderer::initialize(QString* error)
     // Descriptor pool + layouts
     std::vector<VkDescriptorPoolSize> poolSizes{
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8},
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 96},
-        {VK_DESCRIPTOR_TYPE_SAMPLER, 32},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 96 + 2 * kGlareSetCount},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 32 + kGlareSetCount},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24 + kGlareSetCount},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
     };
     if (ctx.supportsRayQuery()) {
@@ -240,7 +255,7 @@ bool VkPreviewRenderer::initialize(QString* error)
     }
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = 20;
+    poolInfo.maxSets = 20 + kGlareSetCount;
     poolInfo.poolSizeCount = uint32_t(poolSizes.size());
     poolInfo.pPoolSizes = poolSizes.data();
     if (vkCreateDescriptorPool(ctx.device(), &poolInfo, nullptr, &m_descriptorPool) != VK_SUCCESS) {
@@ -333,6 +348,20 @@ bool VkPreviewRenderer::initialize(QString* error)
     m_ssaoDescSet = sets[9];
     m_denoiseDescSet = sets[10];
     m_wireOverlayDescSet = sets[11];
+
+    // Physical glare pyramid sets (same 4-binding layout as bloom)
+    {
+        std::array<VkDescriptorSetLayout, kGlareSetCount> glareLayouts;
+        glareLayouts.fill(m_bloomDescLayout);
+        VkDescriptorSetAllocateInfo gAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_descriptorPool,
+                                           uint32_t(kGlareSetCount), glareLayouts.data()};
+        if (vkAllocateDescriptorSets(ctx.device(), &gAlloc, m_glareDescSets) != VK_SUCCESS) {
+            m_lastError = QStringLiteral("Failed to allocate glare descriptor sets.");
+            if (error) *error = m_lastError;
+            shutdown();
+            return false;
+        }
+    }
 
     // Optional Ray Query Path Tracer descriptor set layout + set
     if (ctx.supportsRayQuery()) {
@@ -488,6 +517,15 @@ bool VkPreviewRenderer::initialize(QString* error)
         shutdown();
         return false;
     }
+    VkPushConstantRange glarePcRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GlarePushConstants)};
+    VkPipelineLayoutCreateInfo glarePlInfo = bloomPlInfo;
+    glarePlInfo.pPushConstantRanges = &glarePcRange;
+    if (vkCreatePipelineLayout(ctx.device(), &glarePlInfo, nullptr, &m_glarePipelineLayout) != VK_SUCCESS) {
+        m_lastError = QStringLiteral("Failed to create glare pipeline layout.");
+        if (error) *error = m_lastError;
+        shutdown();
+        return false;
+    }
 
     if (m_ptDescLayout) {
         VkPushConstantRange ptPcRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PtPushConstants)};
@@ -554,6 +592,7 @@ void VkPreviewRenderer::shutdown()
         if (m_meshWirePipeline) { vkDestroyPipeline(dev, m_meshWirePipeline, nullptr); m_meshWirePipeline = VK_NULL_HANDLE; }
         if (m_gridPipeline) { vkDestroyPipeline(dev, m_gridPipeline, nullptr); m_gridPipeline = VK_NULL_HANDLE; }
         if (m_bloomPipeline) { vkDestroyPipeline(dev, m_bloomPipeline, nullptr); m_bloomPipeline = VK_NULL_HANDLE; }
+        if (m_glarePipeline) { vkDestroyPipeline(dev, m_glarePipeline, nullptr); m_glarePipeline = VK_NULL_HANDLE; }
         if (m_ptPipeline) { vkDestroyPipeline(dev, m_ptPipeline, nullptr); m_ptPipeline = VK_NULL_HANDLE; }
         if (m_pipelineCache) { vkDestroyPipelineCache(dev, m_pipelineCache, nullptr); m_pipelineCache = VK_NULL_HANDLE; }
         if (m_shadowFb) { vkDestroyFramebuffer(dev, m_shadowFb, nullptr); m_shadowFb = VK_NULL_HANDLE; }
@@ -564,6 +603,7 @@ void VkPreviewRenderer::shutdown()
         if (m_gridPipelineLayout) { vkDestroyPipelineLayout(dev, m_gridPipelineLayout, nullptr); m_gridPipelineLayout = VK_NULL_HANDLE; }
         if (m_shadowPipelineLayout) { vkDestroyPipelineLayout(dev, m_shadowPipelineLayout, nullptr); m_shadowPipelineLayout = VK_NULL_HANDLE; }
         if (m_bloomPipelineLayout) { vkDestroyPipelineLayout(dev, m_bloomPipelineLayout, nullptr); m_bloomPipelineLayout = VK_NULL_HANDLE; }
+        if (m_glarePipelineLayout) { vkDestroyPipelineLayout(dev, m_glarePipelineLayout, nullptr); m_glarePipelineLayout = VK_NULL_HANDLE; }
         if (m_ptPipelineLayout) { vkDestroyPipelineLayout(dev, m_ptPipelineLayout, nullptr); m_ptPipelineLayout = VK_NULL_HANDLE; }
         if (m_meshDescLayout) { vkDestroyDescriptorSetLayout(dev, m_meshDescLayout, nullptr); m_meshDescLayout = VK_NULL_HANDLE; }
         if (m_bgDescLayout) { vkDestroyDescriptorSetLayout(dev, m_bgDescLayout, nullptr); m_bgDescLayout = VK_NULL_HANDLE; }
@@ -767,24 +807,26 @@ bool VkPreviewRenderer::prefilterEnvironment(QString* error)
     return ok;
 }
 
-bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkSampleCountFlagBits samples)
+bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkSampleCountFlagBits samples, bool hdr)
 {
     VkContext& ctx = VkContext::shared();
     VkDevice dev = ctx.device();
     width = std::max(16u, width);
     height = std::max(16u, height);
-    if (m_mainFb && m_rtWidth == width && m_rtHeight == height && m_rtSamples == samples)
+    if (m_mainFb && m_rtWidth == width && m_rtHeight == height && m_rtSamples == samples && m_rtHdr == hdr)
         return true;
 
     vkDeviceWaitIdle(dev);
     destroyRenderTargets();
 
     const bool msaa = samples != VK_SAMPLE_COUNT_1_BIT;
-    if (m_mainRenderPass == VK_NULL_HANDLE || m_mainRenderPassSamples != samples) {
+    // Physical glare needs the scene before the tonemap: an RGBA16F target holding exposed linear light.
+    const VkFormat sceneFormat = hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    if (m_mainRenderPass == VK_NULL_HANDLE || m_mainRenderPassSamples != samples || m_mainRenderPassHdr != hdr) {
         if (m_mainRenderPass) { vkDestroyRenderPass(dev, m_mainRenderPass, nullptr); m_mainRenderPass = VK_NULL_HANDLE; }
         std::vector<VkAttachmentDescription> atts;
         VkAttachmentDescription colorAtt{};
-        colorAtt.format = VK_FORMAT_R8G8B8A8_UNORM;
+        colorAtt.format = sceneFormat;
         colorAtt.samples = samples;
         colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         colorAtt.storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
@@ -807,7 +849,7 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
 
         if (msaa) {
             VkAttachmentDescription resolveAtt{};
-            resolveAtt.format = VK_FORMAT_R8G8B8A8_UNORM;
+            resolveAtt.format = sceneFormat;
             resolveAtt.samples = VK_SAMPLE_COUNT_1_BIT;
             resolveAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             resolveAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -852,15 +894,16 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
         rpInfo.pDependencies = deps.data();
         if (vkCreateRenderPass(dev, &rpInfo, nullptr, &m_mainRenderPass) != VK_SUCCESS) return false;
         m_mainRenderPassSamples = samples;
+        m_mainRenderPassHdr = hdr;
     }
 
     if (msaa) {
-        if (!ctx.createImage(width, height, 1, 1, samples, VK_FORMAT_R8G8B8A8_UNORM,
+        if (!ctx.createImage(width, height, 1, 1, samples, sceneFormat,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                              0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_msaaColor))
             return false;
     }
-    if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R8G8B8A8_UNORM,
+    if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, sceneFormat,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                          0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_resolveColor))
         return false;
@@ -879,7 +922,8 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                          0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_bloomB))
         return false;
-    if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R8G8B8A8_UNORM,
+    // SSAO output feeds the glare pass in HDR mode, so it keeps the scene format.
+    if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, sceneFormat,
                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ssaoOut))
         return false;
@@ -905,6 +949,18 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
         if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
                              VK_IMAGE_USAGE_STORAGE_BIT,
                              0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptAccum))
+            return false;
+    }
+    for (int k = 0; k < kGlareLevels; ++k) {
+        const uint32_t gw = std::max(1u, width >> (k + 1));
+        const uint32_t gh = std::max(1u, height >> (k + 1));
+        if (!ctx.createImage(gw, gh, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R16G16B16A16_SFLOAT,
+                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                             0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_glareA[k]))
+            return false;
+        if (!ctx.createImage(gw, gh, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R16G16B16A16_SFLOAT,
+                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                             0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_glareB[k]))
             return false;
     }
     m_bloomDescDirty = true;
@@ -935,6 +991,7 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
     m_rtWidth = width;
     m_rtHeight = height;
     m_rtSamples = samples;
+    m_rtHdr = hdr;
     return true;
 }
 
@@ -953,6 +1010,10 @@ void VkPreviewRenderer::destroyRenderTargets()
     ctx.destroyImage(m_postOut);
     ctx.destroyImage(m_sceneDepth);
     ctx.destroyImage(m_ptAccum);
+    for (int k = 0; k < kGlareLevels; ++k) {
+        ctx.destroyImage(m_glareA[k]);
+        ctx.destroyImage(m_glareB[k]);
+    }
     ctx.destroyBuffer(m_readbackStaging);
     m_rtWidth = m_rtHeight = 0;
 }
@@ -970,6 +1031,7 @@ bool VkPreviewRenderer::createPipelines(QString* error)
     if (m_meshWirePipeline) { vkDestroyPipeline(dev, m_meshWirePipeline, nullptr); m_meshWirePipeline = VK_NULL_HANDLE; }
     if (m_gridPipeline) { vkDestroyPipeline(dev, m_gridPipeline, nullptr); m_gridPipeline = VK_NULL_HANDLE; }
     if (m_bloomPipeline) { vkDestroyPipeline(dev, m_bloomPipeline, nullptr); m_bloomPipeline = VK_NULL_HANDLE; }
+    if (m_glarePipeline) { vkDestroyPipeline(dev, m_glarePipeline, nullptr); m_glarePipeline = VK_NULL_HANDLE; }
     if (m_ptPipeline) { vkDestroyPipeline(dev, m_ptPipeline, nullptr); m_ptPipeline = VK_NULL_HANDLE; }
 
     VkShaderModule shadowVs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/shadow.vert.spv"), error);
@@ -1177,6 +1239,19 @@ bool VkPreviewRenderer::createPipelines(QString* error)
         vkCreateComputePipelines(dev, m_pipelineCache, 1, &cpInfo, nullptr, &m_bloomPipeline);
         vkDestroyShaderModule(dev, bloomCs, nullptr);
     }
+    if (m_glarePipelineLayout) {
+        if (VkShaderModule glareCs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/glare.comp.spv"), nullptr)) {
+            VkComputePipelineCreateInfo cpInfo{};
+            cpInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            cpInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            cpInfo.stage.module = glareCs;
+            cpInfo.stage.pName = "CSMain";
+            cpInfo.layout = m_glarePipelineLayout;
+            vkCreateComputePipelines(dev, m_pipelineCache, 1, &cpInfo, nullptr, &m_glarePipeline);
+            vkDestroyShaderModule(dev, glareCs, nullptr);
+        }
+    }
 
     // 6. Hardware Vulkan Ray Query Path Tracer compute pipeline
     if (ctx.supportsRayQuery() && m_ptPipelineLayout) {
@@ -1193,6 +1268,7 @@ bool VkPreviewRenderer::createPipelines(QString* error)
         }
     }
     m_pipelineSamples = m_mainRenderPassSamples;
+    m_pipelineHdr = m_mainRenderPassHdr;
     return true;
 }
 
@@ -1355,11 +1431,22 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
     VkDevice dev = ctx.device();
 
     const VkSampleCountFlagBits samples = clampSampleCount(params.msaaSamples, ctx.maxMsaaSamples());
-    if (!ensureRenderTargets(uint32_t(std::max(16, params.width)), uint32_t(std::max(16, params.height)), samples))
+    const uint32_t targetW = uint32_t(std::max(16, params.width));
+    const uint32_t targetH = uint32_t(std::max(16, params.height));
+    // Physical glare renders the scene to an HDR target (exposed linear light) and tone maps in the glare composite.
+    bool glareActive = params.bloomEnabled && params.glareEnabled && m_glarePipelineLayout != VK_NULL_HANDLE;
+    if (!ensureRenderTargets(targetW, targetH, samples, glareActive))
         return {};
-    if (m_pipelineSamples != m_mainRenderPassSamples) {
+    if (m_pipelineSamples != m_mainRenderPassSamples || m_pipelineHdr != m_mainRenderPassHdr) {
         if (!createPipelines(&m_lastError)) return {};
     }
+    if (glareActive && m_glarePipeline == VK_NULL_HANDLE) {
+        // No glare pipeline: fall back to the display-referred RGBA8 path rather than read back raw HDR.
+        glareActive = false;
+        if (!ensureRenderTargets(targetW, targetH, samples, false)) return {};
+        if (m_pipelineHdr != m_mainRenderPassHdr && !createPipelines(&m_lastError)) return {};
+    }
+    const int baseTonemapOp = std::clamp(int(params.uniforms.uFlags1[3] + 0.5f), 0, 7);
 
     // Update descriptors if any texture or environment changed
     if (m_meshDescDirty) {
@@ -1436,6 +1523,20 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         bindBloom(m_bloomSsaoDescSets[1], m_ssaoOut.view,  m_bloomA.view,       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_postOut.view);
         bindBloom(m_ssaoDescSet,      m_resolveColor.view, m_sceneDepth.view,   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, m_ssaoOut.view);
         bindBloom(m_denoiseDescSet,   m_postOut.view,      m_postOut.view,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_ssaoOut.view);
+        if (m_glareA[0].view) {
+            constexpr VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            bindBloom(m_glareDescSets[0], m_resolveColor.view, m_resolveColor.view, ro, m_glareA[0].view);
+            bindBloom(m_glareDescSets[6], m_ssaoOut.view, m_ssaoOut.view, ro, m_glareA[0].view);
+            for (int k = 1; k < kGlareLevels; ++k)
+                bindBloom(m_glareDescSets[k], m_glareA[k - 1].view, m_glareA[k - 1].view, ro, m_glareA[k].view);
+            for (int k = 0; k < kGlareLevels; ++k) {
+                bindBloom(m_glareDescSets[7 + k], m_glareA[k].view, m_glareA[k].view, ro, m_glareB[k].view);
+                const VkImageView coarser = (k + 1 < kGlareLevels) ? m_glareA[k + 1].view : m_glareB[k].view;
+                bindBloom(m_glareDescSets[13 + k], m_glareB[k].view, coarser, ro, m_glareA[k].view);
+            }
+            bindBloom(m_glareDescSets[19], m_resolveColor.view, m_glareA[0].view, ro, m_postOut.view);
+            bindBloom(m_glareDescSets[20], m_ssaoOut.view, m_glareA[0].view, ro, m_postOut.view);
+        }
         m_bloomDescDirty = false;
     }
     const bool wantPrefilterBg = (params.backgroundBlur > 0.001f && m_envPrefilter.view != VK_NULL_HANDLE);
@@ -1459,6 +1560,9 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
     ubo.uEnvParams[1] = float(kPrefilterMips - 1);
     ubo.uViewportSize[0] = float(m_rtWidth);
     ubo.uViewportSize[1] = float(m_rtHeight);
+    // HDR mode: tonemap op + TONEMAP_HDR_OFFSET (8) tells the shaders to output exposed linear light.
+    // The ground and wireframe-overlay UBOs below are copies of this one, so they inherit it.
+    if (glareActive) ubo.uFlags1[3] = float(baseTonemapOp + 8);
     std::memcpy(m_uniformBuffer.mapped, &ubo, sizeof(ubo));
 
     if (params.wireframeOverlay && !params.wireframe && m_wireOverlayUbo.mapped) {
@@ -1620,6 +1724,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             GridPushConstants gpc{};
             copyMat4(gpc.mvp, params.viewProj);
             gpc.useConstantColor = 0u;
+            gpc.pad0 = glareActive ? uint32_t(baseTonemapOp + 1) : 0u; // grid colours are display values: invert the curve
             vkCmdPushConstants(cmd, m_gridPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(gpc), &gpc);
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_gridVbo.buffer, &off);
@@ -1629,18 +1734,18 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         vkCmdEndRenderPass(cmd);
 
         VkImage readbackImg = m_resolveColor.image;
-        const bool doBloom = params.bloomEnabled && params.bloomStrength > 0.001f && m_bloomPipeline != VK_NULL_HANDLE;
+        const bool doBloom = !glareActive && params.bloomEnabled && params.bloomStrength > 0.001f && m_bloomPipeline != VK_NULL_HANDLE;
         if (doSsao) {
             VkContext::transitionImageLayout(cmd, m_resolveColor.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
             VkContext::transitionImageLayout(cmd, m_ssaoOut.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bloomPipeline);
             const float isOrtho = (std::abs(params.viewProj(3, 3) - 1.0f) < 1e-3f && std::abs(params.viewProj(3, 2)) < 1e-3f) ? 1.0f : 0.0f;
-            PostBloomPushConstants spc{m_rtWidth, m_rtHeight, m_rtWidth, m_rtHeight, 4u, params.ssaoStrength, 0.0f, isOrtho};
+            PostBloomPushConstants spc{m_rtWidth, m_rtHeight, m_rtWidth, m_rtHeight, 4u, params.ssaoStrength, glareActive ? 1.0f : 0.0f, isOrtho};
             vkCmdPushConstants(cmd, m_bloomPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(spc), &spc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bloomPipelineLayout, 0, 1, &m_ssaoDescSet, 0, nullptr);
             vkCmdDispatch(cmd, (m_rtWidth + 7) / 8, (m_rtHeight + 7) / 8, 1);
             VkContext::transitionImageLayout(cmd, m_ssaoOut.image, VK_IMAGE_LAYOUT_GENERAL,
-                                             doBloom ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                             (doBloom || glareActive) ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                              VK_IMAGE_ASPECT_COLOR_BIT);
             readbackImg = m_ssaoOut.image;
         }
@@ -1685,6 +1790,56 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                                     doSsao ? &m_bloomSsaoDescSets[1] : &m_bloomDescSets[3], 0, nullptr);
             vkCmdDispatch(cmd, (m_rtWidth + 7) / 8, (m_rtHeight + 7) / 8, 1);
 
+            VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            readbackImg = m_postOut.image;
+        }
+
+        if (glareActive) {
+            // Physical glare: Airy PSF of the given f-number as 6 Gaussian bands on a half-res pyramid,
+            // energy-conserving (keep + sum of weights = 1), then the tonemap curve. See src/glareweights.h.
+            const Glare::Bands bands = Glare::computeBands(std::clamp(params.glareFNumber, 1.0f, 32.0f), Glare::kGlarePixelPitchUm);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_glarePipeline);
+            const auto toRead = [&](VkImage img) {
+                VkContext::transitionImageLayout(cmd, img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            };
+            const auto toWrite = [&](VkImage img, VkImageLayout from) {
+                VkContext::transitionImageLayout(cmd, img, from, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            };
+            const auto dispatch = [&](VkDescriptorSet set, uint32_t ow, uint32_t oh, uint32_t sw, uint32_t sh,
+                                      uint32_t mode, float sigma, uint32_t hasCoarser, const float* w) {
+                GlarePushConstants gp{ow, oh, sw, sh, mode, sigma, int32_t(baseTonemapOp), hasCoarser,
+                                      {0.0f, 0.0f, 0.0f, 0.0f}, {bands.keep[0], bands.keep[1], bands.keep[2], 1.0f}};
+                if (w) { gp.weight[0] = w[0]; gp.weight[1] = w[1]; gp.weight[2] = w[2]; }
+                vkCmdPushConstants(cmd, m_glarePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(gp), &gp);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_glarePipelineLayout, 0, 1, &set, 0, nullptr);
+                vkCmdDispatch(cmd, (ow + 7) / 8, (oh + 7) / 8, 1);
+            };
+            if (!doSsao)
+                VkContext::transitionImageLayout(cmd, m_resolveColor.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+
+            // Downsample chain: scene -> level 1 -> ... -> level 6
+            for (int k = 0; k < kGlareLevels; ++k) {
+                const uint32_t sw = k == 0 ? m_rtWidth : m_glareA[k - 1].width;
+                const uint32_t sh = k == 0 ? m_rtHeight : m_glareA[k - 1].height;
+                toWrite(m_glareA[k].image, VK_IMAGE_LAYOUT_UNDEFINED);
+                dispatch(k == 0 && doSsao ? m_glareDescSets[6] : m_glareDescSets[k], m_glareA[k].width, m_glareA[k].height, sw, sh, 0u, 0.0f, 0u, nullptr);
+                toRead(m_glareA[k].image);
+            }
+            // Coarsest to finest: band k = Gaussian blur at level k+1, summed with the bands below it.
+            for (int k = kGlareLevels - 1; k >= 0; --k) {
+                const uint32_t gw = m_glareA[k].width, gh = m_glareA[k].height;
+                toWrite(m_glareB[k].image, VK_IMAGE_LAYOUT_UNDEFINED);
+                dispatch(m_glareDescSets[7 + k], gw, gh, gw, gh, 1u, bands.levelSigma[k], 0u, nullptr);
+                toRead(m_glareB[k].image);
+                toWrite(m_glareA[k].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                dispatch(m_glareDescSets[13 + k], gw, gh, gw, gh, 2u, bands.levelSigma[k],
+                         k + 1 < kGlareLevels ? 1u : 0u, bands.weight[k]);
+                toRead(m_glareA[k].image);
+            }
+            // Composite: curve(scene * keep + glare) -> postOut (display RGBA8)
+            toWrite(m_postOut.image, VK_IMAGE_LAYOUT_UNDEFINED);
+            dispatch(doSsao ? m_glareDescSets[20] : m_glareDescSets[19], m_rtWidth, m_rtHeight,
+                     m_glareA[0].width, m_glareA[0].height, 3u, 0.0f, 0u, nullptr);
             VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
             readbackImg = m_postOut.image;
         }

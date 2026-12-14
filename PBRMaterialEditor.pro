@@ -83,6 +83,7 @@ HEADERS += \
     src/previewmesh.h \
     src/vkcontext.h \
     src/vkpreviewrenderer.h \
+    src/glareweights.h \
     src/materialpreviewwidget.h \
     src/mainwindow.h \
     src/mainwindow_detail.h

@@ -116,6 +116,10 @@ public:
         bool wireframeOverlay = false;
         bool bloomEnabled = false;
         float bloomStrength = 0.4f;
+        // Physical glare (Fraunhofer/Airy PSF at this f-number), applied to HDR before the
+        // tonemap. Takes the place of the classic bloom when on; raster frames only.
+        bool glareEnabled = false;
+        float glareFNumber = 8.0f;
         bool ssaoEnabled = false;
         float ssaoStrength = 0.5f;
         QMatrix4x4 model;
@@ -135,7 +139,7 @@ private:
     bool createPipelines(QString* error);
     bool generateBrdfLut(QString* error);
     bool prefilterEnvironment(QString* error);
-    bool ensureRenderTargets(uint32_t width, uint32_t height, VkSampleCountFlagBits samples);
+    bool ensureRenderTargets(uint32_t width, uint32_t height, VkSampleCountFlagBits samples, bool hdr = false);
     void destroyRenderTargets();
     bool createDefaultGrid();
     bool createGroundPlane();
@@ -164,6 +168,11 @@ private:
     VkDescriptorSet m_bloomSsaoDescSets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet m_ssaoDescSet = VK_NULL_HANDLE;
     VkDescriptorSet m_denoiseDescSet = VK_NULL_HANDLE;
+    // Glare pyramid sets: [0..5] downsample into level k+1 ([0] from the resolve, [6] its from-SSAO twin),
+    // [7..12] blur H at level k+1, [13..18] blur V + accumulate at level k+1, [19]/[20] composite (resolve / SSAO).
+    static constexpr int kGlareLevels = 6;
+    static constexpr int kGlareSetCount = 21;
+    VkDescriptorSet m_glareDescSets[kGlareSetCount] = {};
     VkDescriptorSetLayout m_ptDescLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_ptDescSet = VK_NULL_HANDLE;
 
@@ -172,12 +181,15 @@ private:
     VkPipelineLayout m_gridPipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_shadowPipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_bloomPipelineLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_glarePipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_ptPipelineLayout = VK_NULL_HANDLE;
 
     VkRenderPass m_shadowRenderPass = VK_NULL_HANDLE;
     VkRenderPass m_mainRenderPass = VK_NULL_HANDLE;
     VkSampleCountFlagBits m_mainRenderPassSamples = VK_SAMPLE_COUNT_1_BIT;
     VkSampleCountFlagBits m_pipelineSamples = VK_SAMPLE_COUNT_1_BIT;
+    bool m_mainRenderPassHdr = false; // RGBA16F scene target for physical glare
+    bool m_pipelineHdr = false;
 
     VkPipeline m_shadowPipeline = VK_NULL_HANDLE;
     VkPipeline m_bgPipeline = VK_NULL_HANDLE;
@@ -189,6 +201,7 @@ private:
     VkPipeline m_meshWirePipeline = VK_NULL_HANDLE;
     VkPipeline m_gridPipeline = VK_NULL_HANDLE;
     VkPipeline m_bloomPipeline = VK_NULL_HANDLE;
+    VkPipeline m_glarePipeline = VK_NULL_HANDLE;
     VkPipeline m_ptPipeline = VK_NULL_HANDLE;
 
     // Shadow map (2048x2048 D32F)
@@ -205,12 +218,15 @@ private:
     VkImageHandle m_postOut;
     VkImageHandle m_sceneDepth;
     VkImageHandle m_ptAccum;
+    VkImageHandle m_glareA[kGlareLevels]; // level k+1: downsampled scene, then the accumulated glare
+    VkImageHandle m_glareB[kGlareLevels]; // level k+1: horizontal blur scratch
     VkFramebuffer m_mainFb = VK_NULL_HANDLE;
     VkFramebuffer m_sceneDepthFb = VK_NULL_HANDLE;
     VkBufferHandle m_readbackStaging;
     uint32_t m_rtWidth = 0;
     uint32_t m_rtHeight = 0;
     VkSampleCountFlagBits m_rtSamples = VK_SAMPLE_COUNT_1_BIT;
+    bool m_rtHdr = false;
     bool m_bloomDescDirty = true;
     bool m_ptDescDirty = true;
 

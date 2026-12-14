@@ -568,7 +568,15 @@ int main(int argc, char* argv[])
         const int tonemapIndex = args.indexOf(QStringLiteral("--tonemap"));
         if (tonemapIndex >= 0 && tonemapIndex + 1 < args.size())
             preview.setTonemapOperator(args.at(tonemapIndex + 1).toInt());
-        if (pathTraced) {
+        // --exposure EV, --glare F (physical glare at f/F), --no-bloom (no bloom or glare)
+        const int exposureIndex = args.indexOf(QStringLiteral("--exposure"));
+        if (exposureIndex >= 0 && exposureIndex + 1 < args.size())
+            preview.setExposure(args.at(exposureIndex + 1).toFloat());
+        const int glareIndex = args.indexOf(QStringLiteral("--glare"));
+        if (glareIndex >= 0 && glareIndex + 1 < args.size())
+            preview.setGlare(true, args.at(glareIndex + 1).toFloat());
+        if (args.contains(QStringLiteral("--no-bloom")))
+            preview.setBloom(false, 0.4f);        if (pathTraced) {
             preview.setPathTraced(true);
             preview.setPathTraceSettings(4, 48, 20.0f);
             preview.setTraceDenoise(true);

@@ -18,6 +18,7 @@
         <file>shaders/vk/pbr_mesh.vert.spv</file>
         <file>shaders/vk/pbr_mesh.frag.spv</file>
         <file>shaders/vk/post_bloom.comp.spv</file>
+        <file>shaders/vk/glare.comp.spv</file>
         <file>shaders/vk/pathtrace_rq.comp.spv</file>
     </qresource>
 </RCC>

@@ -180,32 +180,7 @@ float sampleShadow(float4 lightPos, float nDotL) {
     return lerp(1.0, lit, uEnvParams.z);
 }
 
-#include "gt7_tonemap.hlsli"
-
-float3 tonemap(float3 c, float exposure, int op) {
-    c *= exp2(exposure);
-    if (op == 0) {
-        c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
-    } else if (op == 1) {
-        float3x3 m = float3x3(
-            0.84247906, 0.07843360, 0.07922375,
-            0.04232824, 0.87846864, 0.07916613,
-            0.04237565, 0.07843360, 0.87914297);
-        c = mul(m, max(c, 1e-6));
-        c = clamp((log2(c) + 12.47393) / 16.5, 0.0, 1.0);
-        float3 x2 = c * c;
-        float3 x4 = x2 * x2;
-        c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-        return clamp(c, 0.0, 1.0);
-    } else if (op == 2) {
-        c = c / (c + 1.0);
-    } else if (op == 4) {
-        c = gt7ToneMapSdrLinear(c);
-    } else {
-        c = clamp(c, 0.0, 1.0);
-    }
-    return pow(max(c, 0.0), 1.0 / 2.2);
-}
+#include "tonemap_ops.hlsli"
 
 float sampleHeightVal(float2 uv, int hFlags) {
     float4 hs = ((hFlags & 1) != 0) ? uNormalTex.SampleLevel(uLinearWrap, uv, 0.0)
@@ -273,7 +248,7 @@ float applyAddress1D(float c, int mode, out bool outOfBorder) {
 
 float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     if (uPreviewExtra.y > 0.5)
-        return float4(0.86, 0.90, 0.96, 0.42);
+        return float4(displayToTarget(float3(0.86, 0.90, 0.96), int(uFlags1.w + 0.5)), 0.42);
     float3 geomN = normalize(input.worldN);
     if (!isFrontFace) geomN = -geomN;
     float3 T = normalize(input.worldT);
@@ -712,14 +687,19 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     // Emission tinted by coat transmittance (OpenPBR A5)
     color += emissive * coatEmissionTransmittance;
 
-    float3 tmCol = tonemap(color, uCameraPos.w, int(uFlags1.w + 0.5));
+    const int tmOp = int(uFlags1.w + 0.5);
+    float3 tmCol = tonemap(color, uCameraPos.w, tmOp);
     if (alphaMode == 3) {
         // Premultiplied: body premultiplied by opacity, preserving bright highlights
         return float4(tmCol * opacity, opacity);
     }
     if (alphaMode == 5) {
-        // Multiply: lerp from neutral white (1.0) toward surface color by opacity
-        return float4(lerp(float3(1.0, 1.0, 1.0), tmCol, opacity), 1.0);
+        // Multiply: lerp from neutral white (1.0) toward surface color by opacity.
+        // On the glare HDR target the factor multiplies linear light, so use the display colour linearised.
+        float3 mulCol = tmOp >= TONEMAP_HDR_OFFSET
+            ? pow(tmCurve(color * exp2(uCameraPos.w), tmOp - TONEMAP_HDR_OFFSET), 2.2)
+            : tmCol;
+        return float4(lerp(float3(1.0, 1.0, 1.0), mulCol, opacity), 1.0);
     }
     return float4(tmCol, outAlpha);
 }

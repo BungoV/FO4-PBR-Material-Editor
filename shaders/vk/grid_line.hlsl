@@ -27,6 +27,11 @@ VSOut VSMain(VSIn input) {
     return o;
 }
 
+#include "tonemap_ops.hlsli"
+
+// pad0 = 0: display target. pad0 = op + 1: glare HDR target, colours inverted through curve op.
 float4 PSMain(VSOut input) : SV_Target {
+    if (pc.pad0 != 0u)
+        return float4(tmInverseCurve(input.color.rgb, int(pc.pad0) - 1), input.color.a);
     return input.color;
 }

@@ -93,6 +93,11 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             }
         }
         float ao = 1.0 - saturate((occ / 8.0) * 1.45 * pc.strength);
+        if (pc.threshold > 0.5) {
+            // Glare HDR target: colour is exposed linear light already, keep it unclamped.
+            uDst[id.xy] = float4(base.rgb * ao, base.a);
+            return;
+        }
         float3 lin = srgbToLinear(base.rgb) * ao;
         uDst[id.xy] = float4(clamp(linearToSrgb(lin), 0.0, 1.0), base.a);
     } else if (pc.mode == 5u) {

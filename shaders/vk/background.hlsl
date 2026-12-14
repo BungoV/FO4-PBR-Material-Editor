@@ -30,41 +30,15 @@ VSOut VSMain(uint vid : SV_VertexID) {
     return o;
 }
 
-#include "gt7_tonemap.hlsli"
-
-float3 tonemap(float3 c, float exposure, int op) {
-    c *= exp2(exposure);
-    if (op == 0) {
-        // ACES fitted
-        c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
-    } else if (op == 1) {
-        // AgX minimal
-        float3x3 m = float3x3(
-            0.84247906, 0.07843360, 0.07922375,
-            0.04232824, 0.87846864, 0.07916613,
-            0.04237565, 0.07843360, 0.87914297);
-        c = mul(m, max(c, 1e-6));
-        c = clamp((log2(c) + 12.47393) / 16.5, 0.0, 1.0);
-        float3 x2 = c * c;
-        float3 x4 = x2 * x2;
-        c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-        return clamp(c, 0.0, 1.0);
-    } else if (op == 2) {
-        c = c / (c + 1.0);
-    } else if (op == 4) {
-        c = gt7ToneMapSdrLinear(c);
-    } else {
-        c = clamp(c, 0.0, 1.0);
-    }
-    return pow(max(c, 0.0), 1.0 / 2.2);
-}
+#include "tonemap_ops.hlsli"
 
 float3 rotateY(float3 v, float angle) {
     float c = cos(angle), s = sin(angle);
     return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
 }
 
-float4 PSMain(VSOut input) : SV_Target {
+// Modes 1-5 (flat/gradient/checker) return display units; the environment is tonemapped already.
+float4 PSMainDisplay(VSOut input) {
     if (pc.backgroundMode == 5) {
         // UV-aligned power-of-two subdividing checkerboard for 2D view
         float4 wp = mul(pc.invViewProj, float4(input.ndc, 0.0, 1.0));
@@ -98,4 +72,10 @@ float4 PSMain(VSOut input) : SV_Target {
     float lod = clamp(pc.envMaxLod, 0.0, 8.0);
     float3 radiance = envTex.SampleLevel(envSampler, cubeDir, lod).rgb * pc.envIntensity;
     return float4(tonemap(radiance, pc.exposure, pc.tonemapOp), 1.0);
+}
+
+float4 PSMain(VSOut input) : SV_Target {
+    float4 c = PSMainDisplay(input);
+    const bool displayUnits = pc.backgroundMode >= 1 && pc.backgroundMode <= 5;
+    return float4(displayUnits ? displayToTarget(c.rgb, pc.tonemapOp) : c.rgb, c.a);
 }
