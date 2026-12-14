@@ -45,6 +45,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QJsonDocument>
 #include <QMenuBar>
 #include <QMenu>
@@ -171,6 +173,7 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     });
     buildWindow();
     buildMenus();
+    startLiveIpcServer();
     if (!deferInitialWorkspace) rebuildWorkspace();
     updateWindowTitle();
     statusBar()->showMessage(tr("Ready"));
@@ -178,6 +181,250 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
         m_document.setModified(!clean);
         updateWindowTitle();
     });
+}
+
+void MainWindow::startLiveIpcServer()
+{
+    if (m_ipcServer) return;
+    const QString pipeName = QStringLiteral("PBRM_Editor_Live_IPC");
+    QLocalServer::removeServer(pipeName);
+    m_ipcServer = new QLocalServer(this);
+    if (!m_ipcServer->listen(pipeName))
+        return;
+    connect(m_ipcServer, &QLocalServer::newConnection, this, [this] {
+        while (QLocalSocket* sock = m_ipcServer->nextPendingConnection()) {
+            auto* buf = new QByteArray();
+            connect(sock, &QLocalSocket::readyRead, this, [this, sock, buf] {
+                buf->append(sock->readAll());
+                int nl = buf->indexOf('\n');
+                while (nl >= 0) {
+                    const QByteArray line = buf->left(nl).trimmed();
+                    buf->remove(0, nl + 1);
+                    nl = buf->indexOf('\n');
+                    if (line.isEmpty()) continue;
+                    QJsonParseError err{};
+                    const QJsonDocument reqDoc = QJsonDocument::fromJson(line, &err);
+                    QJsonObject resp;
+                    if (err.error != QJsonParseError::NoError || !reqDoc.isObject()) {
+                        resp = QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Invalid JSON request")}};
+                    } else {
+                        const QJsonObject req = reqDoc.object();
+                        resp = handleLiveIpcCommand(req.value(QStringLiteral("cmd")).toString(),
+                                                    req.value(QStringLiteral("args")).toObject());
+                    }
+                    QByteArray out = QJsonDocument(resp).toJson(QJsonDocument::Compact);
+                    out.append('\n');
+                    sock->write(out);
+                    sock->flush();
+                }
+            });
+            connect(sock, &QLocalSocket::disconnected, sock, [sock, buf] {
+                delete buf;
+                sock->deleteLater();
+            });
+        }
+    });
+}
+
+QJsonObject MainWindow::handleLiveIpcCommand(const QString& cmd, const QJsonObject& args)
+{
+    if (cmd == QLatin1String("state")) {
+        QJsonArray tabs;
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            const auto& t = m_tabs[i];
+            tabs.append(QJsonObject{
+                {QStringLiteral("index"), i},
+                {QStringLiteral("file"), t.document.fileName()},
+                {QStringLiteral("modified"), t.document.modified()},
+                {QStringLiteral("currentPage"), t.currentPage}
+            });
+        }
+        return QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("windowTitle"), windowTitle()},
+            {QStringLiteral("activeTab"), m_activeTab},
+            {QStringLiteral("activeFile"), m_document.fileName()},
+            {QStringLiteral("modified"), m_document.modified()},
+            {QStringLiteral("readOnly"), isCompiledReadOnly()},
+            {QStringLiteral("currentPage"), m_currentPage},
+            {QStringLiteral("workspaceFolder"), m_browserRoot},
+            {QStringLiteral("textureRoot"), m_textureRoot},
+            {QStringLiteral("previewReady"), m_preview && m_preview->canvas() ? m_preview->canvas()->rendererReady() : false},
+            {QStringLiteral("tabs"), tabs}
+        };
+    }
+    if (cmd == QLatin1String("open_file")) {
+        const QString path = args.value(QStringLiteral("path")).toString().trimmed();
+        if (path.isEmpty())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Missing 'path'")}};
+        const bool opened = openFile(path);
+        return QJsonObject{{QStringLiteral("ok"), opened}, {QStringLiteral("activeFile"), m_document.fileName()}};
+    }
+    if (cmd == QLatin1String("new_tab")) {
+        newDocument();
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("activeTab"), m_activeTab}};
+    }
+    if (cmd == QLatin1String("switch_tab")) {
+        const int idx = args.value(QStringLiteral("index")).toInt(-1);
+        if (idx < 0 || idx >= m_tabs.size())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Tab index out of range")}};
+        switchToTab(idx);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("activeTab"), m_activeTab}, {QStringLiteral("activeFile"), m_document.fileName()}};
+    }
+    if (cmd == QLatin1String("close_tab")) {
+        const int idx = args.contains(QStringLiteral("index")) ? args.value(QStringLiteral("index")).toInt(m_activeTab) : m_activeTab;
+        if (idx < 0 || idx >= m_tabs.size())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Tab index out of range")}};
+        closeTab(idx);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("activeTab"), m_activeTab}};
+    }
+    if (cmd == QLatin1String("save")) {
+        const bool saved = saveDocument();
+        return QJsonObject{{QStringLiteral("ok"), saved}, {QStringLiteral("activeFile"), m_document.fileName()}};
+    }
+    if (cmd == QLatin1String("set_workspace")) {
+        const QString path = args.value(QStringLiteral("path")).toString().trimmed();
+        if (path.isEmpty() || !QDir(path).exists())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Directory does not exist")}};
+        m_browserRoot = QDir::fromNativeSeparators(path);
+        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        rebuildMaterialBrowser();
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("workspaceFolder"), m_browserRoot}};
+    }
+    if (cmd == QLatin1String("switch_page")) {
+        const QString page = args.value(QStringLiteral("page")).toString().trimmed();
+        if (page.isEmpty())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Missing 'page'")}};
+        showPage(page);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("currentPage"), m_currentPage}};
+    }
+    if (cmd == QLatin1String("compile")) {
+        if (isCompiledReadOnly())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Active tab is a read-only compiled .pbrm")}};
+        QTimer::singleShot(0, this, &MainWindow::quickRecompile);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("triggered"), QStringLiteral("quickRecompile")}};
+    }
+    if (cmd == QLatin1String("compile_as")) {
+        QTimer::singleShot(0, this, &MainWindow::showCompileDialog);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("triggered"), QStringLiteral("showCompileDialog")}};
+    }
+    if (cmd == QLatin1String("decompile")) {
+        QTimer::singleShot(0, this, &MainWindow::decompileToSourceDialog);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("triggered"), QStringLiteral("decompileToSourceDialog")}};
+    }
+    if (cmd == QLatin1String("set_slot_value")) {
+        const QString uvSet = args.value(QStringLiteral("uvSet")).toString(QStringLiteral("UV0"));
+        const QString slotKey = args.value(QStringLiteral("slot")).toString().trimmed();
+        if (slotKey.isEmpty())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Missing 'slot'")}};
+        Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
+        if (args.contains(QStringLiteral("enabled"))) st.enabled = args.value(QStringLiteral("enabled")).toBool();
+        if (args.contains(QStringLiteral("path"))) st.path = args.value(QStringLiteral("path")).toString();
+        if (args.value(QStringLiteral("values")).isObject()) {
+            const QJsonObject vals = args.value(QStringLiteral("values")).toObject();
+            for (auto it = vals.constBegin(); it != vals.constEnd(); ++it) {
+                if (it.value().isNull()) st.values.remove(it.key());
+                else st.values.insert(it.key(), it.value());
+            }
+        }
+        m_document.setTextureSlot(uvSet, slotKey, st);
+        m_document.setModified(true);
+        rebuildWorkspace(m_currentPage);
+        updateWindowTitle();
+        return QJsonObject{{QStringLiteral("ok"), true}};
+    }
+    if (cmd == QLatin1String("set_setting")) {
+        const QString group = args.value(QStringLiteral("group")).toString().trimmed();
+        const QString key = args.value(QStringLiteral("key")).toString().trimmed();
+        if (group.isEmpty() || key.isEmpty())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Missing 'group' or 'key'")}};
+        m_document.setSetting(group, key, args.value(QStringLiteral("value")));
+        m_document.setModified(true);
+        rebuildWorkspace(m_currentPage);
+        updateWindowTitle();
+        return QJsonObject{{QStringLiteral("ok"), true}};
+    }
+    if (cmd == QLatin1String("set_preview")) {
+        if (!m_preview || !m_preview->canvas())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Preview widget not ready")}};
+        PbrPreviewGL* gl = m_preview->canvas();
+        if (args.contains(QStringLiteral("shape"))) {
+            const QString s = args.value(QStringLiteral("shape")).toString().toLower();
+            if (s == QLatin1String("plane")) gl->setShape(PbrPreviewGL::Shape::Plane);
+            else if (s == QLatin1String("cube")) gl->setShape(PbrPreviewGL::Shape::Cube);
+            else if (s == QLatin1String("sphere")) gl->setShape(PbrPreviewGL::Shape::Sphere);
+        }
+        if (args.contains(QStringLiteral("env")))
+            gl->setEnvironmentCubemap(args.value(QStringLiteral("env")).toString(), m_textureRoot);
+        if (args.contains(QStringLiteral("fov")))
+            gl->setFov(float(args.value(QStringLiteral("fov")).toDouble(45.0)));
+        if (args.contains(QStringLiteral("uvTiling")))
+            gl->setUvTiling(float(args.value(QStringLiteral("uvTiling")).toDouble(1.0)));
+        if (args.contains(QStringLiteral("backgroundBlur")))
+            gl->setBackgroundBlur(float(args.value(QStringLiteral("backgroundBlur")).toDouble(0.0)));
+        if (args.contains(QStringLiteral("wireframe")))
+            gl->setWireframeOverlay(args.value(QStringLiteral("wireframe")).toBool());
+        if (args.contains(QStringLiteral("ground")))
+            gl->setGroundEnabled(args.value(QStringLiteral("ground")).toBool());
+        if (args.contains(QStringLiteral("grid")))
+            gl->setGridEnabled(args.value(QStringLiteral("grid")).toBool());
+        if (args.contains(QStringLiteral("pathTraced")))
+            gl->setPathTraced(args.value(QStringLiteral("pathTraced")).toBool());
+        if (args.value(QStringLiteral("resetCamera")).toBool(false))
+            gl->resetView();
+        if (args.value(QStringLiteral("frameObject")).toBool(false))
+            gl->frameObject();
+        gl->update();
+        return QJsonObject{{QStringLiteral("ok"), true}};
+    }
+    if (cmd == QLatin1String("inspect_texture")) {
+        if (!m_preview)
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Preview widget not ready")}};
+        const QString title = args.value(QStringLiteral("title")).toString(QStringLiteral("Texture"));
+        const QString path = args.value(QStringLiteral("path")).toString();
+        m_preview->inspectTexture(title, path, {QStringLiteral("RGB"), QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B"), QStringLiteral("A")}, QColor(0x52, 0x80, 0xb8));
+        return QJsonObject{{QStringLiteral("ok"), true}};
+    }
+    if (cmd == QLatin1String("return_to_3d")) {
+        if (m_preview) m_preview->showFullMaterial();
+        return QJsonObject{{QStringLiteral("ok"), true}};
+    }
+    if (cmd == QLatin1String("open_dialog")) {
+        const QString d = args.value(QStringLiteral("dialog")).toString().toLower();
+        if (d == QLatin1String("texture_sources")) QTimer::singleShot(0, this, &MainWindow::showTextureSourceSettings);
+        else if (d == QLatin1String("editor_settings")) QTimer::singleShot(0, this, &MainWindow::showEditorSettings);
+        else if (d == QLatin1String("compile_as")) QTimer::singleShot(0, this, &MainWindow::showCompileDialog);
+        else if (d == QLatin1String("about")) {
+            QTimer::singleShot(0, this, [this] {
+                QMessageBox::about(this, tr("About PBRM Editor"),
+                    tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders.\nIndependent C++20/Qt 6 implementation.\n\nDeveloped by Bungo"));
+            });
+        } else {
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Unknown dialog: %1").arg(d)}};
+        }
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("opened"), d}};
+    }
+    if (cmd == QLatin1String("screenshot")) {
+        const QString outPng = args.value(QStringLiteral("outPng")).toString().trimmed();
+        if (outPng.isEmpty())
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Missing 'outPng'")}};
+        const bool viewportOnly = args.value(QStringLiteral("viewportOnly")).toBool(false);
+        QWidget* target = (viewportOnly && m_preview && m_preview->canvas()) ? static_cast<QWidget*>(m_preview->canvas()) : static_cast<QWidget*>(this);
+        QDir().mkpath(QFileInfo(outPng).absolutePath());
+        const QPixmap pm = target->grab();
+        const bool ok = pm.save(outPng, "PNG");
+        return QJsonObject{
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("path"), QDir::toNativeSeparators(outPng)},
+            {QStringLiteral("width"), pm.width()},
+            {QStringLiteral("height"), pm.height()}
+        };
+    }
+    if (cmd == QLatin1String("close_editor")) {
+        QTimer::singleShot(50, this, &QWidget::close);
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("closing"), true}};
+    }
+    return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Unknown live IPC command: %1").arg(cmd)}};
 }
 
 void MainWindow::buildTitleBar()
@@ -398,7 +645,7 @@ void MainWindow::buildWindow()
     auto* topBar = new QFrame(central);
     topBar->setObjectName(QStringLiteral("TopBar"));
     auto* top = new QHBoxLayout(topBar);
-    top->setContentsMargins(7, 5, 7, 5);
+    top->setContentsMargins(6, 6, 6, 6);
     // Workspace switcher: the Material Editor edits one .pbrm; the Material
     // Converter runs the FO4/FO76 batch pipeline (docs/FO4-Conversion.md).
     // The converter row is added by setConverterAvailable() only while the
@@ -547,7 +794,7 @@ void MainWindow::buildWindow()
     auto* actionsSegment = new QFrame(central);
     actionsSegment->setObjectName(QStringLiteral("TopBar"));
     auto* actionsRow = new QHBoxLayout(actionsSegment);
-    actionsRow->setContentsMargins(7, 5, 7, 5);
+    actionsRow->setContentsMargins(6, 6, 6, 6);
     actionsRow->setSpacing(6);
 
     m_compileButton = new QPushButton(actionsSegment);
@@ -583,11 +830,12 @@ void MainWindow::buildWindow()
     auto* browserHead = new QHBoxLayout();
     browserHead->setContentsMargins(0, 0, 0, 0);
     browserHead->setSpacing(6);
-    auto* browserTitle = new QLabel(tr("Materials"), browserPanel);
+    auto* browserTitle = new QLabel(tr("Workspace"), browserPanel);
     browserTitle->setObjectName(QStringLiteral("SectionTitle"));
+    browserTitle->setToolTip(tr("Workspace containing your source mod folders (.pbrmsrc + lossless textures), kept outside your active mod folder."));
     auto* browserFolderBtn = new QToolButton(browserPanel);
     browserFolderBtn->setText(tr("Folder…"));
-    browserFolderBtn->setToolTip(tr("Choose root folder for the material browser."));
+    browserFolderBtn->setToolTip(tr("Select your workspace folder containing your source mod folders (.pbrmsrc + textures).\nKeep this outside your active mod folder, then use Compile to build into your active mod folder."));
     browserHead->addWidget(browserTitle, 1);
     browserHead->addWidget(browserFolderBtn);
     browserLayout->addLayout(browserHead);
@@ -606,7 +854,20 @@ void MainWindow::buildWindow()
     public:
         using QTreeWidget::QTreeWidget;
         std::function<void(const QString&)> onFolderDropped;
+        std::function<bool()> hasRootSelected;
     protected:
+        void paintEvent(QPaintEvent* e) override {
+            QTreeWidget::paintEvent(e);
+            if (topLevelItemCount() == 0 && (!hasRootSelected || !hasRootSelected())) {
+                QPainter p(viewport());
+                p.setPen(QColor(0x8c, 0x93, 0x9f));
+                const QRect r = viewport()->rect().adjusted(16, 20, -16, -20);
+                p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap,
+                    tr("Select your workspace folder\n\n"
+                       "Keep your source mod folders (.pbrmsrc + textures) in a workspace folder outside your active mod folder, then use Compile to build into your active mod folder.\n\n"
+                       "Click Folder… above or drop a folder here."));
+            }
+        }
         void dragEnterEvent(QDragEnterEvent* e) override {
             if (e->source() != this && e->mimeData()->hasUrls()) {
                 for (const QUrl& u : e->mimeData()->urls()) {
@@ -725,8 +986,11 @@ void MainWindow::buildWindow()
     } else if (!m_recentDirectory.isEmpty() && QDir(m_recentDirectory).exists()) {
         m_browserRoot = m_recentDirectory;
     }
+    browserTree->hasRootSelected = [this] {
+        return !m_browserRoot.isEmpty() && QDir(m_browserRoot).exists();
+    };
     connect(browserFolderBtn, &QToolButton::clicked, this, [this] {
-        const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose Material Browser Folder"), m_browserRoot);
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Select Workspace Folder (Source Mod Folders)"), m_browserRoot);
         if (dir.isEmpty()) return;
         m_browserRoot = QDir::fromNativeSeparators(dir);
         QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
@@ -1020,7 +1284,7 @@ void MainWindow::buildWindow()
         menu.exec(m_materialBrowser->viewport()->mapToGlobal(pos));
     });
     if (m_browserRootLabel) {
-        m_browserRootLabel->setText(m_browserRoot.isEmpty() ? tr("No folder selected") : QDir::toNativeSeparators(m_browserRoot));
+        m_browserRootLabel->setText(m_browserRoot.isEmpty() ? tr("No workspace folder selected") : QDir::toNativeSeparators(m_browserRoot));
         m_browserRootLabel->setToolTip(QDir::toNativeSeparators(m_browserRoot));
     }
     QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
@@ -1541,7 +1805,7 @@ void MainWindow::buildMenus()
     auto* help = mb->addMenu(tr("&Help"));
     help->addAction(tr("About PBRM Editor"), this, [this] {
         QMessageBox::about(this, tr("About PBRM Editor"),
-            tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders. Independent C++20/Qt 6 implementation.\n\nDeveloped by Bungo + Claude"));
+            tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders.\nIndependent C++20/Qt 6 implementation.\n\nDeveloped by Bungo"));
     });
 
     // Build stamp so "which exe am I actually running?" is answerable at a
@@ -1551,7 +1815,7 @@ void MainWindow::buildMenus()
     const QDateTime linkTime = QFileInfo(QCoreApplication::applicationFilePath()).lastModified();
     auto* version = new QLabel(tr("Vulkan 1.2 - OpenPBR / PBRM v7 - build %1").arg(linkTime.toString(QStringLiteral("MMM d yyyy HH:mm:ss"))), this);
     version->setObjectName(QStringLiteral("VersionBadge"));
-    version->setToolTip(tr("Independent C++/Qt PBRM version 5 editor. The build stamp identifies the running binary."));
+    version->setToolTip(tr("Independent C++20/Qt 6 PBRM v7 editor. The build stamp identifies the running binary."));
     statusBar()->addPermanentWidget(version);
 }
 
@@ -1561,6 +1825,7 @@ void MainWindow::showTextureSourceSettings()
     dialog.setWindowTitle(tr("Texture Sources"));
     dialog.resize(820, 650);
     auto* outer = new QVBoxLayout(&dialog);
+    outer->setSpacing(6);
     auto* intro = new QLabel(tr("Texture paths are saved relative to these sources. Loose mod folders have priority in list order, followed by the Fallout 4 base directory. Loose files override matching BA2 entries; archives use their own list order."), &dialog);
     intro->setWordWrap(true);
     outer->addWidget(intro);
@@ -1569,12 +1834,17 @@ void MainWindow::showTextureSourceSettings()
     auto* gameRow = new QWidget(&dialog);
     auto* gameRowLayout = new QHBoxLayout(gameRow);
     gameRowLayout->setContentsMargins(0, 0, 0, 0);
+    gameRowLayout->setSpacing(6);
     auto* gamePath = new QLineEdit(settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString(), gameRow);
     gamePath->setPlaceholderText(tr("Fallout 4 Data or Data\\Textures directory"));
+    auto* autoDetectGame = new QPushButton(tr("Auto-Detect"), gameRow);
+    autoDetectGame->setToolTip(tr("Locate Fallout 4 Data folder and vanilla texture BA2 archives from the Windows registry."));
     auto* browseGame = new QPushButton(tr("Browse…"), gameRow);
     gameRowLayout->addWidget(gamePath, 1);
+    gameRowLayout->addWidget(autoDetectGame);
     gameRowLayout->addWidget(browseGame);
     auto* form = new QFormLayout();
+    form->setHorizontalSpacing(6);
     form->addRow(tr("Fallout 4 textures"), gameRow);
     outer->addLayout(form);
 
@@ -1629,12 +1899,48 @@ void MainWindow::showTextureSourceSettings()
     auto* archiveList = addPathList(tr("Fallout 4 BA2 texture archives — highest priority first"),
         settings.value(QStringLiteral("TextureSources/archives")).toStringList(), true);
 
-    auto* note = new QLabel(tr("The texture browser merges these sources by virtual path. A loose file overrides the same path in an archive."), &dialog);
-    note->setWordWrap(true);
-    outer->addWidget(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     outer->addWidget(buttons);
 
+    connect(autoDetectGame, &QPushButton::clicked, &dialog, [&] {
+        QString installDir;
+#ifdef Q_OS_WIN
+        const QStringList regKeys{
+            QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Fallout4"),
+            QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Bethesda Softworks\\Fallout4")
+        };
+        for (const QString& key : regKeys) {
+            QSettings reg(key, QSettings::NativeFormat);
+            const QString candidate = reg.value(QStringLiteral("Installed Path")).toString().trimmed();
+            if (!candidate.isEmpty() && QDir(candidate).exists()) {
+                installDir = candidate;
+                break;
+            }
+        }
+#endif
+        if (installDir.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Auto-Detect Fallout 4"),
+                tr("Could not locate Fallout 4 in the Windows registry. Use Browse… to pick your Data folder manually."));
+            return;
+        }
+        const QDir dataDir(QDir(installDir).filePath(QStringLiteral("Data")));
+        const QString resolvedData = dataDir.exists() ? dataDir.absolutePath() : installDir;
+        gamePath->setText(QDir::toNativeSeparators(resolvedData));
+        int addedBa2 = 0;
+        if (dataDir.exists()) {
+            const QStringList ba2s = dataDir.entryList({QStringLiteral("*Textures*.ba2")}, QDir::Files, QDir::Name);
+            for (const QString& f : ba2s) {
+                const QString native = QDir::toNativeSeparators(dataDir.filePath(f));
+                if (archiveList->findItems(native, Qt::MatchFixedString).isEmpty()) {
+                    archiveList->addItem(native);
+                    ++addedBa2;
+                }
+            }
+        }
+        QMessageBox::information(&dialog, tr("Auto-Detect Fallout 4"),
+            tr("Detected Fallout 4 Data folder:\n%1\n\nAdded %2 texture BA2 archive(s).")
+                .arg(QDir::toNativeSeparators(resolvedData)).arg(addedBa2));
+    });
     connect(browseGame, &QPushButton::clicked, &dialog, [&] {
         const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Select Fallout 4 Data or Textures directory"), gamePath->text());
         if (!path.isEmpty()) gamePath->setText(QDir::toNativeSeparators(path));
@@ -2283,7 +2589,7 @@ void MainWindow::rebuildMaterialBrowser()
 
     m_materialBrowser->clear();
     if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) {
-        if (m_browserRootLabel) m_browserRootLabel->setText(tr("No folder selected"));
+        if (m_browserRootLabel) m_browserRootLabel->setText(tr("No workspace folder selected"));
         updateBrowserWatcher();
         return;
     }
@@ -2832,7 +3138,24 @@ void MainWindow::refreshTabBar()
             holderLayout->setSpacing(0);
             auto* closeBtn = new QToolButton(holder);
             closeBtn->setObjectName(QStringLiteral("TabCloseButton"));
-            closeBtn->setText(QStringLiteral("×"));
+            {
+                auto makeX = [](const QColor& col) {
+                    QPixmap pm(20, 20);
+                    pm.setDevicePixelRatio(2.0);
+                    pm.fill(Qt::transparent);
+                    QPainter p(&pm);
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setPen(QPen(col, 1.4, Qt::SolidLine, Qt::RoundCap));
+                    p.drawLine(QPointF(2.2, 2.2), QPointF(7.8, 7.8));
+                    p.drawLine(QPointF(7.8, 2.2), QPointF(2.2, 7.8));
+                    return pm;
+                };
+                QIcon icon;
+                icon.addPixmap(makeX(QColor(0xa8, 0xae, 0xb8)), QIcon::Normal);
+                icon.addPixmap(makeX(QColor(0xff, 0xff, 0xff)), QIcon::Active);
+                closeBtn->setIcon(icon);
+                closeBtn->setIconSize(QSize(10, 10));
+            }
             closeBtn->setFixedSize(16, 16);
             closeBtn->setAutoRaise(true);
             closeBtn->setFocusPolicy(Qt::NoFocus);

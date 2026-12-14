@@ -479,10 +479,13 @@ QVector<QImage> decodeExrEnvironment(const QByteArray& data, QString* error)
                     const float longitude = std::atan2(environmentDirection.z(), environmentDirection.x());
                     const float latitude = std::asin(std::clamp(environmentDirection.y(), -1.0f, 1.0f));
                     const QVector4D value = sample(longitude / (2.0f * pi) + .5f, .5f - latitude / pi);
-                    row[x * 4] = std::max(value.x(), 0.0f);
-                    row[x * 4 + 1] = std::max(value.y(), 0.0f);
-                    row[x * 4 + 2] = std::max(value.z(), 0.0f);
-                    row[x * 4 + 3] = std::max(value.w(), 0.0f);
+                    auto sanitizeHdr = [](float v) {
+                        return std::isfinite(v) ? std::clamp(v, 0.0f, 10000.0f) : 0.0f;
+                    };
+                    row[x * 4] = sanitizeHdr(value.x());
+                    row[x * 4 + 1] = sanitizeHdr(value.y());
+                    row[x * 4 + 2] = sanitizeHdr(value.z());
+                    row[x * 4 + 3] = std::isfinite(value.w()) ? std::clamp(value.w(), 0.0f, 1.0f) : 1.0f;
                 }
             }
             faces[face] = std::move(image);
@@ -518,7 +521,7 @@ QVector<QImage> loadCachedExrCubemap(const QString& cachePath)
     if (!file.open(QIODevice::ReadOnly)) return {};
     ExrCubemapCacheHeader header{};
     if (file.read(reinterpret_cast<char*>(&header), sizeof(header)) != sizeof(header)) return {};
-    if (std::memcmp(header.magic, "ECUB", 4) != 0 || header.version != 1
+    if (std::memcmp(header.magic, "ECUB", 4) != 0 || header.version != 2
         || header.faceSize < 16 || header.faceSize > 1024) return {};
     const int faceSize = int(header.faceSize);
     const qint64 faceFloats = qint64(faceSize) * qint64(faceSize) * 4;
@@ -565,7 +568,7 @@ void saveCachedExrCubemap(const QString& cachePath, const QVector<QImage>& faces
     for (std::thread& worker : workers) worker.join();
     QSaveFile out(cachePath);
     if (!out.open(QIODevice::WriteOnly)) return;
-    ExrCubemapCacheHeader header{{'E', 'C', 'U', 'B'}, 1u, quint32(faceSize), 0u};
+    ExrCubemapCacheHeader header{{'E', 'C', 'U', 'B'}, 2u, quint32(faceSize), 0u};
     if (out.write(reinterpret_cast<const char*>(&header), sizeof(header)) != sizeof(header)) return;
     if (out.write(raw) != raw.size()) return;
     out.commit();

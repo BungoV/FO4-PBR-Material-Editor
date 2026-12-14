@@ -1,3 +1,25 @@
-DayEnvironmentHDRI071_2K_HDR.exr
-Source: https://ambientcg.com/view?id=DayEnvironmentHDRI071
-License: CC0 1.0 Universal (Public Domain Dedication) — https://creativecommons.org/publicdomain/zero/1.0/
+Bundled Preview HDRI Environments (Poly Haven — CC0 1.0 Universal)
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+https://polyhaven.com/license
+
+Included 2K OpenEXR files:
+- lago_disola_2k.exr (Default) — Lago d'Isola by Andreas Mischok
+  https://polyhaven.com/a/lago_disola
+- aarfontein_sunrise_2k.exr — Aarfontein Sunrise by Dario Barresi
+  https://polyhaven.com/a/aarfontein_sunrise
+- valley_of_desolation_2k.exr — Valley Of Desolation by Dario Barresi
+  https://polyhaven.com/a/valley_of_desolation
+- waterkloof_farm_2k.exr — Waterkloof Farm by Jenelle van Heerden
+  https://polyhaven.com/a/waterkloof_farm
+- herkulessaulen_2k.exr — Herkulessäulen by Andreas Mischok
+  https://polyhaven.com/a/herkulessaulen
+- ferndale_studio_07_2k.exr — Ferndale Studio 07 by Dimitrios Savva, Greg Zaal
+  https://polyhaven.com/a/ferndale_studio_07
+- abandoned_garage_2k.exr — Abandoned Garage by Grzegorz Wronkowski
+  https://polyhaven.com/a/abandoned_garage
+- poolbeg_2k.exr — Poolbeg by Savva Zakharov
+  https://polyhaven.com/a/poolbeg
+- ferndale_studio_01_2k.exr — Ferndale Studio 01 by Dimitrios Savva, Jarod Guest
+  https://polyhaven.com/a/ferndale_studio_01

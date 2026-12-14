@@ -1199,7 +1199,7 @@ bool VkPreviewRenderer::createPipelines(QString* error)
 bool VkPreviewRenderer::createDefaultGrid()
 {
     std::vector<VkGridVertex> verts;
-    const float y = -1.075f;
+    const float y = -1.0f;
     for (int i = -5; i <= 5; ++i) {
         const float p = float(i);
         const bool axis = (i == 0);
@@ -1225,7 +1225,7 @@ bool VkPreviewRenderer::createDefaultGrid()
 
 bool VkPreviewRenderer::createGroundPlane()
 {
-    const float y = -1.08f;
+    const float y = -1.002f;
     const float s = 5.0f;
     const VkPbrVertex verts[4] = {
         {{-s, y, -s}, {0, 1, 0}, {0, 0}, {1, 0, 0, 1}, {1, 1, 1, 1}},

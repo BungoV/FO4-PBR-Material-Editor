@@ -47,8 +47,8 @@ QString defaultEnvironmentPath()
 {
     const QDir appDir(QCoreApplication::applicationDirPath());
     const QStringList candidates{
-        appDir.filePath(QStringLiteral("environments/DayEnvironmentHDRI071_2K_HDR.exr")),
-        appDir.filePath(QStringLiteral("../resources/environments/DayEnvironmentHDRI071_2K_HDR.exr")),
+        appDir.filePath(QStringLiteral("environments/lago_disola_2k.exr")),
+        appDir.filePath(QStringLiteral("../resources/environments/lago_disola_2k.exr")),
     };
     for (const QString& c : candidates) {
         if (QFile::exists(c))

@@ -59,7 +59,9 @@ void CSMain(uint3 dtid : SV_DispatchThreadID) {
     float3 V = R;
 
     if (pc.roughness <= 0.001) {
-        dstMip[dtid] = float4(srcEnv.SampleLevel(srcSampler, N, 0.0).rgb, 1.0);
+        float3 s = srcEnv.SampleLevel(srcSampler, N, 0.0).rgb;
+        s = (any(isnan(s)) || any(isinf(s))) ? float3(0.0, 0.0, 0.0) : clamp(s, 0.0, 10000.0);
+        dstMip[dtid] = float4(s, 1.0);
         return;
     }
 
@@ -87,11 +89,16 @@ void CSMain(uint3 dtid : SV_DispatchThreadID) {
             float pdf = max((D * nDotH / max(4.0 * hDotV, 1e-5)), 1e-5);
             float saSample = 1.0 / max(float(Nsamples) * pdf, 1e-5);
             float mipLevel = clamp(0.5 * log2(saSample / max(saTexel, 1e-6)) + 1.0, 0.0, pc.sourceMaxLod);
-            prefiltered += srcEnv.SampleLevel(srcSampler, L, mipLevel).rgb * nDotL;
-            totalWeight += nDotL;
+            float3 s = srcEnv.SampleLevel(srcSampler, L, mipLevel).rgb;
+            if (!any(isnan(s)) && !any(isinf(s))) {
+                prefiltered += clamp(s, 0.0, 10000.0) * nDotL;
+                totalWeight += nDotL;
+            }
         }
     }
 
-    prefiltered = totalWeight > 0.0 ? (prefiltered / totalWeight) : srcEnv.SampleLevel(srcSampler, N, pc.sourceMaxLod).rgb;
+    float3 fallback = srcEnv.SampleLevel(srcSampler, N, pc.sourceMaxLod).rgb;
+    fallback = (any(isnan(fallback)) || any(isinf(fallback))) ? float3(0.0, 0.0, 0.0) : clamp(fallback, 0.0, 10000.0);
+    prefiltered = totalWeight > 0.0 ? clamp(prefiltered / totalWeight, 0.0, 10000.0) : fallback;
     dstMip[dtid] = float4(prefiltered, 1.0);
 }

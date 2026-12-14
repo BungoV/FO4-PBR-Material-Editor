@@ -9,6 +9,7 @@
 #include <QLibrary>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProxyStyle>
 #include <QRegion>
 #include <QScrollBar>
 #include <QStyle>
@@ -20,10 +21,10 @@
 namespace {
 
 constexpr int kMinThumbLength = 28;
-constexpr int kTrackEndMargin = 3;
-constexpr double kEdgeInset = 2.0;
+constexpr double kCollapsedEndMargin = 4.0;
+constexpr double kExpandedEndMargin = 1.0;
 constexpr double kCollapsedThickness = 4.0;
-constexpr double kExpandedThickness = 8.0;
+constexpr double kExpandedThickness = 10.0;
 constexpr double kFullExpandDistPx = 10.0;
 constexpr double kStartExpandDistPx = 78.0;
 
@@ -37,6 +38,21 @@ QColor lerpColor(const QColor& a, const QColor& b, double t)
         int(std::lround(a.alpha() + (b.alpha() - a.alpha()) * t)));
 }
 
+class AbsoluteSliderStyle final : public QProxyStyle
+{
+public:
+    using QProxyStyle::QProxyStyle;
+    int styleHint(StyleHint hint, const QStyleOption* option = nullptr,
+                  const QWidget* widget = nullptr, QStyleHintReturn* returnData = nullptr) const override
+    {
+        if (hint == QStyle::SH_Slider_AbsoluteSetButtons)
+            return int(Qt::LeftButton | Qt::MiddleButton);
+        if (hint == QStyle::SH_ScrollBar_LeftClickAbsolutePosition)
+            return 1;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
+
 } // namespace
 
 ProximityScrollBarController* ProximityScrollBarController::s_instance = nullptr;
@@ -45,6 +61,7 @@ ProximityScrollBarController::ProximityScrollBarController(QApplication* app)
     : QObject(app)
 {
     s_instance = this;
+    app->setStyle(new AbsoluteSliderStyle(app->style()));
     m_timer.setInterval(16);
     connect(&m_timer, &QTimer::timeout, this, &ProximityScrollBarController::tick);
     if (app)
@@ -175,55 +192,65 @@ void ProximityScrollBarController::paintScrollBar(QScrollBar* sb) const
         return;
 
     const bool horizontal = (sb->orientation() == Qt::Horizontal);
-    const QRect groove = horizontal
-        ? r.adjusted(kTrackEndMargin, 0, -kTrackEndMargin, 0)
-        : r.adjusted(0, kTrackEndMargin, 0, -kTrackEndMargin);
-
-    const int maxlen = horizontal ? groove.width() : groove.height();
-    if (maxlen <= 0)
+    const QRect fullGroove = horizontal
+        ? r.adjusted(int(kExpandedEndMargin), 0, -int(kExpandedEndMargin), 0)
+        : r.adjusted(0, int(kExpandedEndMargin), 0, -int(kExpandedEndMargin));
+    const int fullMaxlen = horizontal ? fullGroove.width() : fullGroove.height();
+    if (fullMaxlen <= 0)
         return;
 
     const int range = maxVal - minVal;
     const double total = double(range) + double(sb->pageStep());
-    int sliderlen = (total > 0.0)
-        ? int(std::lround((double(sb->pageStep()) * double(maxlen)) / total))
-        : maxlen;
-    sliderlen = std::clamp(sliderlen, std::min(kMinThumbLength, maxlen), maxlen);
-
-    const int sliderstart = QStyle::sliderPositionFromValue(
-        minVal, maxVal, sb->sliderPosition(), maxlen - sliderlen, sb->invertedAppearance());
-
-    const QRect slider = horizontal
-        ? QRect(groove.left() + sliderstart, groove.top(), sliderlen, groove.height())
-        : QRect(groove.left(), groove.top() + sliderstart, groove.width(), sliderlen);
+    int hitSliderLen = (total > 0.0)
+        ? int(std::lround((double(sb->pageStep()) * double(fullMaxlen)) / total))
+        : fullMaxlen;
+    hitSliderLen = std::clamp(hitSliderLen, std::min(kMinThumbLength, fullMaxlen), fullMaxlen);
+    const int hitSliderStart = QStyle::sliderPositionFromValue(
+        minVal, maxVal, sb->sliderPosition(), fullMaxlen - hitSliderLen, sb->invertedAppearance());
+    const QRect hitSlider = horizontal
+        ? QRect(fullGroove.left() + hitSliderStart, fullGroove.top(), hitSliderLen, fullGroove.height())
+        : QRect(fullGroove.left(), fullGroove.top() + hitSliderStart, fullGroove.width(), hitSliderLen);
 
     const QPoint localCursor = sb->mapFromGlobal(QCursor::pos());
-    const bool hovered = sb->underMouse() && slider.contains(localCursor);
+    const bool hovered = sb->underMouse() && hitSlider.contains(localCursor);
     const bool pressed = sb->isSliderDown();
 
     double expand = m_expansion.value(sb, 0.0);
     if (hovered || pressed)
         expand = 1.0;
 
+    const double endMargin = kCollapsedEndMargin
+        + (kExpandedEndMargin - kCollapsedEndMargin) * expand;
     const double thickness = kCollapsedThickness
         + (kExpandedThickness - kCollapsedThickness) * expand;
-    const double radius = thickness * 0.5;
+    const double radius = (thickness * 0.5) * (1.0 - expand) + 2.5 * expand;
+
+    const double maxlen = std::max(1.0, (horizontal ? double(r.width()) : double(r.height())) - 2.0 * endMargin);
+    double sliderlen = (total > 0.0)
+        ? (double(sb->pageStep()) * maxlen) / total
+        : maxlen;
+    sliderlen = std::clamp(sliderlen, std::min(double(kMinThumbLength), maxlen), maxlen);
+    const double posRatio = (range > 0)
+        ? double(sb->sliderPosition() - minVal) / double(range)
+        : 0.0;
+    const double effRatio = sb->invertedAppearance() ? (1.0 - posRatio) : posRatio;
+    const double sliderstart = endMargin + effRatio * (maxlen - sliderlen);
 
     // Center thumb inside its dedicated track channel so it expands smoothly
-    // on both sides as the mouse approaches.
+    // in all directions to fill the track when approached/hovered.
     QRectF thumbRect;
     if (horizontal) {
         const double cy = r.height() * 0.5;
-        thumbRect = QRectF(slider.left(),
+        thumbRect = QRectF(sliderstart,
                            cy - thickness * 0.5,
-                           slider.width(),
+                           sliderlen,
                            thickness);
     } else {
         const double cx = r.width() * 0.5;
         thumbRect = QRectF(cx - thickness * 0.5,
-                           slider.top(),
+                           sliderstart,
                            thickness,
-                           slider.height());
+                           sliderlen);
     }
 
     QColor thumbColor;

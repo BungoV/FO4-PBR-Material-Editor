@@ -22,6 +22,7 @@ class QLineEdit;
 class QTimer;
 class QListWidget;
 class QListWidgetItem;
+class QLocalServer;
 class QMenu;
 class QStackedWidget;
 class QSplitter;
@@ -74,6 +75,8 @@ private:
     void buildTitleBar();
     void updateTitleBarIcons();
     void buildMenus();
+    void startLiveIpcServer();
+    QJsonObject handleLiveIpcCommand(const QString& cmd, const QJsonObject& args);
     // The converter is experimental and opt-in. When it is off the mode
     // dropdown must not merely disable it — it must not offer it at all.
     void setConverterAvailable(bool available);
@@ -222,6 +225,7 @@ private:
     QMenu* m_recentMenu = nullptr;
     QMenu* m_templateMenu = nullptr;
     QAction* m_previewAction = nullptr;
+    QLocalServer* m_ipcServer = nullptr;
     bool m_advancedInterface = false;
     QString m_navigationSection;
 };

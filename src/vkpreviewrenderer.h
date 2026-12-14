@@ -58,6 +58,10 @@ struct VkPbrFrameUniforms {
     float uTransmissionScatter[4]; // rgb = transmission_scatter (sRGB), w = subsurface_thickness_atten
     float uSurfaceDataExtra[4];    // x = curvature_val, y = curvature_mode (0=off,1=const,2=map), z = porosity_val, w = porosity_mode (0=off,1=const,2=map)
     float uPreviewExtra[4];        // x = uvTiling, y = wireframeOverlay, z = 0, w = 0
+    float uFillDirIntensity[4];    // xyz = dir to fill light, w = fill intensity (0 = off)
+    float uFillColor[4];           // rgb = fill light color (linear), w = 0
+    float uRimDirIntensity[4];     // xyz = dir to rim/back light, w = rim intensity (0 = off)
+    float uRimColor[4];            // rgb = rim light color (linear), w = 0
 };
 
 struct VkPbrVertex {

@@ -172,6 +172,8 @@ public:
     void setUvTiling(float scale);
     void setBackgroundBlur(float blur);
     void setWireframeOverlay(bool enabled);
+    void setExtraLights(bool fillEnabled, float fillIntensity, const QColor& fillColor, float fillYaw, float fillPitch,
+                        bool rimEnabled, float rimIntensity, const QColor& rimColor, float rimYaw, float rimPitch);
     void setFreeCamera(bool enabled);
     void cancelFreeCamera();
     bool freeCamera() const { return m_freeCamera; }
@@ -330,6 +332,7 @@ private:
     Shape m_shape = Shape::Plane;
     PreviewMeshes::PlaneOrientation m_planeOrientation = PreviewMeshes::PlaneOrientation::XY;
     bool m_planeTwoSided = true;
+    float m_planeAspect = 1.0f;
     bool m_displacementTessellation = false;
     int m_uvSet = 0;
     int m_landscapeLayer = 0;
@@ -453,6 +456,12 @@ private:
     float m_uvTiling = 1.0f;
     float m_backgroundBlur = 0.0f;
     bool m_wireframeOverlay = false;
+    bool m_fillEnabled = false;
+    float m_fillIntensity = 1.5f, m_fillYaw = 55.0f, m_fillPitch = 20.0f;
+    QColor m_fillColor = QColor(QStringLiteral("#DCE8FF"));
+    bool m_rimEnabled = false;
+    float m_rimIntensity = 2.5f, m_rimYaw = 155.0f, m_rimPitch = 35.0f;
+    QColor m_rimColor = QColor(QStringLiteral("#FFF0DC"));
     // Navigation gizmo interaction state.
     int m_navHover = -1;      // 0..5 axis balls, 6 orbit ring, -1 none
     bool m_navDrag = false;
@@ -680,6 +689,16 @@ private:
     QComboBox* m_temperature = nullptr;
     ColorEdit* m_keyColor = nullptr;
     QCheckBox* m_shadows = nullptr;
+    QCheckBox* m_fillEnabled = nullptr;
+    DragNumericEdit* m_fillIntensity = nullptr;
+    ColorEdit* m_fillColor = nullptr;
+    DragNumericEdit* m_fillYaw = nullptr;
+    DragNumericEdit* m_fillPitch = nullptr;
+    QCheckBox* m_rimEnabled = nullptr;
+    DragNumericEdit* m_rimIntensity = nullptr;
+    ColorEdit* m_rimColor = nullptr;
+    DragNumericEdit* m_rimYaw = nullptr;
+    DragNumericEdit* m_rimPitch = nullptr;
     QComboBox* m_background = nullptr;
     DragNumericEdit* m_backgroundBlur = nullptr;
     QCheckBox* m_wireframeOverlay = nullptr;

@@ -83,30 +83,32 @@ QVector2D uvFor(const PreviewVertex& value, int uvSet)
 
 namespace PreviewMeshes {
 
-PreviewMesh plane(PlaneOrientation orientation, bool twoSided)
+PreviewMesh plane(PlaneOrientation orientation, bool twoSided, float aspectRatio)
 {
     // OpenGL already renders both windings when culling is disabled, and the
     // preview shader flips back-face normals with gl_FrontFacing. Duplicating
     // this quad at the same coordinates only creates competing depth samples.
     (void)twoSided;
+    const float hx = std::clamp(aspectRatio, 0.25f, 4.0f);
     PreviewMesh mesh;
-    QVector3D a(-1, -1, 0), b(1, -1, 0), c(1, 1, 0), d(-1, 1, 0), n(0, 0, 1);
+    QVector3D a(-hx, -1, 0), b(hx, -1, 0), c(hx, 1, 0), d(-hx, 1, 0), n(0, 0, 1);
     if (orientation == PlaneOrientation::XZ) {
-        a = {-1, 0, -1}; b = {1, 0, -1}; c = {1, 0, 1}; d = {-1, 0, 1}; n = {0, 1, 0};
+        a = {-hx, 0, -1}; b = {hx, 0, -1}; c = {hx, 0, 1}; d = {-hx, 0, 1}; n = {0, 1, 0};
     } else if (orientation == PlaneOrientation::YZ) {
-        a = {0, -1, 1}; b = {0, -1, -1}; c = {0, 1, -1}; d = {0, 1, 1}; n = {1, 0, 0};
+        a = {0, -1, hx}; b = {0, -1, -hx}; c = {0, 1, -hx}; d = {0, 1, hx}; n = {1, 0, 0};
     }
     addQuad(mesh, a, b, c, d, n);
     mesh.submeshes.push_back({QStringLiteral("Plane"), 0, int(mesh.indices.size())});
-    mesh.radius = std::sqrt(2.0f);
+    mesh.radius = std::sqrt(hx * hx + 1.0f);
     generateTangents(mesh);
     return mesh;
 }
 
-PreviewMesh planeGrid(PlaneOrientation orientation, int subdivisions)
+PreviewMesh planeGrid(PlaneOrientation orientation, int subdivisions, float aspectRatio)
 {
     PreviewMesh mesh;
     subdivisions = std::clamp(subdivisions, 2, 256);
+    const float hx = std::clamp(aspectRatio, 0.25f, 4.0f);
     const int row = subdivisions + 1;
     mesh.vertices.reserve(row * row);
     mesh.indices.reserve(subdivisions * subdivisions * 6);
@@ -114,11 +116,11 @@ PreviewMesh planeGrid(PlaneOrientation orientation, int subdivisions)
         const float v = float(y) / float(subdivisions);
         for (int x = 0; x <= subdivisions; ++x) {
             const float u = float(x) / float(subdivisions);
-            QVector3D p(2.0f * u - 1.0f, 2.0f * v - 1.0f, 0.0f), n(0, 0, 1);
+            QVector3D p((2.0f * u - 1.0f) * hx, 2.0f * v - 1.0f, 0.0f), n(0, 0, 1);
             if (orientation == PlaneOrientation::XZ) {
-                p = QVector3D(2.0f * u - 1.0f, 0.0f, 2.0f * v - 1.0f); n = QVector3D(0, 1, 0);
+                p = QVector3D((2.0f * u - 1.0f) * hx, 0.0f, 2.0f * v - 1.0f); n = QVector3D(0, 1, 0);
             } else if (orientation == PlaneOrientation::YZ) {
-                p = QVector3D(0.0f, 2.0f * v - 1.0f, 1.0f - 2.0f * u); n = QVector3D(1, 0, 0);
+                p = QVector3D(0.0f, 2.0f * v - 1.0f, (1.0f - 2.0f * u) * hx); n = QVector3D(1, 0, 0);
             }
             mesh.vertices.push_back(vertex(p, n, QVector2D(u, 1.0f - v)));
         }
@@ -128,7 +130,7 @@ PreviewMesh planeGrid(PlaneOrientation orientation, int subdivisions)
         mesh.indices << a << b << c << a << c << d;
     }
     mesh.submeshes.push_back({QStringLiteral("Displaced Plane"), 0, int(mesh.indices.size())});
-    mesh.radius = std::sqrt(2.0f);
+    mesh.radius = std::sqrt(hx * hx + 1.0f);
     generateTangents(mesh);
     return mesh;
 }

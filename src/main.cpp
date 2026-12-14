@@ -22,6 +22,7 @@
 #include <QElapsedTimer>
 #include <QFont>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
 #include <QKeyEvent>
@@ -33,6 +34,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QToolButton>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
@@ -89,6 +91,91 @@ void applyDarkWindowChrome(QWidget* w)
 #endif
 }
 
+class DialogTitleBar final : public QWidget
+{
+public:
+    explicit DialogTitleBar(QDialog* dlg)
+        : QWidget(dlg), m_dialog(dlg)
+    {
+        setObjectName(QStringLiteral("DialogTitleBar"));
+        setFixedHeight(32);
+        auto* row = new QHBoxLayout(this);
+        row->setContentsMargins(10, 0, 2, 0);
+        row->setSpacing(6);
+
+        auto* iconLabel = new QLabel(this);
+        iconLabel->setFixedSize(16, 16);
+        iconLabel->setScaledContents(true);
+        iconLabel->setPixmap(QPixmap(QStringLiteral(":/app-icon.png"))
+            .scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        row->addWidget(iconLabel, 0, Qt::AlignVCenter);
+
+        m_title = new QLabel(dlg->windowTitle(), this);
+        m_title->setObjectName(QStringLiteral("DialogTitleText"));
+        row->addWidget(m_title, 1, Qt::AlignVCenter);
+
+        m_close = new QToolButton(this);
+        m_close->setObjectName(QStringLiteral("DialogCloseButton"));
+        m_close->setFixedSize(34, 26);
+        m_close->setFocusPolicy(Qt::NoFocus);
+        m_close->setToolTip(QObject::tr("Close"));
+        {
+            QPixmap pm(24, 24);
+            pm.setDevicePixelRatio(2.0);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor(0xd4, 0xd8, 0xe0), 1.25, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.5, 2.5), QPointF(9.5, 9.5));
+            p.drawLine(QPointF(9.5, 2.5), QPointF(2.5, 9.5));
+            m_close->setIcon(QIcon(pm));
+            m_close->setIconSize(QSize(12, 12));
+        }
+        connect(m_close, &QToolButton::clicked, dlg, &QDialog::reject);
+        row->addWidget(m_close, 0, Qt::AlignVCenter);
+    }
+
+    void syncTitle()
+    {
+        if (m_dialog && m_title)
+            m_title->setText(m_dialog->windowTitle());
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton && m_dialog) {
+            m_dragging = true;
+            m_dragOffset = event->globalPosition().toPoint() - m_dialog->frameGeometry().topLeft();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (m_dragging && m_dialog && (event->buttons() & Qt::LeftButton)) {
+            m_dialog->move(event->globalPosition().toPoint() - m_dragOffset);
+            event->accept();
+            return;
+        }
+        QWidget::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            m_dragging = false;
+        QWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    QDialog* m_dialog = nullptr;
+    QLabel* m_title = nullptr;
+    QToolButton* m_close = nullptr;
+    bool m_dragging = false;
+    QPoint m_dragOffset;
+};
+
 class WindowChromeFilter final : public QObject
 {
 public:
@@ -102,34 +189,68 @@ protected:
             return false;
 
         const QEvent::Type type = event->type();
-        if (type == QEvent::Show || type == QEvent::WinIdChange) {
-            applyDarkWindowChrome(widget);
-            if (auto* dlg = qobject_cast<QDialog*>(widget)) {
-                if (!qobject_cast<QFileDialog*>(dlg)
-                    && !dlg->property("_pbrmBevelApplied").toBool()) {
-                    dlg->setProperty("_pbrmBevelApplied", true);
-                    if (QLayout* lay = dlg->layout()) {
-                        const QMargins m = lay->contentsMargins();
-                        lay->setContentsMargins(m.left() + 6, m.top() + 6,
-                                                m.right() + 6, m.bottom() + 6);
-                    }
+        auto* dlg = qobject_cast<QDialog*>(widget);
+        const bool customDialog = dlg && !qobject_cast<QFileDialog*>(dlg);
+
+        if (customDialog && (type == QEvent::Polish || type == QEvent::Show)) {
+            if (!dlg->property("_pbrmDialogFramed").toBool()) {
+                dlg->setProperty("_pbrmDialogFramed", true);
+                if (!dlg->isVisible()) {
+                    dlg->setWindowFlags(dlg->windowFlags() | Qt::FramelessWindowHint);
                 }
+                auto* tb = new DialogTitleBar(dlg);
+                tb->setGeometry(1, 1, qMax(120, dlg->width() - 2), 32);
+                tb->show();
+                tb->raise();
+                if (QLayout* lay = dlg->layout()) {
+                    const QMargins m = lay->contentsMargins();
+                    lay->setContentsMargins(m.left() + 6, m.top() + 36,
+                                            m.right() + 6, m.bottom() + 6);
+                }
+            }
+            if (auto* tb = static_cast<DialogTitleBar*>(dlg->findChild<QWidget*>(QStringLiteral("DialogTitleBar"), Qt::FindDirectChildrenOnly))) {
+                tb->syncTitle();
+                tb->setGeometry(1, 1, qMax(0, dlg->width() - 2), 32);
+                tb->raise();
             }
             return false;
         }
-        if (type == QEvent::Paint) {
-            if (auto* dlg = qobject_cast<QDialog*>(widget)) {
-                if (!qobject_cast<QFileDialog*>(dlg)) {
-                    QPainter p(dlg);
-                    p.fillRect(dlg->rect(), QColor(0x14, 0x15, 0x17));
-                    p.setRenderHint(QPainter::Antialiasing, true);
-                    const QRectF card = QRectF(dlg->rect()).adjusted(6.5, 6.5, -6.5, -6.5);
-                    p.setBrush(QColor(0x2d, 0x2f, 0x33));
-                    p.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
-                    p.drawRoundedRect(card, 6.0, 6.0);
-                    return true;
-                }
+
+        if (customDialog && type == QEvent::Resize) {
+            if (auto* tb = static_cast<DialogTitleBar*>(dlg->findChild<QWidget*>(QStringLiteral("DialogTitleBar"), Qt::FindDirectChildrenOnly))) {
+                tb->setGeometry(1, 1, qMax(0, dlg->width() - 2), 32);
+                tb->raise();
             }
+            return false;
+        }
+
+        if (customDialog && type == QEvent::WindowTitleChange) {
+            if (auto* tb = static_cast<DialogTitleBar*>(dlg->findChild<QWidget*>(QStringLiteral("DialogTitleBar"), Qt::FindDirectChildrenOnly)))
+                tb->syncTitle();
+            return false;
+        }
+
+        if (!customDialog && (type == QEvent::Show || type == QEvent::WinIdChange)) {
+            applyDarkWindowChrome(widget);
+            return false;
+        }
+
+        if (customDialog && type == QEvent::Paint) {
+            QPainter p(dlg);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            // Outer square dark window frame
+            const QRectF outer = QRectF(dlg->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+            p.setBrush(QColor(0x14, 0x15, 0x17));
+            p.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
+            p.drawRect(outer);
+            // Inner beveled body card matching MainWindow panels
+            const QRectF card = QRectF(dlg->rect()).adjusted(6.5, 34.5, -6.5, -6.5);
+            if (card.height() > 16.0 && card.width() > 16.0) {
+                p.setBrush(QColor(0x2d, 0x2f, 0x33));
+                p.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
+                p.drawRoundedRect(card, 6.0, 6.0);
+            }
+            return true;
         }
         return false;
     }

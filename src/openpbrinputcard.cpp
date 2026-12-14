@@ -1383,6 +1383,12 @@ void OpenPbrInputCard::updateThumbnail()
                 shown = TextureImage::isolateChannel(img, ch);
             }
         }
+        if (shown.size() != thumbSize) {
+            QImage scaled = shown.scaled(thumbSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            const int cx = std::max(0, (scaled.width() - thumbSize.width()) / 2);
+            const int cy = std::max(0, (scaled.height() - thumbSize.height()) / 2);
+            shown = scaled.copy(cx, cy, thumbSize.width(), thumbSize.height());
+        }
         m_previewButton->setIcon(QIcon(QPixmap::fromImage(shown)));
         m_previewButton->setIconSize(thumbSize);
         m_previewButton->setText(QString());

@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QMatrix4x4>
 #include <QProcess>
 #include <QTextStream>
@@ -150,6 +151,34 @@ QJsonArray toolList()
             }}
         },
         {QStringLiteral("verb")}));
+
+    list.append(makeTool(QStringLiteral("pbrm_launch_editor"),
+        QStringLiteral("Launch the PBRM Editor GUI application on the user's desktop, optionally opening a specific .pbrm or .pbrmsrc file."),
+        QJsonObject{
+            {QStringLiteral("path"), prop(QStringLiteral("string"), QStringLiteral("Optional: absolute path to a .pbrm or .pbrmsrc file to open on launch."))}
+        },
+        {}));
+
+    list.append(makeTool(QStringLiteral("pbrm_editor_state"),
+        QStringLiteral("Query the live running PBRM Editor GUI state (open tabs, active file, modified flag, read-only state, current page, workspace folder, preview readiness)."),
+        QJsonObject{},
+        {}));
+
+    list.append(makeTool(QStringLiteral("pbrm_editor_action"),
+        QStringLiteral("Execute a live action in the running PBRM Editor GUI. Supported cmd values: open_file, new_tab, switch_tab, close_tab, save, set_workspace, switch_page, compile, compile_as, decompile, set_slot_value, set_setting, set_preview, inspect_texture, return_to_3d, open_dialog, close_editor."),
+        QJsonObject{
+            {QStringLiteral("cmd"), prop(QStringLiteral("string"), QStringLiteral("Live command name."))},
+            {QStringLiteral("args"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("description"), QStringLiteral("Optional JSON object of arguments for the command.")}}}
+        },
+        {QStringLiteral("cmd")}));
+
+    list.append(makeTool(QStringLiteral("pbrm_editor_screenshot"),
+        QStringLiteral("Capture a live PNG screenshot of the running PBRM Editor GUI window (or just the 3D Vulkan preview viewport)."),
+        QJsonObject{
+            {QStringLiteral("outPng"), prop(QStringLiteral("string"), QStringLiteral("Output PNG file path."))},
+            {QStringLiteral("viewportOnly"), prop(QStringLiteral("boolean"), QStringLiteral("If true, capture only the 3D preview viewport instead of the full window (default false)."))}
+        },
+        {QStringLiteral("outPng")}));
 
     return list;
 }
@@ -430,6 +459,69 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
             {QStringLiteral("stderr"), QString::fromUtf8(proc.readAllStandardError())}
         });
     }
+    if (name == QLatin1String("pbrm_launch_editor")) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        const QString editorExe = QDir(appDir).filePath(QStringLiteral("PBRM Editor.exe"));
+        if (!QFileInfo::exists(editorExe))
+            return toolError(QStringLiteral("PBRM Editor.exe not found next to pbrm.exe: %1").arg(editorExe));
+        QStringList launchArgs;
+        const QString filePath = args.value(QStringLiteral("path")).toString().trimmed();
+        if (!filePath.isEmpty())
+            launchArgs << filePath;
+        qint64 pid = 0;
+        if (!QProcess::startDetached(editorExe, launchArgs, appDir, &pid))
+            return toolError(QStringLiteral("Failed to launch %1").arg(editorExe));
+        return toolOk(QJsonObject{
+            {QStringLiteral("launched"), true},
+            {QStringLiteral("exe"), QDir::toNativeSeparators(editorExe)},
+            {QStringLiteral("pid"), pid}
+        });
+    }
+    auto sendLiveIpc = [](const QString& cmd, const QJsonObject& ipcArgs) -> QJsonObject {
+        QLocalSocket sock;
+        sock.connectToServer(QStringLiteral("PBRM_Editor_Live_IPC"));
+        if (!sock.waitForConnected(2000))
+            return toolError(QStringLiteral("PBRM Editor GUI is not running (could not connect to live IPC pipe PBRM_Editor_Live_IPC). Call pbrm_launch_editor first."));
+        QByteArray payload = QJsonDocument(QJsonObject{
+            {QStringLiteral("cmd"), cmd},
+            {QStringLiteral("args"), ipcArgs}
+        }).toJson(QJsonDocument::Compact);
+        payload.append('\n');
+        sock.write(payload);
+        if (!sock.waitForBytesWritten(3000))
+            return toolError(QStringLiteral("Timed out sending command to PBRM Editor GUI."));
+        QByteArray resp;
+        while (!resp.contains('\n')) {
+            if (!sock.waitForReadyRead(15000))
+                return toolError(QStringLiteral("Timed out waiting for response from PBRM Editor GUI."));
+            resp.append(sock.readAll());
+        }
+        const int nl = resp.indexOf('\n');
+        const QJsonDocument doc = QJsonDocument::fromJson(resp.left(nl));
+        if (!doc.isObject())
+            return toolError(QStringLiteral("Invalid JSON response from PBRM Editor GUI."));
+        const QJsonObject obj = doc.object();
+        if (!obj.value(QStringLiteral("ok")).toBool(false))
+            return toolError(obj.value(QStringLiteral("error")).toString(QStringLiteral("Live IPC command failed.")));
+        return toolOk(obj);
+    };
+    if (name == QLatin1String("pbrm_editor_state"))
+        return sendLiveIpc(QStringLiteral("state"), QJsonObject{});
+    if (name == QLatin1String("pbrm_editor_action")) {
+        const QString cmd = args.value(QStringLiteral("cmd")).toString().trimmed();
+        if (cmd.isEmpty())
+            return toolError(QStringLiteral("Missing 'cmd'."));
+        return sendLiveIpc(cmd, args.value(QStringLiteral("args")).toObject());
+    }
+    if (name == QLatin1String("pbrm_editor_screenshot")) {
+        const QString outPng = args.value(QStringLiteral("outPng")).toString().trimmed();
+        if (outPng.isEmpty())
+            return toolError(QStringLiteral("Missing 'outPng'."));
+        return sendLiveIpc(QStringLiteral("screenshot"), QJsonObject{
+            {QStringLiteral("outPng"), outPng},
+            {QStringLiteral("viewportOnly"), args.value(QStringLiteral("viewportOnly")).toBool(false)}
+        });
+    }
     return toolError(QStringLiteral("Unknown tool: %1").arg(name));
 }
 
@@ -476,8 +568,8 @@ int runServer()
                     {QStringLiteral("protocolVersion"), QStringLiteral("2024-11-05")},
                     {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
                     {QStringLiteral("serverInfo"), QJsonObject{
-                        {QStringLiteral("name"), QStringLiteral("fusion-pbrm-editor")},
-                        {QStringLiteral("version"), QStringLiteral("0.5.0")}
+                        {QStringLiteral("name"), QStringLiteral("pbrm-editor")},
+                        {QStringLiteral("version"), QStringLiteral("0.6.2")}
                     }}
                 }}
             });

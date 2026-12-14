@@ -1,4 +1,4 @@
-QT += core gui
+QT += core gui network
 CONFIG += c++20 console
 CONFIG -= app_bundle
 TEMPLATE = app

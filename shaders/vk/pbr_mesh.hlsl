@@ -44,6 +44,10 @@
     float4 uTransmissionScatter; // rgb = transmission_scatter (sRGB), w = subsurface_thickness_atten
     float4 uSurfaceDataExtra;   // x = curvature_val, y = curvature_mode, z = porosity_val, w = porosity_mode
     float4 uPreviewExtra;       // x = uvTiling, y = wireframeOverlay, z = 0, w = 0
+    float4 uFillDirIntensity;   // xyz = dir to fill light, w = intensity (0 = off)
+    float4 uFillColor;          // rgb = fill color (linear), w = 0
+    float4 uRimDirIntensity;    // xyz = dir to rim/back light, w = intensity (0 = off)
+    float4 uRimColor;           // rgb = rim color (linear), w = 0
 };
 
 [[vk::binding(1, 0)]] Texture2D<float4> uBaseTex;
@@ -582,6 +586,34 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         }
         float3 opaqueBody = diffDirect * keyRadiance * nDotL + diffIbl;
         color = (color - opaqueBody) + lerp(opaqueBody, txIbl, txW);
+    }
+
+    // Additional Three-Point Lights (Fill Light & Rim/Back Light)
+    for (int li = 0; li < 2; ++li) {
+        float4 lDirInt = (li == 0) ? uFillDirIntensity : uRimDirIntensity;
+        float3 lCol = (li == 0) ? uFillColor.rgb : uRimColor.rgb;
+        if (lDirInt.w <= 0.001) continue;
+        float3 L2 = normalize(lDirInt.xyz);
+        float3 rad2 = lCol * lDirInt.w;
+        float nDotL2 = max(dot(N, L2), 0.0);
+        if (nDotL2 > 0.0) {
+            float3 H2 = normalize(V + L2);
+            float nDotH2 = max(dot(N, H2), 0.0);
+            float hDotV2 = max(dot(H2, V), 0.0);
+            float a2 = roughness * roughness;
+            float D2 = dGgx(nDotH2, a2);
+            float G2 = gSmith(nDotV, nDotL2, roughness);
+            float3 F2 = fresnelSchlick(hDotV2, F0);
+            float3 spec2 = (D2 * G2 * F2) / max(4.0 * nDotV * nDotL2, 1e-4);
+            float3 diff2 = (1.0 - F2) * (1.0 - metalness) * (baseColor / PI);
+            color += (diff2 + spec2) * rad2 * nDotL2;
+        }
+        if (sssW > 0.001 && sssScale > 0.001 && uSubsurfaceParams.x > 0.5) {
+            float g2 = clamp(uSubsurfaceParams.y, -1.0, 1.0);
+            float nDotLBack2 = max(dot(-N, L2), 0.0);
+            float3 backSss2 = 0.5 * sssColor * (1.0 + g2) * (nDotLBack2 / PI) * sssScale * sssThickAtten;
+            color += (1.0 - metalness) * sssW * backSss2 * rad2;
+        }
     }
 
     // Distortion (screen-space heat-haze / refraction offset field packed in uBentNormalTex.ba)

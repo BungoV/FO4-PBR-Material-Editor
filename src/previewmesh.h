@@ -48,8 +48,8 @@ namespace PreviewMeshes {
 
 enum class PlaneOrientation { XY, XZ, YZ };
 
-PreviewMesh plane(PlaneOrientation orientation = PlaneOrientation::XY, bool twoSided = true);
-PreviewMesh planeGrid(PlaneOrientation orientation = PlaneOrientation::XY, int subdivisions = 64);
+PreviewMesh plane(PlaneOrientation orientation = PlaneOrientation::XY, bool twoSided = true, float aspectRatio = 1.0f);
+PreviewMesh planeGrid(PlaneOrientation orientation = PlaneOrientation::XY, int subdivisions = 64, float aspectRatio = 1.0f);
 PreviewMesh cube();
 PreviewMesh sphere(int segments = 128, int rings = 64);
 void normalizeAndCenter(PreviewMesh& mesh);

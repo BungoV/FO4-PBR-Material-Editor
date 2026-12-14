@@ -2809,13 +2809,55 @@ QWidget* MainWindow::createCompiledMapsPage()
         row->setContentsMargins(8, 7, 8, 7);
         row->setSpacing(10);
 
-        // 64x64 clickable async thumbnail
-        auto* thumb = new QToolButton(card);
+        // 64x64 clickable async thumbnail (single-click: preview in viewport; double-click: open in default app)
+        class CompiledThumbButton final : public QToolButton {
+        public:
+            explicit CompiledThumbButton(QWidget* parent = nullptr) : QToolButton(parent) {
+                m_clickTimer.setSingleShot(true);
+                connect(&m_clickTimer, &QTimer::timeout, this, [this] {
+                    if (onSingleClick) onSingleClick();
+                });
+            }
+            std::function<void()> onSingleClick;
+            std::function<void()> onDoubleClick;
+        protected:
+            void mousePressEvent(QMouseEvent* event) override {
+                if (event->button() == Qt::LeftButton && m_clickTimer.isActive())
+                    m_clickTimer.stop();
+                QToolButton::mousePressEvent(event);
+            }
+            void mouseReleaseEvent(QMouseEvent* event) override {
+                if (event->button() == Qt::LeftButton && rect().contains(event->pos())) {
+                    if (m_ignoreNextRelease) {
+                        m_ignoreNextRelease = false;
+                        QToolButton::mouseReleaseEvent(event);
+                        return;
+                    }
+                    m_clickTimer.start(std::min(240, QApplication::doubleClickInterval()));
+                }
+                QToolButton::mouseReleaseEvent(event);
+            }
+            void mouseDoubleClickEvent(QMouseEvent* event) override {
+                if (event->button() == Qt::LeftButton) {
+                    m_clickTimer.stop();
+                    m_ignoreNextRelease = true;
+                    if (onDoubleClick) onDoubleClick();
+                    event->accept();
+                    return;
+                }
+                QToolButton::mouseDoubleClickEvent(event);
+            }
+        private:
+            QTimer m_clickTimer;
+            bool m_ignoreNextRelease = false;
+        };
+
+        auto* thumb = new CompiledThumbButton(card);
         thumb->setFixedSize(64, 64);
         thumb->setIconSize(QSize(60, 60));
         thumb->setCursor(Qt::PointingHandCursor);
         thumb->setText(QStringLiteral("DDS"));
-        thumb->setToolTip(tr("Click to open %1 in default app. Right-click for more actions.").arg(fileName));
+        thumb->setToolTip(tr("Click: preview %1 in viewport. Double-click: open in default app. Right-click: menu.").arg(fileName));
         thumb->setStyleSheet(QStringLiteral(
             "QToolButton { background: #1e2024; color: #8c939f; border: 1px solid #444850; border-radius: 4px; padding: 0px; font-weight: 600; }"
             "QToolButton:hover { border: 1px solid #9aa4b4; }"
@@ -2844,7 +2886,8 @@ QWidget* MainWindow::createCompiledMapsPage()
                     {QStringLiteral("RGB"), QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B"), QStringLiteral("A")},
                     e.hasSrgb ? QColor(0x52, 0x80, 0xb8) : QColor(0x6c, 0x76, 0x88));
         };
-        connect(thumb, &QToolButton::clicked, this, openDefault);
+        thumb->onSingleClick = inspectIn2D;
+        thumb->onDoubleClick = openDefault;
         auto showCompiledMenu = [card, e, openDefault, showExplorer, inspectIn2D](const QPoint& globalPos) {
             QMenu menu(card);
             menu.addAction(tr("Open in Default App"), openDefault);

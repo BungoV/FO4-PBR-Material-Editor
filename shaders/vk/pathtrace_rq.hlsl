@@ -55,6 +55,11 @@
     float4 uTransmissionColor;
     float4 uTransmissionScatter;
     float4 uSurfaceDataExtra;
+    float4 uPreviewExtra;
+    float4 uFillDirIntensity;
+    float4 uFillColor;
+    float4 uRimDirIntensity;
+    float4 uRimColor;
 };
 
 struct PtVertex {
@@ -527,10 +532,13 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             }
         }
 
-        // Next-Event Estimation: key directional light with hardware shadow ray
-        float keyIntensity = uKeyDirIntensity.w;
+        // Next-Event Estimation: three-point directional lights (Key, Fill, Rim) with hardware shadow rays
+        for (int ptLi = 0; ptLi < 3; ++ptLi) {
+        float4 ptLightDirInt = (ptLi == 0) ? uKeyDirIntensity : ((ptLi == 1) ? uFillDirIntensity : uRimDirIntensity);
+        float3 ptLightCol = (ptLi == 0) ? uKeyColor.rgb : ((ptLi == 1) ? uFillColor.rgb : uRimColor.rgb);
+        float keyIntensity = ptLightDirInt.w;
         if (keyIntensity > 0.001) {
-            float3 L = normalize(uKeyDirIntensity.xyz);
+            float3 L = normalize(ptLightDirInt.xyz);
             float3 lt, lb;
             buildOrthonormalBasis(L, lt, lb);
             float rSun = 0.035 * sqrt(rand01(rng));
@@ -604,7 +612,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     float grazing = pow(1.0 - nDotV, lerp(5.0, 1.5, uFuzzColorRough.w));
                     brdf += fuzzW * grazing * srgbToLinear(uFuzzColorRough.rgb) * 0.5;
                 }
-                radiance += throughput * brdf * (uKeyColor.rgb * keyIntensity) * nDotL;
+                radiance += throughput * brdf * (ptLightCol * keyIntensity) * nDotL;
             }
             // Thin-walled backlit transmission NEE
             float sssScale = clamp(uSubsurfaceExtra.x, 0.0, 10.0);
@@ -614,7 +622,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 if (nDotLBack > 0.0) {
                     float g = clamp(uSubsurfaceParams.y, -1.0, 1.0);
                     float3 backSss = 0.5 * sssColor * (1.0 + g) * (nDotLBack / PI) * sssScale * sssThickAtten;
-                    radiance += throughput * (1.0 - metalness) * sssW * backSss * (uKeyColor.rgb * keyIntensity);
+                    radiance += throughput * (1.0 - metalness) * sssW * backSss * (ptLightCol * keyIntensity);
                 }
             }
             // Volumetric transmission scatter NEE (Henyey-Greenstein phase)
@@ -625,8 +633,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float cosTheta = dot(V, -Ljit);
                 float denom = max(1.0 + gTx * gTx - 2.0 * gTx * cosTheta, 1e-3);
                 float hgPhase = clamp((1.0 - gTx * gTx) / (4.0 * PI * denom * sqrt(denom)), 0.05, 4.0);
-                radiance += throughput * (1.0 - metalness) * txWScat * txScatCol * hgPhase * (uKeyColor.rgb * keyIntensity);
+                radiance += throughput * (1.0 - metalness) * txWScat * txScatCol * hgPhase * (ptLightCol * keyIntensity);
             }
+        }
         }
 
         // Indirect bounce sampling (Coat / Specular GGX / Transmission Refraction / Diffuse)

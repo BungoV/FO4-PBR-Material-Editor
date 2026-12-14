@@ -246,7 +246,10 @@ void TexturePreviewCanvas::showTexture(const QString& name, const QImage& image,
 QRectF TexturePreviewCanvas::fittedBaseRect() const
 {
     const QRectF area(22.0, 24.0, qMax(80.0, width() - 44.0), qMax(80.0, height() - 78.0));
-    if (m_isolated.isNull()) return area;
+    if (m_isolated.isNull()) {
+        const double side = std::min(area.width(), area.height());
+        return QRectF(area.center().x() - side * 0.5, area.center().y() - side * 0.5, side, side);
+    }
     const QSizeF sz = QSizeF(m_isolated.size()).scaled(area.size(), Qt::KeepAspectRatio);
     return QRectF(area.center().x() - sz.width() * 0.5, area.center().y() - sz.height() * 0.5, sz.width(), sz.height());
 }
@@ -365,11 +368,13 @@ void TexturePreviewCanvas::paintEvent(QPaintEvent*)
                 .arg(m_image.width()).arg(m_image.height()).arg(int(std::lround(m_zoom * 100.0))));
         return;
     }
-    QLinearGradient gradient(target.topLeft(), target.bottomRight());
-    gradient.setColorAt(0, m_color.lighter(140)); gradient.setColorAt(1, m_color.darker(150));
-    painter.fillRect(target, gradient);
-    painter.setPen(QColor(235,240,245));
-    painter.drawText(target, Qt::AlignCenter, m_error.isEmpty() ? m_channel : m_error);
+    painter.fillRect(target, QColor(0x28, 0x2a, 0x2e));
+    painter.setPen(QColor(68, 72, 80));
+    painter.drawRect(target);
+    painter.setPen(m_error.isEmpty() ? QColor(215, 220, 228) : QColor(0xe8, 0x5c, 0x5c));
+    painter.drawText(target.adjusted(14.0, 14.0, -14.0, -14.0),
+                     Qt::AlignCenter | Qt::TextWordWrap,
+                     m_error.isEmpty() ? m_channel : m_error);
 }
 
 PbrPreviewGL::PbrPreviewGL(QWidget* parent) : QWidget(parent)
@@ -1166,9 +1171,18 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     }
     const QJsonObject displacement=document.settingGroup(QStringLiteral("Geometry/Displacement"));
     const bool displacementTessellation=displacement.value(QStringLiteral("enabled")).toBool(false)&&m_hasHeight;
-    if(m_displacementTessellation!=displacementTessellation){
+    float newPlaneAspect = 1.0f;
+    const QImage* aspectSource = !m_baseImage.isNull() ? &m_baseImage
+        : (!m_normalImage.isNull() ? &m_normalImage
+        : (!m_rmaosImage.isNull() ? &m_rmaosImage
+        : (!m_emissiveImage.isNull() ? &m_emissiveImage : nullptr)));
+    if (aspectSource && aspectSource->width() > 0 && aspectSource->height() > 0)
+        newPlaneAspect = std::clamp(float(aspectSource->width()) / float(aspectSource->height()), 0.25f, 4.0f);
+    const bool aspectChanged = std::abs(newPlaneAspect - m_planeAspect) > 1e-3f;
+    m_planeAspect = newPlaneAspect;
+    if(m_displacementTessellation!=displacementTessellation || aspectChanged){
         m_displacementTessellation=displacementTessellation;
-        if(m_shape==Shape::Plane){m_mesh=m_displacementTessellation?PreviewMeshes::planeGrid(m_planeOrientation):PreviewMeshes::plane(m_planeOrientation,m_planeTwoSided);m_meshDirty=true;m_vkMeshDirty=true;}
+        if(m_shape==Shape::Plane){m_mesh=m_displacementTessellation?PreviewMeshes::planeGrid(m_planeOrientation,64,m_planeAspect):PreviewMeshes::plane(m_planeOrientation,m_planeTwoSided,m_planeAspect);m_meshDirty=true;m_vkMeshDirty=true;}
     }
     m_texturesDirty = true; update();
 }
@@ -1177,7 +1191,7 @@ void PbrPreviewGL::setShape(Shape shape)
 {
     m_shape = shape;
     if (shape == Shape::Plane) m_mesh = m_displacementTessellation
-        ? PreviewMeshes::planeGrid(m_planeOrientation) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided);
+        ? PreviewMeshes::planeGrid(m_planeOrientation, 64, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect);
     else if (shape == Shape::Cube) m_mesh = PreviewMeshes::cube();
     else if (shape == Shape::Sphere) m_mesh = PreviewMeshes::sphere();
     else if (!m_mesh.isValid()) return;
@@ -1609,6 +1623,16 @@ void PbrPreviewGL::setLighting(float keyIntensity, const QColor& keyColor, float
 {
     m_keyIntensity = keyIntensity; m_keyColor = keyColor; m_keyYaw = keyYaw; m_keyPitch = std::clamp(keyPitch, -89.0f, 89.0f);
     m_environmentIntensity = environmentIntensity; m_environmentYaw = environmentYaw; m_exposure = exposure; update();
+}
+
+void PbrPreviewGL::setExtraLights(bool fillEnabled, float fillIntensity, const QColor& fillColor, float fillYaw, float fillPitch,
+                                  bool rimEnabled, float rimIntensity, const QColor& rimColor, float rimYaw, float rimPitch)
+{
+    m_fillEnabled = fillEnabled; m_fillIntensity = fillIntensity; m_fillColor = fillColor;
+    m_fillYaw = fillYaw; m_fillPitch = std::clamp(fillPitch, -89.0f, 89.0f);
+    m_rimEnabled = rimEnabled; m_rimIntensity = rimIntensity; m_rimColor = rimColor;
+    m_rimYaw = rimYaw; m_rimPitch = std::clamp(rimPitch, -89.0f, 89.0f);
+    update();
 }
 
 void PbrPreviewGL::setAxisView(AxisView value)
@@ -2788,6 +2812,30 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     p.uniforms.uKeyColor[2] = float(m_keyColor.blueF());
     p.uniforms.uKeyColor[3] = m_environmentIntensity;
 
+    auto dirFromAngles = [](float yawDeg, float pitchDeg) {
+        const float y = qDegreesToRadians(yawDeg), pt = qDegreesToRadians(pitchDeg), cp = std::cos(pt);
+        return QVector3D(std::sin(y) * cp, std::sin(pt), std::cos(y) * cp).normalized();
+    };
+    const QVector3D fillDir = dirFromAngles(m_fillYaw, m_fillPitch);
+    p.uniforms.uFillDirIntensity[0] = fillDir.x();
+    p.uniforms.uFillDirIntensity[1] = fillDir.y();
+    p.uniforms.uFillDirIntensity[2] = fillDir.z();
+    p.uniforms.uFillDirIntensity[3] = m_fillEnabled ? std::max(0.0f, m_fillIntensity) : 0.0f;
+    p.uniforms.uFillColor[0] = float(m_fillColor.redF());
+    p.uniforms.uFillColor[1] = float(m_fillColor.greenF());
+    p.uniforms.uFillColor[2] = float(m_fillColor.blueF());
+    p.uniforms.uFillColor[3] = 0.0f;
+
+    const QVector3D rimDir = dirFromAngles(m_rimYaw, m_rimPitch);
+    p.uniforms.uRimDirIntensity[0] = rimDir.x();
+    p.uniforms.uRimDirIntensity[1] = rimDir.y();
+    p.uniforms.uRimDirIntensity[2] = rimDir.z();
+    p.uniforms.uRimDirIntensity[3] = m_rimEnabled ? std::max(0.0f, m_rimIntensity) : 0.0f;
+    p.uniforms.uRimColor[0] = float(m_rimColor.redF());
+    p.uniforms.uRimColor[1] = float(m_rimColor.greenF());
+    p.uniforms.uRimColor[2] = float(m_rimColor.blueF());
+    p.uniforms.uRimColor[3] = 0.0f;
+
     p.uniforms.uEnvParams[0] = qDegreesToRadians(m_environmentYaw);
     p.uniforms.uEnvParams[2] = m_shadowIntensity;
     p.uniforms.uEnvParams[3] = (m_shadowsEnabled && !m_flatView) ? 1.0f : 0.0f;
@@ -3477,7 +3525,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     auto* canvasHost=new QFrame(m_previewSplitter);
     canvasHost->setObjectName(QStringLiteral("PreviewViewportPanel"));
     auto* canvasLayout=new QVBoxLayout(canvasHost);
-    canvasLayout->setContentsMargins(8,8,8,8);canvasLayout->setSpacing(6);
+    canvasLayout->setContentsMargins(6,6,6,6);canvasLayout->setSpacing(6);
     m_title=new QLabel(tr("Material Preview"),canvasHost);m_title->setObjectName(QStringLiteral("SectionTitle"));canvasLayout->addWidget(m_title);
     auto* shaderErrorLabel=new QLabel(canvasHost);
     shaderErrorLabel->setWordWrap(true);
@@ -3506,7 +3554,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     settingsPanel->setObjectName(QStringLiteral("PreviewSettingsPanel"));
     m_settingsBottom=settingsPanel;
     auto* settingsLayout=new QVBoxLayout(m_settingsBottom);
-    settingsLayout->setContentsMargins(8,6,8,8);settingsLayout->setSpacing(6);
+    settingsLayout->setContentsMargins(6,6,6,6);settingsLayout->setSpacing(6);
     buildPreviewControls(settingsLayout);
     // After the Display page exists, not before: the overlay listens to
     // m_debug, m_debugLeft and m_flatView, and connecting to them while they
@@ -3720,7 +3768,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     lightingForm->addRow(tr("Rotation"),m_environmentYaw);
 
     addHeading(lightingForm,tr("Key Light"));
-    m_lightingPreset=new QComboBox(lighting);m_lightingPreset->addItems({tr("Studio"),tr("Direct Sun"),tr("Outdoor Shadow"),tr("Interior"),tr("Neutral Validation"),tr("Rim Backlight"),tr("Overhead Softbox"),tr("Custom")});m_lightingPreset->setToolTip(tr("Apply a complete preview-lighting preset."));
+    m_lightingPreset=new QComboBox(lighting);m_lightingPreset->addItems({tr("Three-Point Studio"),tr("Studio"),tr("Direct Sun"),tr("Outdoor Shadow"),tr("Interior"),tr("Neutral Validation"),tr("Rim Backlight"),tr("Overhead Softbox"),tr("Custom")});m_lightingPreset->setToolTip(tr("Apply a complete preview-lighting preset (including Three-Point Studio: Key + Fill + Rim)."));
     m_keyIntensity=spin(0,20,.25,QString(),lighting);m_keyYaw=spin(-360,360,1,tr("°"),lighting);m_keyPitch=spin(-89,89,1,tr("°"),lighting);
     m_temperature=new QComboBox(lighting);m_temperature->setPlaceholderText(tr("From EXR"));m_temperature->addItem(tr("Warm 3200 K"),3200);m_temperature->addItem(tr("Neutral 5500 K"),5500);m_temperature->addItem(tr("Daylight 6500 K"),6500);m_temperature->addItem(tr("Cool 9000 K"),9000);m_temperature->setCurrentIndex(1);
     m_keyColor=new ColorEdit(temperatureColor(5500),false,lighting);
@@ -3732,6 +3780,29 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     lightingForm->addRow(tr("Color"),m_keyColor);
     auto* directionField=new QWidget(lighting);auto* directionRow=new QHBoxLayout(directionField);directionRow->setContentsMargins(0,0,0,0);directionRow->setSpacing(6);directionRow->addWidget(new QLabel(tr("Azimuth"),directionField));directionRow->addWidget(m_keyYaw,1);directionRow->addWidget(new QLabel(tr("Elevation"),directionField));directionRow->addWidget(m_keyPitch,1);lightingForm->addRow(tr("Direction"),directionField);
     auto* shadowField=new QWidget(lighting);auto* shadowRow=new QHBoxLayout(shadowField);shadowRow->setContentsMargins(0,0,0,0);shadowRow->setSpacing(6);shadowRow->addWidget(m_shadows);shadowRow->addWidget(new QLabel(tr("Strength"),shadowField));shadowRow->addWidget(m_shadowIntensity,1);lightingForm->addRow(tr("Shadows"),shadowField);
+
+    addHeading(lightingForm,tr("Fill Light"));
+    m_fillEnabled=new QCheckBox(tr("Enable fill light"),lighting);
+    m_fillIntensity=spin(0,20,.25,QString(),lighting);m_fillIntensity->setValue(1.5);
+    m_fillColor=new ColorEdit(QColor(QStringLiteral("#DCE8FF")),false,lighting);
+    m_fillYaw=spin(-360,360,1,tr("°"),lighting);m_fillYaw->setValue(55.0);
+    m_fillPitch=spin(-89,89,1,tr("°"),lighting);m_fillPitch->setValue(20.0);
+    lightingForm->addRow(QString(),m_fillEnabled);
+    lightingForm->addRow(tr("Intensity"),m_fillIntensity);
+    lightingForm->addRow(tr("Color"),m_fillColor);
+    auto* fillDirField=new QWidget(lighting);auto* fillDirRow=new QHBoxLayout(fillDirField);fillDirRow->setContentsMargins(0,0,0,0);fillDirRow->setSpacing(6);fillDirRow->addWidget(new QLabel(tr("Azimuth"),fillDirField));fillDirRow->addWidget(m_fillYaw,1);fillDirRow->addWidget(new QLabel(tr("Elevation"),fillDirField));fillDirRow->addWidget(m_fillPitch,1);lightingForm->addRow(tr("Direction"),fillDirField);
+
+    addHeading(lightingForm,tr("Rim Light"));
+    m_rimEnabled=new QCheckBox(tr("Enable rim / back light"),lighting);
+    m_rimIntensity=spin(0,20,.25,QString(),lighting);m_rimIntensity->setValue(2.5);
+    m_rimColor=new ColorEdit(QColor(QStringLiteral("#FFF0DC")),false,lighting);
+    m_rimYaw=spin(-360,360,1,tr("°"),lighting);m_rimYaw->setValue(155.0);
+    m_rimPitch=spin(-89,89,1,tr("°"),lighting);m_rimPitch->setValue(35.0);
+    lightingForm->addRow(QString(),m_rimEnabled);
+    lightingForm->addRow(tr("Intensity"),m_rimIntensity);
+    lightingForm->addRow(tr("Color"),m_rimColor);
+    auto* rimDirField=new QWidget(lighting);auto* rimDirRow=new QHBoxLayout(rimDirField);rimDirRow->setContentsMargins(0,0,0,0);rimDirRow->setSpacing(6);rimDirRow->addWidget(new QLabel(tr("Azimuth"),rimDirField));rimDirRow->addWidget(m_rimYaw,1);rimDirRow->addWidget(new QLabel(tr("Elevation"),rimDirField));rimDirRow->addWidget(m_rimPitch,1);lightingForm->addRow(tr("Direction"),rimDirField);
+
     tabs->addTab(wrapSettingsTab(lighting),tr("Lighting"));
 
     auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(8,8,8,8);displayForm->setVerticalSpacing(6);
@@ -3973,6 +4044,23 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     auto updateShadows=[this]{m_shadowIntensity->setEnabled(m_shadows->isChecked());m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));savePreviewSettings();};
     connect(m_shadows,&QCheckBox::toggled,this,[updateShadows](bool){updateShadows();});connect(m_shadowIntensity,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[updateShadows](double){updateShadows();});
+    auto updateExtraLights=[this]{
+        const bool fOn=m_fillEnabled->isChecked(), rOn=m_rimEnabled->isChecked();
+        m_fillIntensity->setEnabled(fOn);m_fillColor->setEnabled(fOn);m_fillYaw->setEnabled(fOn);m_fillPitch->setEnabled(fOn);
+        m_rimIntensity->setEnabled(rOn);m_rimColor->setEnabled(rOn);m_rimYaw->setEnabled(rOn);m_rimPitch->setEnabled(rOn);
+        m_materialCanvas->setExtraLights(fOn,float(m_fillIntensity->value()),m_fillColor->color(),float(m_fillYaw->value()),float(m_fillPitch->value()),
+                                         rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));
+        m_referenceCanvas->setExtraLights(fOn,float(m_fillIntensity->value()),m_fillColor->color(),float(m_fillYaw->value()),float(m_fillPitch->value()),
+                                          rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));
+        if(!m_applyingLightingPreset) m_lightingPreset->setCurrentIndex(m_lightingPreset->count()-1);
+        savePreviewSettings();
+    };
+    connect(m_fillEnabled,&QCheckBox::toggled,this,[updateExtraLights](bool){updateExtraLights();});
+    connect(m_rimEnabled,&QCheckBox::toggled,this,[updateExtraLights](bool){updateExtraLights();});
+    for(auto* s:{m_fillIntensity,m_fillYaw,m_fillPitch,m_rimIntensity,m_rimYaw,m_rimPitch})
+        connect(s,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[updateExtraLights](double){updateExtraLights();});
+    connect(m_fillColor,&ColorEdit::colorChanged,this,[updateExtraLights](const QColor&){updateExtraLights();});
+    connect(m_rimColor,&ColorEdit::colorChanged,this,[updateExtraLights](const QColor&){updateExtraLights();});
     connect(m_background,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(i));m_backgroundBlur->setEnabled(i==0);savePreviewSettings();});
     connect(m_backgroundBlur,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setBackgroundBlur(float(v));m_referenceCanvas->setBackgroundBlur(float(v));savePreviewSettings();});
     connect(m_wireframeOverlay,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setWireframeOverlay(v);m_referenceCanvas->setWireframeOverlay(v);savePreviewSettings();});
@@ -4168,15 +4256,31 @@ void MaterialPreviewWidget::showSubmeshMaterialsDialog()
 
 void MaterialPreviewWidget::applyLightingPreset(int index)
 {
-    struct Preset{double key,yaw,pitch,env,exposure;int temperature;};
-    static const Preset values[]={{4,-35,45,1,0,5500},{7,-45,55,.65,.25,6500},{1.4,-25,35,1.6,0,9000},{2.1,25,25,.55,-.25,3200},{3.2,-30,40,.8,0,6500},
-        {6,155,35,.45,0,9000},   // Rim Backlight: strong cool key from behind-above, dim fill
-        {3.5,0,75,1.1,0,5500}};  // Overhead Softbox: near-vertical neutral key, bright ambient
+    struct Preset{double key,yaw,pitch,env,exposure;int temperature;bool fillOn;double fillInt,fillYaw,fillPitch;const char* fillHex;bool rimOn;double rimInt,rimYaw,rimPitch;const char* rimHex;};
+    static const Preset values[]={
+        {4.2,-35,40,0.45,0,5500, true, 1.5, 55, 20, "#DCE8FF", true, 2.5, 155, 35, "#FFF0DC"}, // Three-Point Studio
+        {4,-35,45,1,0,5500,      false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Studio
+        {7,-45,55,.65,.25,6500,  false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Direct Sun
+        {1.4,-25,35,1.6,0,9000,  false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Outdoor Shadow
+        {2.1,25,25,.55,-.25,3200,false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Interior
+        {3.2,-30,40,.8,0,6500,   false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Neutral Validation
+        {6,155,35,.45,0,9000,    false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}, // Rim Backlight
+        {3.5,0,75,1.1,0,5500,    false,1.5, 55, 20, "#DCE8FF", false,2.5, 155, 35, "#FFF0DC"}  // Overhead Softbox
+    };
     const auto& p=values[std::clamp(index,0,int(std::size(values))-1)];m_applyingLightingPreset=true;m_deriveExrLightingPreferred=false;m_manualLightStored=false;
     QSignalBlocker deriveBlocker(m_deriveExrLighting),presetBlocker(m_lightingPreset),colorBlocker(m_keyColor),keyBlocker(m_keyIntensity),yawBlocker(m_keyYaw),pitchBlocker(m_keyPitch),environmentBlocker(m_environmentIntensity),exposureBlocker(m_exposure),temperatureBlocker(m_temperature);
+    QSignalBlocker fb(m_fillEnabled),fib(m_fillIntensity),fcb(m_fillColor),fyb(m_fillYaw),fpb(m_fillPitch),rb(m_rimEnabled),rib(m_rimIntensity),rcb(m_rimColor),ryb(m_rimYaw),rpb(m_rimPitch);
     m_deriveExrLighting->setChecked(false);m_lightingPreset->setCurrentIndex(index);m_keyColor->setColor(temperatureColor(p.temperature));m_keyIntensity->setValue(p.key);m_keyYaw->setValue(p.yaw);m_keyPitch->setValue(p.pitch);m_environmentIntensity->setValue(p.env);m_exposure->setValue(p.exposure);
+    m_fillEnabled->setChecked(p.fillOn);m_fillIntensity->setValue(p.fillInt);m_fillColor->setColor(QColor(QString::fromLatin1(p.fillHex)));m_fillYaw->setValue(p.fillYaw);m_fillPitch->setValue(p.fillPitch);
+    m_rimEnabled->setChecked(p.rimOn);m_rimIntensity->setValue(p.rimInt);m_rimColor->setColor(QColor(QString::fromLatin1(p.rimHex)));m_rimYaw->setValue(p.rimYaw);m_rimPitch->setValue(p.rimPitch);
+    m_fillIntensity->setEnabled(p.fillOn);m_fillColor->setEnabled(p.fillOn);m_fillYaw->setEnabled(p.fillOn);m_fillPitch->setEnabled(p.fillOn);
+    m_rimIntensity->setEnabled(p.rimOn);m_rimColor->setEnabled(p.rimOn);m_rimYaw->setEnabled(p.rimOn);m_rimPitch->setEnabled(p.rimOn);
     const int tempIndex=m_temperature->findData(p.temperature);if(tempIndex>=0)m_temperature->setCurrentIndex(tempIndex);m_applyingLightingPreset=false;
-    setDerivedLightingControls(false);m_materialCanvas->setDerivedEnvironmentShadow(false,0);m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));savePreviewSettings();
+    setDerivedLightingControls(false);m_materialCanvas->setDerivedEnvironmentShadow(false,0);
+    m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));
+    m_materialCanvas->setExtraLights(p.fillOn,float(p.fillInt),m_fillColor->color(),float(p.fillYaw),float(p.fillPitch),
+                                     p.rimOn,float(p.rimInt),m_rimColor->color(),float(p.rimYaw),float(p.rimPitch));
+    savePreviewSettings();
 }
 
 void MaterialPreviewWidget::setDerivedLightingControls(bool derived)
@@ -4335,6 +4439,24 @@ void MaterialPreviewWidget::loadPreviewSettings()
     m_materialCanvas->setBackgroundBlur(float(m_backgroundBlur->value()));m_referenceCanvas->setBackgroundBlur(float(m_backgroundBlur->value()));
     m_materialCanvas->setWireframeOverlay(m_wireframeOverlay->isChecked());m_referenceCanvas->setWireframeOverlay(m_wireframeOverlay->isChecked());
     m_materialCanvas->setBackground(static_cast<PbrPreviewGL::Background>(m_background->currentIndex()));m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->currentData().toInt()));m_materialCanvas->setGroundEnabled(m_ground->isChecked());m_materialCanvas->setComparisonEnabled(m_compare->isChecked());m_materialCanvas->setUvSet(m_uvSet->currentIndex());
+    {QSignalBlocker fb(m_fillEnabled),fib(m_fillIntensity),fcb(m_fillColor),fyb(m_fillYaw),fpb(m_fillPitch),rb(m_rimEnabled),rib(m_rimIntensity),rcb(m_rimColor),ryb(m_rimYaw),rpb(m_rimPitch);
+     m_fillEnabled->setChecked(s.value(QStringLiteral("Preview/fillEnabled"),false).toBool());
+     m_fillIntensity->setValue(s.value(QStringLiteral("Preview/fillIntensity"),1.5).toDouble());
+     m_fillColor->setColor(QColor(s.value(QStringLiteral("Preview/fillColor"),QStringLiteral("#DCE8FF")).toString()));
+     m_fillYaw->setValue(s.value(QStringLiteral("Preview/fillYaw"),55.0).toDouble());
+     m_fillPitch->setValue(s.value(QStringLiteral("Preview/fillPitch"),20.0).toDouble());
+     m_rimEnabled->setChecked(s.value(QStringLiteral("Preview/rimEnabled"),false).toBool());
+     m_rimIntensity->setValue(s.value(QStringLiteral("Preview/rimIntensity"),2.5).toDouble());
+     m_rimColor->setColor(QColor(s.value(QStringLiteral("Preview/rimColor"),QStringLiteral("#FFF0DC")).toString()));
+     m_rimYaw->setValue(s.value(QStringLiteral("Preview/rimYaw"),155.0).toDouble());
+     m_rimPitch->setValue(s.value(QStringLiteral("Preview/rimPitch"),35.0).toDouble());}
+    {const bool fOn=m_fillEnabled->isChecked(), rOn=m_rimEnabled->isChecked();
+     m_fillIntensity->setEnabled(fOn);m_fillColor->setEnabled(fOn);m_fillYaw->setEnabled(fOn);m_fillPitch->setEnabled(fOn);
+     m_rimIntensity->setEnabled(rOn);m_rimColor->setEnabled(rOn);m_rimYaw->setEnabled(rOn);m_rimPitch->setEnabled(rOn);
+     m_materialCanvas->setExtraLights(fOn,float(m_fillIntensity->value()),m_fillColor->color(),float(m_fillYaw->value()),float(m_fillPitch->value()),
+                                      rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));
+     m_referenceCanvas->setExtraLights(fOn,float(m_fillIntensity->value()),m_fillColor->color(),float(m_fillYaw->value()),float(m_fillPitch->value()),
+                                       rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));}
     m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));reloadPreviewCubemaps();refreshMeshControls();if(needsSave)savePreviewSettings();
 }
 
@@ -4366,6 +4488,16 @@ void MaterialPreviewWidget::writePreviewSettingsNow() const
     s.setValue(QStringLiteral("Preview/uvTiling"),m_uvTiling->value());
     s.setValue(QStringLiteral("Preview/backgroundBlur"),m_backgroundBlur->value());
     s.setValue(QStringLiteral("Preview/wireframeOverlay"),m_wireframeOverlay->isChecked());
+    s.setValue(QStringLiteral("Preview/fillEnabled"),m_fillEnabled->isChecked());
+    s.setValue(QStringLiteral("Preview/fillIntensity"),m_fillIntensity->value());
+    s.setValue(QStringLiteral("Preview/fillColor"),m_fillColor->color().name());
+    s.setValue(QStringLiteral("Preview/fillYaw"),m_fillYaw->value());
+    s.setValue(QStringLiteral("Preview/fillPitch"),m_fillPitch->value());
+    s.setValue(QStringLiteral("Preview/rimEnabled"),m_rimEnabled->isChecked());
+    s.setValue(QStringLiteral("Preview/rimIntensity"),m_rimIntensity->value());
+    s.setValue(QStringLiteral("Preview/rimColor"),m_rimColor->color().name());
+    s.setValue(QStringLiteral("Preview/rimYaw"),m_rimYaw->value());
+    s.setValue(QStringLiteral("Preview/rimPitch"),m_rimPitch->value());
 }
 
 void MaterialPreviewWidget::reloadPreviewCubemaps()
@@ -4373,7 +4505,8 @@ void MaterialPreviewWidget::reloadPreviewCubemaps()
     QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);
     const QString bundledDefault=PreviewEnvironmentSettings::defaultEnvironmentPath();
     QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),bundledDefault).toString();
-    if(defaultPath.compare(QLatin1String("Shared/Cubemaps/mipblur_DefaultOutside1.dds"),Qt::CaseInsensitive)==0
+    if((defaultPath.compare(QLatin1String("Shared/Cubemaps/mipblur_DefaultOutside1.dds"),Qt::CaseInsensitive)==0
+        || (QFileInfo(defaultPath).isAbsolute() && !QFile::exists(defaultPath)))
        && QFile::exists(bundledDefault))
         defaultPath=bundledDefault;
     QString active=s.value(QStringLiteral("PreviewCubemaps/activePath"),defaultPath).toString();
@@ -4384,6 +4517,28 @@ void MaterialPreviewWidget::reloadPreviewCubemaps()
         QString label = QFileInfo(filePath).completeBaseName();
         label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]_HDR$")));
         label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]$")));
+        static const QHash<QString, QString> kFriendlyNames{
+            {QStringLiteral("lago_disola"),          QStringLiteral("Alpine Lake")},
+            {QStringLiteral("aarfontein_sunrise"),   QStringLiteral("Sunrise")},
+            {QStringLiteral("valley_of_desolation"), QStringLiteral("Clear Desert")},
+            {QStringLiteral("waterkloof_farm"),      QStringLiteral("Countryside")},
+            {QStringLiteral("herkulessaulen"),       QStringLiteral("Forest")},
+            {QStringLiteral("poolbeg"),              QStringLiteral("Coast")},
+            {QStringLiteral("abandoned_garage"),     QStringLiteral("Garage")},
+            {QStringLiteral("ferndale_studio_01"),   QStringLiteral("Studio Bright")},
+            {QStringLiteral("ferndale_studio_07"),   QStringLiteral("Studio Soft")},
+        };
+        const auto it = kFriendlyNames.constFind(label.toLower());
+        if (it != kFriendlyNames.cend())
+            return it.value();
+        if (label.contains(QLatin1Char('_'))) {
+            QStringList words = label.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+            for (QString& w : words) {
+                if (!w.isEmpty() && w.at(0).isLower())
+                    w[0] = w.at(0).toUpper();
+            }
+            label = words.join(QLatin1Char(' '));
+        }
         return label;
     };
     QSignalBlocker blocker(m_cubemap);m_cubemap->clear();
