@@ -1434,7 +1434,11 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
     const uint32_t targetW = uint32_t(std::max(16, params.width));
     const uint32_t targetH = uint32_t(std::max(16, params.height));
     // Physical glare renders the scene to an HDR target (exposed linear light) and tone maps in the glare composite.
-    bool glareActive = params.bloomEnabled && params.glareEnabled && m_glarePipelineLayout != VK_NULL_HANDLE;
+    // Additive (4) and Multiply (5) blend display values; in light before the curve they would change
+    // the material's look, so those keep the classic bloom.
+    const int glareAlphaMode = int(params.uniforms.uViewportSize[3] + 0.5f) & 7;
+    bool glareActive = params.bloomEnabled && params.glareEnabled && m_glarePipelineLayout != VK_NULL_HANDLE
+                       && glareAlphaMode != 4 && glareAlphaMode != 5;
     if (!ensureRenderTargets(targetW, targetH, samples, glareActive))
         return {};
     if (m_pipelineSamples != m_mainRenderPassSamples || m_pipelineHdr != m_mainRenderPassHdr) {

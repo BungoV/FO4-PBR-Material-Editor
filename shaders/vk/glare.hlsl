@@ -65,7 +65,10 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     } else {
         const float4 scene = uSrc0.Load(int3(p, 0));
         const float3 glare = uSrc1.SampleLevel(uLinearClamp, uv, 0.0).rgb;
-        const float3 lin = sanitize(scene.rgb) * pc.keep.rgb + glare;
+        // Scene may hold negative components (AgX inverse of saturated display colours): keep them.
+        const float3 s = clamp(scene.rgb, -60000.0, 60000.0);
+        const float3 sceneSafe = float3(isnan(s.r) ? 0.0 : s.r, isnan(s.g) ? 0.0 : s.g, isnan(s.b) ? 0.0 : s.b);
+        const float3 lin = sceneSafe * pc.keep.rgb + glare;
         uDst[id.xy] = float4(tmCurve(lin, pc.tonemapOp), scene.a);
     }
 }

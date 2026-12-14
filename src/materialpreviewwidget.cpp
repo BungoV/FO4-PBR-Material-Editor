@@ -3858,7 +3858,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_glare->setToolTip(tr("Replaces the bloom with the diffraction glare of a real lens aperture: the Airy pattern of a circular "
                            "f-stop over 6 um sensor pixels, red spreading wider than blue, energy-conserving (the glow is light "
                            "taken from the highlight, not added). Computed on the HDR image before the tonemap curve. "
-                           "Derived from Fraunhofer diffraction; not Gran Turismo's weights. Shaded view only; the path tracer has none."));
+                           "Derived from Fraunhofer diffraction; not Gran Turismo's weights. Shaded view only. Additive and Multiply materials keep the classic bloom; the path tracer has none."));
     m_glareFNumber=new DragNumericEdit(glareRow);
     m_glareFNumber->setRange(1.4,22.0);m_glareFNumber->setDecimals(1);m_glareFNumber->setSingleStep(0.5);m_glareFNumber->setValue(8.0);m_glareFNumber->setPrefix(QStringLiteral("f/"));
     m_glareFNumber->setToolTip(tr("Aperture f-number. Smaller openings (higher f/) diffract more: about 2% of the light at f/1.4, 9% at f/8, 28% at f/22."));

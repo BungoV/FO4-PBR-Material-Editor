@@ -576,7 +576,10 @@ int main(int argc, char* argv[])
         if (glareIndex >= 0 && glareIndex + 1 < args.size())
             preview.setGlare(true, args.at(glareIndex + 1).toFloat());
         if (args.contains(QStringLiteral("--no-bloom")))
-            preview.setBloom(false, 0.4f);        if (pathTraced) {
+            preview.setBloom(false, 0.4f);
+        if (args.contains(QStringLiteral("--no-ssao")))
+            preview.setSsao(false, 0.5f);
+        if (pathTraced) {
             preview.setPathTraced(true);
             preview.setPathTraceSettings(4, 48, 20.0f);
             preview.setTraceDenoise(true);

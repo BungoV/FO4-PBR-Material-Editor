@@ -695,11 +695,9 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     }
     if (alphaMode == 5) {
         // Multiply: lerp from neutral white (1.0) toward surface color by opacity.
-        // On the glare HDR target the factor multiplies linear light, so use the display colour linearised.
-        float3 mulCol = tmOp >= TONEMAP_HDR_OFFSET
-            ? pow(tmCurve(color * exp2(uCameraPos.w), tmOp - TONEMAP_HDR_OFFSET), 2.2)
-            : tmCol;
-        return float4(lerp(float3(1.0, 1.0, 1.0), mulCol, opacity), 1.0);
+        // (Never on the glare HDR target: the renderer keeps glare off for Multiply and Additive,
+        // whose display-space blends have no faithful equivalent in light before the curve.)
+        return float4(lerp(float3(1.0, 1.0, 1.0), tmCol, opacity), 1.0);
     }
     return float4(tmCol, outAlpha);
 }
