@@ -2453,6 +2453,7 @@ int main(int argc, char* argv[])
     const int resetIndex = application.arguments().indexOf(QStringLiteral("--reset-check"));
     if (resetIndex >= 0 && resetIndex + 1 < application.arguments().size()) {
         const QString reportPath = application.arguments().at(resetIndex + 1);
+        const bool startDerived = application.arguments().contains(QStringLiteral("--derive"));
         const QString realApp = QCoreApplication::applicationName();
         struct RestoreSettingsScope {
             QString name;
@@ -2475,7 +2476,9 @@ int main(int argc, char* argv[])
             seed.setValue(QStringLiteral("Preview/objectRotationY"), 45.0);
             seed.setValue(QStringLiteral("Preview/keyIntensity"), 9.0);
             seed.setValue(QStringLiteral("Preview/keyYaw"), 10.0);
-            seed.setValue(QStringLiteral("Preview/deriveExrLighting"), false);
+            // --derive starts in EXR-derived lighting (the fresh-install state), so
+            // the reset has to leave derived mode before it can set the key rig.
+            seed.setValue(QStringLiteral("Preview/deriveExrLighting"), startDerived);
             seed.setValue(QStringLiteral("Preview/environmentIntensity"), 2.5);
             seed.setValue(QStringLiteral("Preview/fillEnabled"), true);
             seed.setValue(QStringLiteral("Preview/fillIntensity"), 5.0);
@@ -2518,25 +2521,74 @@ int main(int argc, char* argv[])
             require(spinValue(fov) == 70.0 && spinValue(tiling) == 3.0,
                 QStringLiteral("the seeded values loaded (fov %1, tiling %2)").arg(spinValue(fov)).arg(spinValue(tiling)));
 
-            // Right-click on the field's text box: the menu offers the one-field
-            // reset, the whole-tab reset and the usual edit actions.
-            QStringList menuItems;
-            if (QLineEdit* edit = fov ? fov->findChild<QLineEdit*>() : nullptr) {
-                QTimer::singleShot(300, preview, [&menuItems] {
+            // Opens the right-click menu on a widget, lists it, and optionally
+            // triggers one entry (otherwise it is closed untouched).
+            const auto openMenu = [preview](QWidget* target, bool triggerResetOne) {
+                QStringList items;
+                if (!target) return items;
+                QTimer::singleShot(300, preview, [&items, triggerResetOne] {
                     auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
                     if (!menu) return;
                     QAction* resetOne = nullptr;
                     for (QAction* action : menu->actions()) {
-                        if (!action->isSeparator()) menuItems << action->text();
+                        if (!action->isSeparator()) items << action->text();
                         if (action->text() == QObject::tr("Reset to Default")) resetOne = action;
                     }
-                    if (resetOne) resetOne->trigger();
+                    if (triggerResetOne && resetOne) resetOne->trigger();
                     menu->close();
                 });
-                QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(4, 4), edit->mapToGlobal(QPoint(4, 4)));
-                QApplication::sendEvent(edit, &event);
+                QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(4, 4), target->mapToGlobal(QPoint(4, 4)));
+                QApplication::sendEvent(target, &event);
+                return items;
+            };
+            QCheckBox* derive = nullptr;
+            QCheckBox* grid = nullptr;
+            for (QCheckBox* box : preview->findChildren<QCheckBox*>()) {
+                if (box->text() == QStringLiteral("Lighting derived from the EXR")) derive = box;
+                if (box->text() == QStringLiteral("Ground grid with axis directions")) grid = box;
             }
+            // Repeated labels (Intensity, Color) are taken in order from the form
+            // that holds the derive checkbox: key/fill/rim follow the environment row.
+            const auto lightingFields = [preview, derive](const QString& label) {
+                QList<QWidget*> found;
+                for (QFormLayout* form : preview->findChildren<QFormLayout*>()) {
+                    if (!derive || !form->parentWidget() || !form->parentWidget()->isAncestorOf(derive)) continue;
+                    for (int row = 0; row < form->rowCount(); ++row) {
+                        QLayoutItem* labelItem = form->itemAt(row, QFormLayout::LabelRole);
+                        QLayoutItem* fieldItem = form->itemAt(row, QFormLayout::FieldRole);
+                        auto* text = labelItem ? qobject_cast<QLabel*>(labelItem->widget()) : nullptr;
+                        if (text && fieldItem && fieldItem->widget() && text->text() == label) found << fieldItem->widget();
+                    }
+                }
+                return found;
+            };
+            const QList<QWidget*> intensities = lightingFields(QStringLiteral("Intensity"));
+            const QList<QWidget*> colors = lightingFields(QStringLiteral("Color"));
+            require(derive && grid && intensities.size() == 4 && colors.size() == 3,
+                QStringLiteral("found the derive and grid checkboxes, 4 lighting intensities, 3 colors (%1, %2)").arg(intensities.size()).arg(colors.size()));
+            QWidget* keyIntensity = intensities.value(1);
+            QWidget* fillColor = colors.value(1);
+            report << QStringLiteral("start: derive %1 (%2)").arg(derive && derive->isChecked() ? QStringLiteral("on") : QStringLiteral("off"),
+                derive && derive->isEnabled() ? QStringLiteral("EXR available") : QStringLiteral("no EXR"));
+
+            // Right-click on the field's text box: the menu offers the one-field
+            // reset, the whole-tab reset and the usual edit actions.
+            const QStringList menuItems = openMenu(fov ? fov->findChild<QLineEdit*>() : nullptr, true);
             report << QStringLiteral("menu: %1").arg(menuItems.join(QStringLiteral(" | ")));
+            const QStringList gridMenu = openMenu(grid, false);
+            report << QStringLiteral("checkbox menu: %1").arg(gridMenu.join(QStringLiteral(" | ")));
+            require(gridMenu == QStringList{QStringLiteral("Reset to Default"), QStringLiteral("Reset All Scene Settings")},
+                QStringLiteral("a checkbox offers just the two resets"));
+            const QStringList colorMenu = openMenu(fillColor, false);
+            report << QStringLiteral("color menu: %1").arg(colorMenu.join(QStringLiteral(" | ")));
+            require(colorMenu.value(0) == QStringLiteral("Reset to Default") && colorMenu.value(1) == QStringLiteral("Reset All Lighting Settings"),
+                QStringLiteral("the fill color offers Reset to Default and Reset All Lighting Settings"));
+            QWidget* scenePage = nullptr;
+            for (QPushButton* button : preview->findChildren<QPushButton*>())
+                if (button->text() == QObject::tr("Reset to Defaults") && button->parentWidget()->isAncestorOf(grid)) scenePage = button->parentWidget();
+            const QStringList pageMenu = openMenu(scenePage, false);
+            require(pageMenu == QStringList{QStringLiteral("Reset All Scene Settings")},
+                QStringLiteral("empty space on the Scene tab offers only the tab reset (%1)").arg(pageMenu.join(QStringLiteral(" | "))));
             require(menuItems.value(0) == QStringLiteral("Reset to Default")
                     && menuItems.value(1) == QStringLiteral("Reset All Scene Settings"),
                 QStringLiteral("the field's menu leads with Reset to Default, then Reset All Scene Settings"));
@@ -2550,7 +2602,8 @@ int main(int argc, char* argv[])
             require(buttons.size() == 3, QStringLiteral("one Reset to Defaults button on each of Scene, Lighting, Display (%1)").arg(buttons.size()));
             for (QPushButton* button : buttons) button->click();
 
-            QTimer::singleShot(800, preview, [&] {
+            // derive/keyIntensity are locals of this lambda: copy them into the timers.
+            QTimer::singleShot(800, preview, [&, derive, keyIntensity] {
                 QSettings saved;
                 const auto savedValue = [&saved](const char* key) { return saved.value(QStringLiteral("Preview/") + QLatin1String(key)); };
                 const auto expect = [&](const char* key, const QVariant& want) {
@@ -2575,15 +2628,42 @@ int main(int argc, char* argv[])
                 expect("tonemap", 2);
                 expect("exposure", 0.0);
                 expect("bloomStrength", 0.4);
-                report << QStringLiteral("deriving from the EXR after reset: %1").arg(savedValue("deriveExrLighting").toString());
-                report << QStringLiteral("Failures: %1").arg(failures);
-                QFile out(reportPath);
-                if (out.open(QIODevice::WriteOnly | QIODevice::Text))
-                    out.write(report.join(QChar('\n')).toUtf8() + '\n');
-                else
-                    ++failures;
-                preview->deleteLater();
-                QTimer::singleShot(200, &application, [&application, &failures] { application.exit(failures ? 1 : 0); });
+                const auto finish = [&] {
+                    report << QStringLiteral("Failures: %1").arg(failures);
+                    QFile out(reportPath);
+                    if (out.open(QIODevice::WriteOnly | QIODevice::Text))
+                        out.write(report.join(QChar('\n')).toUtf8() + '\n');
+                    else
+                        ++failures;
+                    preview->deleteLater();
+                    QTimer::singleShot(200, &application, [&application, &failures] { application.exit(failures ? 1 : 0); });
+                };
+                if (!derive || !keyIntensity) { finish(); return; }
+                if (!derive->isEnabled()) {
+                    // No EXR in this data folder: nothing to derive from, so the stock rig lights the scene.
+                    report << QStringLiteral("after reset: no EXR, key rig in charge");
+                    require(!derive->isChecked() && spinValue(keyIntensity) == 4.0 && keyIntensity->isEnabled(),
+                        QStringLiteral("without an EXR the key is live at 4 (%1)").arg(spinValue(keyIntensity)));
+                    finish();
+                    return;
+                }
+                report << QStringLiteral("after reset: EXR available");
+                require(derive->isChecked() && spinValue(keyIntensity) == 0.0 && !keyIntensity->isEnabled(),
+                    QStringLiteral("the EXR lights the scene again: derive on, key parked at 0 and disabled (%1, %2)")
+                        .arg(derive->isChecked() ? QStringLiteral("on") : QStringLiteral("off")).arg(spinValue(keyIntensity)));
+                // Turning derive off must hand back the STOCK rig the reset set up,
+                // not the seeded 9 / 10 and not the parked zero.
+                derive->click();
+                QTimer::singleShot(800, preview, [&, derive, keyIntensity, finish] {
+                    QSettings after;
+                    require(!derive->isChecked() && keyIntensity->isEnabled() && spinValue(keyIntensity) == 4.0,
+                        QStringLiteral("derive off: key live at 4 (%1)").arg(spinValue(keyIntensity)));
+                    require(std::abs(after.value(QStringLiteral("Preview/keyYaw")).toDouble() + 35.0) < 1e-6
+                            && std::abs(after.value(QStringLiteral("Preview/keyPitch")).toDouble() - 45.0) < 1e-6,
+                        QStringLiteral("derive off: key direction is the stock -35 / 45 (%1 / %2)")
+                            .arg(after.value(QStringLiteral("Preview/keyYaw")).toString(), after.value(QStringLiteral("Preview/keyPitch")).toString()));
+                    finish();
+                });
             });
         });
         return application.exec();
