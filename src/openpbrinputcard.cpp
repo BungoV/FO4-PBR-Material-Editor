@@ -1384,10 +1384,16 @@ void OpenPbrInputCard::updateThumbnail()
             }
         }
         if (shown.size() != thumbSize) {
-            QImage scaled = shown.scaled(thumbSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            const int cx = std::max(0, (scaled.width() - thumbSize.width()) / 2);
-            const int cy = std::max(0, (scaled.height() - thumbSize.height()) / 2);
-            shown = scaled.copy(cx, cy, thumbSize.width(), thumbSize.height());
+            // Fit, don't fill: the texture keeps its own aspect ratio (a square map
+            // stays square), centred on a transparent slot. Cropping it to the wide
+            // 42x22 slot cut off its top and bottom.
+            const QImage scaled = shown.scaled(thumbSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QImage slot(thumbSize, QImage::Format_ARGB32_Premultiplied);
+            slot.fill(Qt::transparent);
+            QPainter painter(&slot);
+            painter.drawImage((thumbSize.width() - scaled.width()) / 2, (thumbSize.height() - scaled.height()) / 2, scaled);
+            painter.end();
+            shown = slot;
         }
         m_previewButton->setIcon(QIcon(QPixmap::fromImage(shown)));
         m_previewButton->setIconSize(thumbSize);
