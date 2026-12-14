@@ -3939,6 +3939,32 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     displayForm->addRow(tr("Max bounces"),m_traceBouncesEdit);
     displayForm->addRow(tr("Max samples"),m_traceMaxSamplesEdit);
     displayForm->addRow(tr("Firefly clamp"),m_traceFireflyEdit);
+    auto* displayReset=new QPushButton(tr("Reset to Defaults"),display);
+    displayReset->setToolTip(tr("Put every setting on this tab back to its default. The reference material and the camera are not touched."));
+    displayForm->addRow(QString(),displayReset);
+    // Same defaults loadPreviewSettings() uses for a fresh install. Each control's own
+    // handler applies the value to the canvases and saves it, so no signals are blocked.
+    connect(displayReset,&QPushButton::clicked,this,[this]{
+        m_background->setCurrentIndex(0);
+        m_backgroundBlur->setValue(0.0);
+        m_antiAliasing->setCurrentIndex(m_antiAliasing->findData(4));
+        m_wireframeOverlay->setChecked(false);
+        m_exposure->setValue(0.0);
+        m_tonemap->setCurrentIndex(2);
+        m_bloomStrength->setValue(0.4);
+        m_glareFNumber->setValue(8.0);
+        m_glare->setChecked(false);
+        m_bloom->setChecked(true);
+        m_ssaoStrength->setValue(0.5);
+        m_ssao->setChecked(true);
+        m_debugSplit->setValue(m_converterMode?50.0:0.0);
+        m_debugLeft->setCurrentIndex(std::max(0,m_debugLeft->findData(int(PbrPreviewGL::DebugView::Shaded))));
+        m_traceBouncesEdit->setValue(4);
+        m_traceMaxSamplesEdit->setValue(512);
+        m_traceFireflyEdit->setValue(20.0);
+        m_traceDenoise->setChecked(true);
+        m_pathTrace->setChecked(false);
+    });
     connect(screenshotButton,&QPushButton::clicked,this,[this]{
         QSettings settings;
         const QString start=settings.value(QStringLiteral("Preview/screenshotDirectory"),settings.value(QStringLiteral("recentDirectory"))).toString();
