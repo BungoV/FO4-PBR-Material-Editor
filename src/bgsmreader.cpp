@@ -1,10 +1,16 @@
 #include "bgsmreader.h"
+#include "textureimage.h"
+#include "texturewriter.h"
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
+#include <algorithm>
 #include <cstring>
 
 namespace Bgsm {
@@ -428,6 +434,13 @@ bool readJsonMaterial(const QJsonObject& object, Kind kindHint, bool hasKindHint
         parsed.glowmap = jbool("bGlowmap");
         parsed.effectPbrSpecular = jbool("bEffectPbrSpecular");
     }
+    const QJsonObject srcObj = object.value(QLatin1String("_editorSource")).toObject();
+    if (!srcObj.isEmpty()) {
+        parsed.opacitySource = srcObj.value(QLatin1String("opacitySource")).toString();
+        parsed.smoothnessSource = srcObj.value(QLatin1String("smoothnessSource")).toString();
+        parsed.specularMaskSource = srcObj.value(QLatin1String("specularMaskSource")).toString();
+        parsed.compiledOutputPath = srcObj.value(QLatin1String("compiledOutputPath")).toString();
+    }
     Q_UNUSED(error);
     *material = parsed;
     return true;
@@ -566,6 +579,572 @@ bool resolveRootChain(Material* material, const MaterialLookup& lookup, QString*
         rootPath = root.rootMaterialPath;
         child = &root;
     }
+    return true;
+}
+
+QByteArray writeJson(const Material& m)
+{
+    auto hexColor = [](const QVector3D& c) {
+        const int r = std::clamp(int(std::lround(c.x() * 255.0f)), 0, 255);
+        const int g = std::clamp(int(std::lround(c.y() * 255.0f)), 0, 255);
+        const int b = std::clamp(int(std::lround(c.z() * 255.0f)), 0, 255);
+        return QStringLiteral("#%1%2%3")
+            .arg(r, 2, 16, QLatin1Char('0'))
+            .arg(g, 2, 16, QLatin1Char('0'))
+            .arg(b, 2, 16, QLatin1Char('0'))
+            .toUpper();
+    };
+    QJsonObject o;
+    o.insert(QStringLiteral("bTileU"), m.tileU);
+    o.insert(QStringLiteral("bTileV"), m.tileV);
+    o.insert(QStringLiteral("fUOffset"), double(m.uOffset));
+    o.insert(QStringLiteral("fVOffset"), double(m.vOffset));
+    o.insert(QStringLiteral("fUScale"), double(m.uScale));
+    o.insert(QStringLiteral("fVScale"), double(m.vScale));
+    o.insert(QStringLiteral("fAlpha"), double(m.alpha));
+    const QString blendStr = (m.blendMode == AlphaBlendMode::Standard) ? QStringLiteral("Standard")
+        : (m.blendMode == AlphaBlendMode::Additive) ? QStringLiteral("Additive")
+        : (m.blendMode == AlphaBlendMode::Multiplicative) ? QStringLiteral("Multiplicative")
+        : QStringLiteral("None");
+    o.insert(QStringLiteral("eAlphaBlendMode"), blendStr);
+    o.insert(QStringLiteral("fAlphaTestRef"), int(m.alphaTestRef));
+    o.insert(QStringLiteral("bAlphaTest"), m.alphaTest);
+    o.insert(QStringLiteral("bZBufferWrite"), m.zBufferWrite);
+    o.insert(QStringLiteral("bZBufferTest"), m.zBufferTest);
+    o.insert(QStringLiteral("bScreenSpaceReflections"), m.screenSpaceReflections);
+    o.insert(QStringLiteral("bWetnessControl_ScreenSpaceReflections"), m.wetnessControlScreenSpaceReflections);
+    o.insert(QStringLiteral("bDecal"), m.decal);
+    o.insert(QStringLiteral("bTwoSided"), m.twoSided);
+    o.insert(QStringLiteral("bDecalNoFade"), m.decalNoFade);
+    o.insert(QStringLiteral("bNonOccluder"), m.nonOccluder);
+    o.insert(QStringLiteral("bRefraction"), m.refraction);
+    o.insert(QStringLiteral("bRefractionFalloff"), m.refractionFalloff);
+    o.insert(QStringLiteral("fRefractionPower"), double(m.refractionPower));
+    o.insert(QStringLiteral("bEnvironmentMapping"), m.environmentMapping);
+    o.insert(QStringLiteral("fEnvironmentMappingMaskScale"), double(m.environmentMappingMaskScale));
+    o.insert(QStringLiteral("bDepthBias"), m.depthBias);
+    o.insert(QStringLiteral("bGrayscaleToPaletteColor"), m.grayscaleToPaletteColor);
+
+    if (m.kind == Kind::Bgsm) {
+        if (!m.diffuseTexture.isEmpty()) o.insert(QStringLiteral("sDiffuseTexture"), m.diffuseTexture);
+        if (!m.normalTexture.isEmpty()) o.insert(QStringLiteral("sNormalTexture"), m.normalTexture);
+        if (!m.smoothSpecTexture.isEmpty()) o.insert(QStringLiteral("sSmoothSpecTexture"), m.smoothSpecTexture);
+        if (!m.greyscaleTexture.isEmpty()) o.insert(QStringLiteral("sGreyscaleTexture"), m.greyscaleTexture);
+        if (!m.envmapTexture.isEmpty()) o.insert(QStringLiteral("sEnvmapTexture"), m.envmapTexture);
+        if (!m.glowTexture.isEmpty()) o.insert(QStringLiteral("sGlowTexture"), m.glowTexture);
+        if (!m.innerLayerTexture.isEmpty()) o.insert(QStringLiteral("sInnerLayerTexture"), m.innerLayerTexture);
+        if (!m.wrinklesTexture.isEmpty()) o.insert(QStringLiteral("sWrinklesTexture"), m.wrinklesTexture);
+        if (!m.displacementTexture.isEmpty()) o.insert(QStringLiteral("sDisplacementTexture"), m.displacementTexture);
+        o.insert(QStringLiteral("bEnableEditorAlphaRef"), m.enableEditorAlphaRef);
+        o.insert(QStringLiteral("bRimLighting"), m.rimLighting);
+        o.insert(QStringLiteral("fRimPower"), double(m.rimPower));
+        o.insert(QStringLiteral("fBackLightPower"), double(m.backLightPower));
+        o.insert(QStringLiteral("bSubsurfaceLighting"), m.subsurfaceLighting);
+        o.insert(QStringLiteral("fSubsurfaceLightingRolloff"), double(m.subsurfaceLightingRolloff));
+        o.insert(QStringLiteral("bSpecularEnabled"), m.specularEnabled);
+        o.insert(QStringLiteral("cSpecularColor"), hexColor(m.specularColor));
+        o.insert(QStringLiteral("fSpecularMult"), double(m.specularMult));
+        o.insert(QStringLiteral("fSmoothness"), double(m.smoothness));
+        o.insert(QStringLiteral("fFresnelPower"), double(m.fresnelPower));
+        o.insert(QStringLiteral("fWetnessControl_SpecScale"), double(m.wetnessSpecScale));
+        o.insert(QStringLiteral("fWetnessControl_SpecPowerScale"), double(m.wetnessSpecPowerScale));
+        o.insert(QStringLiteral("fWetnessControl_SpecMinvar"), double(m.wetnessSpecMinvar));
+        o.insert(QStringLiteral("fWetnessControl_EnvMapScale"), double(m.wetnessEnvMapScale));
+        o.insert(QStringLiteral("fWetnessControl_FresnelPower"), double(m.wetnessFresnelPower));
+        o.insert(QStringLiteral("fWetnessControl_Metalness"), double(m.wetnessMetalness));
+        if (!m.rootMaterialPath.isEmpty()) o.insert(QStringLiteral("sRootMaterialPath"), m.rootMaterialPath);
+        o.insert(QStringLiteral("bAnisoLighting"), m.anisoLighting);
+        o.insert(QStringLiteral("bEmitEnabled"), m.emitEnabled);
+        o.insert(QStringLiteral("cEmittanceColor"), hexColor(m.emittanceColor));
+        o.insert(QStringLiteral("fEmittanceMult"), double(m.emittanceMult));
+        o.insert(QStringLiteral("bModelSpaceNormals"), m.modelSpaceNormals);
+        o.insert(QStringLiteral("bExternalEmittance"), m.externalEmittance);
+        o.insert(QStringLiteral("bBackLighting"), m.backLighting);
+        o.insert(QStringLiteral("bReceiveShadows"), m.receiveShadows);
+        o.insert(QStringLiteral("bHideSecret"), m.hideSecret);
+        o.insert(QStringLiteral("bCastShadows"), m.castShadows);
+        o.insert(QStringLiteral("bDissolveFade"), m.dissolveFade);
+        o.insert(QStringLiteral("bAssumeShadowmask"), m.assumeShadowmask);
+        o.insert(QStringLiteral("bGlowmap"), m.glowmap);
+        o.insert(QStringLiteral("bEnvironmentMappingWindow"), m.environmentMappingWindow);
+        o.insert(QStringLiteral("bEnvironmentMappingEye"), m.environmentMappingEye);
+        o.insert(QStringLiteral("bHair"), m.hair);
+        o.insert(QStringLiteral("cHairTintColor"), hexColor(m.hairTintColor));
+        o.insert(QStringLiteral("bTree"), m.tree);
+        o.insert(QStringLiteral("bFacegen"), m.facegen);
+        o.insert(QStringLiteral("bSkinTint"), m.skinTint);
+        o.insert(QStringLiteral("bTessellate"), m.tessellate);
+        o.insert(QStringLiteral("fDisplacementTextureBias"), double(m.displacementTextureBias));
+        o.insert(QStringLiteral("fDisplacementTextureScale"), double(m.displacementTextureScale));
+        o.insert(QStringLiteral("fTessellationPnScale"), double(m.tessellationPnScale));
+        o.insert(QStringLiteral("fTessellationBaseFactor"), double(m.tessellationBaseFactor));
+        o.insert(QStringLiteral("fTessellationFadeDistance"), double(m.tessellationFadeDistance));
+        o.insert(QStringLiteral("fGrayscaleToPaletteScale"), double(m.grayscaleToPaletteScale));
+        o.insert(QStringLiteral("bSkewSpecularAlpha"), m.skewSpecularAlpha);
+    } else {
+        if (!m.baseTexture.isEmpty()) o.insert(QStringLiteral("sBaseTexture"), m.baseTexture);
+        if (!m.greyscaleTexture.isEmpty()) o.insert(QStringLiteral("sGrayscaleTexture"), m.greyscaleTexture);
+        if (!m.envmapTexture.isEmpty()) o.insert(QStringLiteral("sEnvmapTexture"), m.envmapTexture);
+        if (!m.normalTexture.isEmpty()) o.insert(QStringLiteral("sNormalTexture"), m.normalTexture);
+        if (!m.envmapMaskTexture.isEmpty()) o.insert(QStringLiteral("sEnvmapMaskTexture"), m.envmapMaskTexture);
+        o.insert(QStringLiteral("bBloodEnabled"), m.bloodEnabled);
+        o.insert(QStringLiteral("bEffectLightingEnabled"), m.effectLightingEnabled);
+        o.insert(QStringLiteral("bFalloffEnabled"), m.falloffEnabled);
+        o.insert(QStringLiteral("bFalloffColorEnabled"), m.falloffColorEnabled);
+        o.insert(QStringLiteral("bGrayscaleToPaletteAlpha"), m.grayscaleToPaletteAlpha);
+        o.insert(QStringLiteral("bSoftEnabled"), m.softEnabled);
+        o.insert(QStringLiteral("cBaseColor"), hexColor(m.baseColor));
+        o.insert(QStringLiteral("fBaseColorScale"), double(m.baseColorScale));
+        o.insert(QStringLiteral("fFalloffStartAngle"), double(m.falloffStartAngle));
+        o.insert(QStringLiteral("fFalloffStopAngle"), double(m.falloffStopAngle));
+        o.insert(QStringLiteral("fFalloffStartOpacity"), double(m.falloffStartOpacity));
+        o.insert(QStringLiteral("fFalloffStopOpacity"), double(m.falloffStopOpacity));
+        o.insert(QStringLiteral("fLightingInfluence"), double(m.lightingInfluence));
+        o.insert(QStringLiteral("iEnvmapMinLOD"), int(m.envmapMinLOD));
+        o.insert(QStringLiteral("fSoftDepth"), double(m.softDepth));
+    }
+    if (!m.opacitySource.isEmpty() || !m.smoothnessSource.isEmpty()
+        || !m.specularMaskSource.isEmpty() || !m.compiledOutputPath.isEmpty()) {
+        QJsonObject srcObj;
+        if (!m.opacitySource.isEmpty()) srcObj.insert(QStringLiteral("opacitySource"), m.opacitySource);
+        if (!m.smoothnessSource.isEmpty()) srcObj.insert(QStringLiteral("smoothnessSource"), m.smoothnessSource);
+        if (!m.specularMaskSource.isEmpty()) srcObj.insert(QStringLiteral("specularMaskSource"), m.specularMaskSource);
+        if (!m.compiledOutputPath.isEmpty()) srcObj.insert(QStringLiteral("compiledOutputPath"), m.compiledOutputPath);
+        o.insert(QStringLiteral("_editorSource"), srcObj);
+    }
+    return QJsonDocument(o).toJson(QJsonDocument::Indented);
+}
+
+QByteArray writeBinary(const Material& m)
+{
+    QByteArray out;
+    out.reserve(512);
+    auto u8 = [&](quint8 v) { out.append(char(v)); };
+    auto boolean = [&](bool v) { u8(v ? 1u : 0u); };
+    auto u32 = [&](quint32 v) {
+        char b[4] = {char(v & 0xFFu), char((v >> 8) & 0xFFu), char((v >> 16) & 0xFFu), char((v >> 24) & 0xFFu)};
+        out.append(b, 4);
+    };
+    auto f32 = [&](float v) {
+        quint32 raw = 0;
+        std::memcpy(&raw, &v, 4);
+        u32(raw);
+    };
+    auto color = [&](const QVector3D& c) { f32(c.x()); f32(c.y()); f32(c.z()); };
+    auto str = [&](const QString& s) {
+        const QByteArray latin = s.toLatin1();
+        if (latin.isEmpty()) {
+            u32(0u);
+        } else {
+            u32(quint32(latin.size() + 1));
+            out.append(latin);
+            out.append('\0');
+        }
+    };
+
+    // Fallout 4 v2 binary header
+    u32(m.kind == Kind::Bgsm ? BgsmSignature : BgemSignature);
+    u32(2u);
+    u32((m.tileU ? 2u : 0u) | (m.tileV ? 1u : 0u));
+    f32(m.uOffset);
+    f32(m.vOffset);
+    f32(m.uScale);
+    f32(m.vScale);
+    f32(m.alpha);
+    switch (m.blendMode) {
+    case AlphaBlendMode::None:           u8(0); u32(0); u32(0); break;
+    case AlphaBlendMode::Standard:       u8(1); u32(6); u32(7); break;
+    case AlphaBlendMode::Additive:       u8(1); u32(6); u32(0); break;
+    case AlphaBlendMode::Multiplicative: u8(1); u32(4); u32(1); break;
+    case AlphaBlendMode::Unknown:        u8(0); u32(6); u32(7); break;
+    }
+    u8(m.alphaTestRef);
+    boolean(m.alphaTest);
+    boolean(m.zBufferWrite);
+    boolean(m.zBufferTest);
+    boolean(m.screenSpaceReflections);
+    boolean(m.wetnessControlScreenSpaceReflections);
+    boolean(m.decal);
+    boolean(m.twoSided);
+    boolean(m.decalNoFade);
+    boolean(m.nonOccluder);
+    boolean(m.refraction);
+    boolean(m.refractionFalloff);
+    f32(m.refractionPower);
+    boolean(m.environmentMapping);
+    f32(m.environmentMappingMaskScale);
+    boolean(m.grayscaleToPaletteColor);
+
+    if (m.kind == Kind::Bgsm) {
+        str(m.diffuseTexture);
+        str(m.normalTexture);
+        str(m.smoothSpecTexture);
+        str(m.greyscaleTexture);
+        str(m.envmapTexture);
+        str(m.glowTexture);
+        str(m.innerLayerTexture);
+        str(m.wrinklesTexture);
+        str(m.displacementTexture);
+        boolean(m.enableEditorAlphaRef);
+        boolean(m.rimLighting);
+        f32(m.rimPower);
+        f32(m.backLightPower);
+        boolean(m.subsurfaceLighting);
+        f32(m.subsurfaceLightingRolloff);
+        boolean(m.specularEnabled);
+        color(m.specularColor);
+        f32(m.specularMult);
+        f32(m.smoothness);
+        f32(m.fresnelPower);
+        f32(m.wetnessSpecScale);
+        f32(m.wetnessSpecPowerScale);
+        f32(m.wetnessSpecMinvar);
+        f32(m.wetnessEnvMapScale);
+        f32(m.wetnessFresnelPower);
+        f32(m.wetnessMetalness);
+        str(m.rootMaterialPath);
+        boolean(m.anisoLighting);
+        boolean(m.emitEnabled);
+        if (m.emitEnabled)
+            color(m.emittanceColor);
+        f32(m.emittanceMult);
+        boolean(m.modelSpaceNormals);
+        boolean(m.externalEmittance);
+        boolean(m.backLighting);
+        boolean(m.receiveShadows);
+        boolean(m.hideSecret);
+        boolean(m.castShadows);
+        boolean(m.dissolveFade);
+        boolean(m.assumeShadowmask);
+        boolean(m.glowmap);
+        boolean(m.environmentMappingWindow);
+        boolean(m.environmentMappingEye);
+        boolean(m.hair);
+        color(m.hairTintColor);
+        boolean(m.tree);
+        boolean(m.facegen);
+        boolean(m.skinTint);
+        boolean(m.tessellate);
+        f32(m.displacementTextureBias);
+        f32(m.displacementTextureScale);
+        f32(m.tessellationPnScale);
+        f32(m.tessellationBaseFactor);
+        f32(m.tessellationFadeDistance);
+        f32(m.grayscaleToPaletteScale);
+        boolean(m.skewSpecularAlpha);
+    } else {
+        str(m.baseTexture);
+        str(m.greyscaleTexture);
+        str(m.envmapTexture);
+        str(m.normalTexture);
+        str(m.envmapMaskTexture);
+        boolean(m.bloodEnabled);
+        boolean(m.effectLightingEnabled);
+        boolean(m.falloffEnabled);
+        boolean(m.falloffColorEnabled);
+        boolean(m.grayscaleToPaletteAlpha);
+        boolean(m.softEnabled);
+        color(m.baseColor);
+        f32(m.baseColorScale);
+        f32(m.falloffStartAngle);
+        f32(m.falloffStopAngle);
+        f32(m.falloffStartOpacity);
+        f32(m.falloffStopOpacity);
+        f32(m.lightingInfluence);
+        u8(m.envmapMinLOD);
+        f32(m.softDepth);
+    }
+    return out;
+}
+
+namespace {
+
+bool isLooseImagePath(const QString& path)
+{
+    if (path.isEmpty()) return false;
+    return !path.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive);
+}
+
+QImage loadSourceImg(const QString& path, const QString& srcDir, const QString& textureRoot)
+{
+    if (path.trimmed().isEmpty()) return {};
+    QString resolved = path.trimmed();
+    if (!QFileInfo(resolved).isAbsolute() && !srcDir.isEmpty()) {
+        const QString cand = QDir(srcDir).filePath(resolved);
+        if (QFileInfo::exists(cand)) resolved = cand;
+    }
+    QString err;
+    QImage img = TextureImage::load(resolved, textureRoot, &err);
+    return img.isNull() ? QImage() : img.convertToFormat(QImage::Format_RGBA8888);
+}
+
+QString deriveTextureSubdir(const QString& outputBgsmPath, QString* outModRoot)
+{
+    const QString norm = QDir::fromNativeSeparators(QFileInfo(outputBgsmPath).absolutePath());
+    const int idx = norm.lastIndexOf(QStringLiteral("/materials"), -1, Qt::CaseInsensitive);
+    if (idx >= 0) {
+        if (outModRoot) *outModRoot = norm.left(idx);
+        QString rel = norm.mid(idx + QStringLiteral("/materials").size());
+        if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
+        return rel;
+    }
+    if (outModRoot) *outModRoot = norm;
+    return QString();
+}
+
+} // namespace
+
+bool compileToBinary(const Material& sourceMaterial,
+                     const QString& sourceFilePath,
+                     const QString& outputBgsmPath,
+                     const QString& textureRoot,
+                     int* compiledDdsCount,
+                     QString* error)
+{
+    if (outputBgsmPath.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Output .bgsm/.bgem path is empty.");
+        return false;
+    }
+    Material compiled = sourceMaterial;
+    compiled.version = 2;
+    const QString srcDir = sourceFilePath.isEmpty() ? QString() : QFileInfo(sourceFilePath).absolutePath();
+    const QString baseName = QFileInfo(outputBgsmPath).completeBaseName();
+    QString modRoot;
+    const QString relSubdir = deriveTextureSubdir(outputBgsmPath, &modRoot);
+    const QString texDirAbs = relSubdir.isEmpty()
+        ? QDir(modRoot).filePath(QStringLiteral("Textures"))
+        : QDir(modRoot).filePath(QStringLiteral("Textures/") + relSubdir);
+    const QString relPrefix = relSubdir.isEmpty() ? QString() : (relSubdir + QLatin1Char('/'));
+
+    int ddsWritten = 0;
+    auto writeDdsOut = [&](const QImage& img, const QString& suffix, TextureWriter::DdsFormat fmt, bool normalMips, QString* outRelPath) -> bool {
+        if (img.isNull()) return true;
+        QDir().mkpath(texDirAbs);
+        const QString fileName = baseName + suffix + QStringLiteral(".dds");
+        const QString absOut = QDir(texDirAbs).filePath(fileName);
+        QString wErr;
+        if (!TextureWriter::saveDds(img, absOut, fmt, true, &wErr, QImage(), normalMips)) {
+            if (error) *error = QStringLiteral("Failed to write %1: %2").arg(fileName, wErr);
+            return false;
+        }
+        if (outRelPath) *outRelPath = relPrefix + fileName;
+        ++ddsWritten;
+        return true;
+    };
+
+    // 1. Diffuse / Base (+ optional separate Opacity -> Alpha channel)
+    QString& diffField = (compiled.kind == Kind::Bgsm) ? compiled.diffuseTexture : compiled.baseTexture;
+    if (isLooseImagePath(diffField) || !compiled.opacitySource.isEmpty()) {
+        QImage diffImg = loadSourceImg(diffField, srcDir, textureRoot);
+        QImage opImg = loadSourceImg(compiled.opacitySource, srcDir, textureRoot);
+        if (!diffImg.isNull() || !opImg.isNull()) {
+            const int w = !diffImg.isNull() ? diffImg.width() : opImg.width();
+            const int h = !diffImg.isNull() ? diffImg.height() : opImg.height();
+            if (diffImg.isNull()) {
+                diffImg = QImage(w, h, QImage::Format_RGBA8888);
+                diffImg.fill(Qt::white);
+            }
+            if (!opImg.isNull()) {
+                if (opImg.size() != QSize(w, h))
+                    opImg = opImg.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                for (int y = 0; y < h; ++y) {
+                    uchar* dst = diffImg.scanLine(y);
+                    const uchar* src = opImg.constScanLine(y);
+                    for (int x = 0; x < w; ++x) dst[x * 4 + 3] = src[x * 4 + 0];
+                }
+            }
+            if (!writeDdsOut(diffImg, QStringLiteral("_d"), TextureWriter::DdsFormat::Bc7Srgb, false, &diffField))
+                return false;
+        }
+    }
+
+    // 2. Normal -> _n.dds (BC5 UNORM with renormalized normal-map mips)
+    if (isLooseImagePath(compiled.normalTexture)) {
+        QImage nrmImg = loadSourceImg(compiled.normalTexture, srcDir, textureRoot);
+        if (!nrmImg.isNull()) {
+            if (!writeDdsOut(nrmImg, QStringLiteral("_n"), TextureWriter::DdsFormat::Bc5, true, &compiled.normalTexture))
+                return false;
+        }
+    }
+
+    // 3. Smooth Spec -> _s.dds (BC5 UNORM: R = Smoothness, G = Specular Mask)
+    if (compiled.kind == Kind::Bgsm
+        && (isLooseImagePath(compiled.smoothSpecTexture) || !compiled.smoothnessSource.isEmpty() || !compiled.specularMaskSource.isEmpty())) {
+        QImage packed = loadSourceImg(compiled.smoothSpecTexture, srcDir, textureRoot);
+        QImage smImg = loadSourceImg(compiled.smoothnessSource, srcDir, textureRoot);
+        QImage spImg = loadSourceImg(compiled.specularMaskSource, srcDir, textureRoot);
+        if (!packed.isNull() || !smImg.isNull() || !spImg.isNull()) {
+            const int w = !smImg.isNull() ? smImg.width() : (!spImg.isNull() ? spImg.width() : packed.width());
+            const int h = !smImg.isNull() ? smImg.height() : (!spImg.isNull() ? spImg.height() : packed.height());
+            QImage outS(w, h, QImage::Format_RGBA8888);
+            if (!packed.isNull() && packed.size() != QSize(w, h))
+                packed = packed.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            if (!smImg.isNull() && smImg.size() != QSize(w, h))
+                smImg = smImg.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            if (!spImg.isNull() && spImg.size() != QSize(w, h))
+                spImg = spImg.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            for (int y = 0; y < h; ++y) {
+                uchar* dst = outS.scanLine(y);
+                const uchar* pRow = packed.isNull() ? nullptr : packed.constScanLine(y);
+                const uchar* smRow = smImg.isNull() ? nullptr : smImg.constScanLine(y);
+                const uchar* spRow = spImg.isNull() ? nullptr : spImg.constScanLine(y);
+                for (int x = 0; x < w; ++x) {
+                    dst[x * 4 + 0] = smRow ? smRow[x * 4 + 0] : (pRow ? pRow[x * 4 + 0] : 255);
+                    dst[x * 4 + 1] = spRow ? spRow[x * 4 + 0] : (pRow ? pRow[x * 4 + 1] : 255);
+                    dst[x * 4 + 2] = 0;
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            if (!writeDdsOut(outS, QStringLiteral("_s"), TextureWriter::DdsFormat::Bc5, false, &compiled.smoothSpecTexture))
+                return false;
+        }
+    }
+
+    // 4. Glow -> _g.dds (BC7 sRGB)
+    if (isLooseImagePath(compiled.glowTexture)) {
+        QImage glowImg = loadSourceImg(compiled.glowTexture, srcDir, textureRoot);
+        if (!glowImg.isNull()) {
+            if (!writeDdsOut(glowImg, QStringLiteral("_g"), TextureWriter::DdsFormat::Bc7Srgb, false, &compiled.glowTexture))
+                return false;
+        }
+    }
+
+    // 5. Greyscale -> _gs.dds (BC4)
+    if (isLooseImagePath(compiled.greyscaleTexture)) {
+        QImage gsImg = loadSourceImg(compiled.greyscaleTexture, srcDir, textureRoot);
+        if (!gsImg.isNull()) {
+            if (!writeDdsOut(gsImg, QStringLiteral("_gs"), TextureWriter::DdsFormat::Bc4, false, &compiled.greyscaleTexture))
+                return false;
+        }
+    }
+
+    QDir().mkpath(QFileInfo(outputBgsmPath).absolutePath());
+    QFile outFile(outputBgsmPath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = QStringLiteral("Could not open %1 for writing.").arg(outputBgsmPath);
+        return false;
+    }
+    const QByteArray bin = writeBinary(compiled);
+    if (outFile.write(bin) != bin.size()) {
+        if (error) *error = QStringLiteral("Failed writing binary data to %1.").arg(outputBgsmPath);
+        return false;
+    }
+    if (compiledDdsCount) *compiledDdsCount = ddsWritten;
+    return true;
+}
+
+bool decompileFromBinary(const Material& binaryMaterial,
+                         const QString& binaryFilePath,
+                         const QString& outputSrcPath,
+                         const QString& textureRoot,
+                         int* extractedCount,
+                         QString* error)
+{
+    if (outputSrcPath.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Output .bgsmsrc/.bgemsrc path is empty.");
+        return false;
+    }
+    Material src = binaryMaterial;
+    src.version = 2;
+    src.compiledOutputPath = binaryFilePath;
+
+    const QString outDir = QFileInfo(outputSrcPath).absolutePath();
+    const QString baseName = QFileInfo(outputSrcPath).completeBaseName();
+    QDir().mkpath(outDir);
+
+    int extracted = 0;
+    auto savePng = [&](const QImage& img, const QString& suffix) -> QString {
+        if (img.isNull()) return {};
+        const QString fileName = baseName + suffix + QStringLiteral(".png");
+        const QString absOut = QDir(outDir).filePath(fileName);
+        if (img.save(absOut, "PNG")) {
+            ++extracted;
+            return absOut;
+        }
+        return {};
+    };
+    auto extractChannel = [](const QImage& rgba, int ch) -> QImage {
+        QImage g(rgba.width(), rgba.height(), QImage::Format_Grayscale8);
+        for (int y = 0; y < rgba.height(); ++y) {
+            const uchar* s = rgba.constScanLine(y);
+            uchar* d = g.scanLine(y);
+            for (int x = 0; x < rgba.width(); ++x) d[x] = s[x * 4 + ch];
+        }
+        return g;
+    };
+
+    // 1. Diffuse / Base (+ extract Opacity if alpha varies)
+    QString& diffField = (src.kind == Kind::Bgsm) ? src.diffuseTexture : src.baseTexture;
+    if (!diffField.isEmpty()) {
+        QImage img = loadSourceImg(diffField, QString(), textureRoot);
+        if (!img.isNull()) {
+            bool hasAlpha = false;
+            for (int y = 0; y < img.height() && !hasAlpha; ++y) {
+                const uchar* r = img.constScanLine(y);
+                for (int x = 0; x < img.width(); ++x) {
+                    if (r[x * 4 + 3] < 254) { hasAlpha = true; break; }
+                }
+            }
+            if (hasAlpha) {
+                const QString opPath = savePng(extractChannel(img, 3), QStringLiteral("_opacity"));
+                if (!opPath.isEmpty()) src.opacitySource = opPath;
+            }
+            // Write clean RGB diffuse PNG
+            QImage rgb = img.convertToFormat(QImage::Format_RGB888);
+            const QString dPath = savePng(rgb, QStringLiteral("_diffuse"));
+            if (!dPath.isEmpty()) diffField = dPath;
+        }
+    }
+
+    // 2. Normal
+    if (!src.normalTexture.isEmpty()) {
+        QImage img = loadSourceImg(src.normalTexture, QString(), textureRoot);
+        if (!img.isNull()) {
+            const QString nPath = savePng(img.convertToFormat(QImage::Format_RGB888), QStringLiteral("_normal"));
+            if (!nPath.isEmpty()) src.normalTexture = nPath;
+        }
+    }
+
+    // 3. Smooth Spec -> unpack into separate Smoothness (R) + Specular Mask (G) PNGs!
+    if (src.kind == Kind::Bgsm && !src.smoothSpecTexture.isEmpty()) {
+        QImage img = loadSourceImg(src.smoothSpecTexture, QString(), textureRoot);
+        if (!img.isNull()) {
+            const QString smPath = savePng(extractChannel(img, 0), QStringLiteral("_smoothness"));
+            const QString spPath = savePng(extractChannel(img, 1), QStringLiteral("_specular_mask"));
+            if (!smPath.isEmpty()) src.smoothnessSource = smPath;
+            if (!spPath.isEmpty()) src.specularMaskSource = spPath;
+        }
+    }
+
+    // 4. Glow
+    if (!src.glowTexture.isEmpty()) {
+        QImage img = loadSourceImg(src.glowTexture, QString(), textureRoot);
+        if (!img.isNull()) {
+            const QString gPath = savePng(img.convertToFormat(QImage::Format_RGB888), QStringLiteral("_glow"));
+            if (!gPath.isEmpty()) src.glowTexture = gPath;
+        }
+    }
+
+    // 5. Greyscale
+    if (!src.greyscaleTexture.isEmpty()) {
+        QImage img = loadSourceImg(src.greyscaleTexture, QString(), textureRoot);
+        if (!img.isNull()) {
+            const QString gsPath = savePng(extractChannel(img, 0), QStringLiteral("_greyscale"));
+            if (!gsPath.isEmpty()) src.greyscaleTexture = gsPath;
+        }
+    }
+
+    QFile outFile(outputSrcPath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = QStringLiteral("Could not open %1 for writing.").arg(outputSrcPath);
+        return false;
+    }
+    const QByteArray json = writeJson(src);
+    if (outFile.write(json) != json.size()) {
+        if (error) *error = QStringLiteral("Failed writing JSON to %1.").arg(outputSrcPath);
+        return false;
+    }
+    if (extractedCount) *extractedCount = extracted;
     return true;
 }
 

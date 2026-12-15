@@ -13,6 +13,9 @@
 #include <QVector4D>
 
 #include <cstdint>
+#include <memory>
+
+class OptixDenoiserEngine;
 
 struct VkPbrFrameUniforms {
     float uModel[16];
@@ -104,6 +107,56 @@ public:
                      const QImage& bentNormal = QImage(), const QColor& bentNormalFallback = QColor(128, 128, 255, 255),
                      const QImage& extraMasks = QImage(), const QColor& extraMasksFallback = QColor(255, 0, 255, 255));
 
+    struct CompanionMaterialData {
+        QString cacheKey;
+        QImage base;
+        QImage normal;
+        QImage rmaos;
+        QImage emissive;
+        QVector<QImage> envCubeFaces;
+        QColor baseFallback = Qt::white;
+        QVector3D tint{1.0f, 1.0f, 1.0f};
+        QVector3D specularColor{1.0f, 1.0f, 1.0f};
+        float iblIntensity = 1.0f;
+        float opacity = 1.0f;
+        float colorScale = 1.0f;
+        float roughness = 0.5f;
+        float metallic = 0.0f;
+        float ao = 1.0f;
+        float specularWeight = 1.0f;
+        float normalStrength = 1.0f;
+        QColor normalFallback = QColor(128, 128, 255);
+        QColor emissiveColor = Qt::white;
+        float emissiveIntensity = 0.0f;
+        float emissiveMask = 1.0f;
+        QVector4D uvTransform{1.0f, 1.0f, 0.0f, 0.0f};
+        float uvRotation = 0.0f;
+        int compositionMode = 0;
+        float globalOpacity = 1.0f;
+        float alphaThreshold = 0.5f;
+        bool hasBase = false;
+        bool hasNormal = false;
+        bool hasRmaos = false;
+        bool hasEmissive = false;
+        bool overrideBaseColor = true;
+        bool overrideOpacity = true;
+        bool overrideNormal = true;
+        bool useRoughness = false;
+        bool useMetallic = false;
+        bool useAo = false;
+        bool useSpecularWeight = false;
+        bool overrideEmissiveColor = true;
+        bool overrideEmissiveMask = true;
+    };
+
+    void setCompanionMaterials(const QVector<CompanionMaterialData>& companions);
+
+    struct SubmeshDraw {
+        uint32_t firstIndex = 0;
+        uint32_t indexCount = 0;
+        int companionIndex = -1; // -1 = active edited material
+    };
+
     struct RenderParams {
         int width = 512;
         int height = 512;
@@ -111,6 +164,7 @@ public:
         int backgroundMode = 0;
         float backgroundBlur = 0.0f;
         bool drawGround = false;
+        QColor groundColor = QColor(0x7f, 0x7f, 0x7f);
         bool drawGrid = true;
         bool wireframe = false;
         bool wireframeOverlay = false;
@@ -127,13 +181,26 @@ public:
         QMatrix4x4 invViewProj;
         QMatrix4x4 lightViewProj;
         VkPbrFrameUniforms uniforms{};
+        QVector<SubmeshDraw> submeshDraws;
     };
 
     // Renders a full raster frame on the Vulkan GPU and returns the RGBA8 QImage.
     QImage renderFrame(const RenderParams& params);
 
-    // Renders one progressive hardware Ray Query path-traced sample (0 = reset accumulator).
-    QImage renderPathTracedFrame(const RenderParams& params, int sampleIndex, int maxBounces = 4, float fireflyClamp = 20.0f, bool denoise = true);
+    enum class TraceDenoiserMode {
+        Auto = 0,          // OptiX RTX AI on NVIDIA RTX GPUs, else Vulkan A-Trous G-buffer wavelet
+        OptiX = 1,         // NVIDIA OptiX RTX AI Tensor Core denoiser (falls back to Vulkan A-Trous if unavailable)
+        VulkanAtrous = 2,  // Pure-Vulkan Albedo/Normal/Depth-guided A-Trous wavelet denoiser (all GPUs)
+        Off = 3,           // Raw undenoised Monte Carlo path tracing
+    };
+
+    // Hardware-detected safe upper bound on path-trace samples per GPU submit (adapts to discrete/iGPU & VRAM).
+    int maxTraceBatchSize() const;
+    double targetTraceFrameMs() const;
+    bool supportsOptixDenoiser() const;
+    QString activeDenoiserName(TraceDenoiserMode mode) const;
+    // Renders `batchSamples` progressive hardware Ray Query path-traced samples in one command buffer (sampleIndex == 0 resets accumulator).
+    QImage renderPathTracedFrame(const RenderParams& params, int sampleIndex, int maxBounces = 4, float fireflyClamp = 20.0f, TraceDenoiserMode denoiserMode = TraceDenoiserMode::Auto, int batchSamples = 1);
 
 private:
     bool createPipelines(QString* error);
@@ -175,6 +242,8 @@ private:
     VkDescriptorSet m_glareDescSets[kGlareSetCount] = {};
     VkDescriptorSetLayout m_ptDescLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_ptDescSet = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_ptAtrousDescLayout = VK_NULL_HANDLE;
+    VkDescriptorSet m_ptAtrousDescSets[5] = {};
 
     VkPipelineLayout m_meshPipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_bgPipelineLayout = VK_NULL_HANDLE;
@@ -183,6 +252,7 @@ private:
     VkPipelineLayout m_bloomPipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_glarePipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_ptPipelineLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_ptAtrousPipelineLayout = VK_NULL_HANDLE;
 
     VkRenderPass m_shadowRenderPass = VK_NULL_HANDLE;
     VkRenderPass m_mainRenderPass = VK_NULL_HANDLE;
@@ -203,6 +273,7 @@ private:
     VkPipeline m_bloomPipeline = VK_NULL_HANDLE;
     VkPipeline m_glarePipeline = VK_NULL_HANDLE;
     VkPipeline m_ptPipeline = VK_NULL_HANDLE;
+    VkPipeline m_ptAtrousPipeline = VK_NULL_HANDLE;
 
     // Shadow map (2048x2048 D32F)
     VkImageHandle m_shadowDepth;
@@ -218,11 +289,20 @@ private:
     VkImageHandle m_postOut;
     VkImageHandle m_sceneDepth;
     VkImageHandle m_ptAccum;
+    VkImageHandle m_ptAlbedo;
+    VkImageHandle m_ptNormal;
+    VkImageHandle m_ptDenoiseA;
+    VkImageHandle m_ptDenoiseB;
+    VkBufferHandle m_ptHdrStaging;
+    VkBufferHandle m_ptInteropBuf;
+    void* m_ptInteropHandle = nullptr;
     VkImageHandle m_glareA[kGlareLevels]; // level k+1: downsampled scene, then the accumulated glare
     VkImageHandle m_glareB[kGlareLevels]; // level k+1: horizontal blur scratch
     VkFramebuffer m_mainFb = VK_NULL_HANDLE;
     VkFramebuffer m_sceneDepthFb = VK_NULL_HANDLE;
     VkBufferHandle m_readbackStaging;
+    mutable std::unique_ptr<OptixDenoiserEngine> m_optixDenoiser;
+    mutable bool m_optixChecked = false;
     uint32_t m_rtWidth = 0;
     uint32_t m_rtHeight = 0;
     VkSampleCountFlagBits m_rtSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -234,6 +314,20 @@ private:
     VkBufferHandle m_uniformBuffer;
     VkBufferHandle m_groundUbo;
     VkBufferHandle m_wireOverlayUbo;
+
+    struct CompanionSlot {
+        VkBufferHandle ubo;
+        VkImageHandle tex[4]; // 0=base, 1=normal, 2=rmaos, 3=emissive
+        VkImageHandle envCube;
+        float envCubeMaxMip = 0.0f;
+        VkDescriptorSet descSet = VK_NULL_HANDLE;
+        CompanionMaterialData data;
+        QString uploadedKey;
+        bool active = false;
+    };
+    static constexpr int kMaxCompanionSlots = 32;
+    QVector<CompanionSlot> m_companionSlots;
+    bool m_companionsDescDirty = false;
 
     // Mesh, ground & grid geometry
     VkBufferHandle m_meshVbo;

@@ -1,8 +1,10 @@
 #include "materialpreviewwidget.h"
+#include "bgsmreader.h"
 #include "colorpicker.h"
 #include "disclosureicon.h"
 #include "dragnumericedit.h"
 #include "previewenvironmentsettings.h"
+#include "texturearchive.h"
 #include "texturecache.h"
 #include "textureimage.h"
 #include "texturepacker.h"
@@ -37,6 +39,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
@@ -46,6 +49,9 @@
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QTreeWidget>
+#include <QHeaderView>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -407,9 +413,10 @@ void TexturePreviewCanvas::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), QColor(0x23, 0x25, 0x29));
+    painter.fillRect(rect(), QColor(0x2d, 0x2f, 0x33));
+    const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath clipPath;
-    clipPath.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+    clipPath.addRoundedRect(frameRect, 4.0, 4.0);
     painter.setClipPath(clipPath);
 
     const QRectF base = fittedBaseRect();
@@ -450,15 +457,19 @@ void TexturePreviewCanvas::paintEvent(QPaintEvent*)
         painter.drawText(QRect(8, height() - 36, width() - 16, 26), Qt::AlignCenter,
             m_name + QStringLiteral(" - ") + m_channel + QStringLiteral(" - %1×%2 (%3%)")
                 .arg(m_image.width()).arg(m_image.height()).arg(int(std::lround(m_zoom * 100.0))));
-        return;
+    } else {
+        painter.fillRect(target, QColor(0x28, 0x2a, 0x2e));
+        painter.setPen(QColor(68, 72, 80));
+        painter.drawRect(target);
+        painter.setPen(m_error.isEmpty() ? QColor(215, 220, 228) : QColor(0xe8, 0x5c, 0x5c));
+        painter.drawText(target.adjusted(14.0, 14.0, -14.0, -14.0),
+                         Qt::AlignCenter | Qt::TextWordWrap,
+                         m_error.isEmpty() ? m_channel : m_error);
     }
-    painter.fillRect(target, QColor(0x28, 0x2a, 0x2e));
-    painter.setPen(QColor(68, 72, 80));
-    painter.drawRect(target);
-    painter.setPen(m_error.isEmpty() ? QColor(215, 220, 228) : QColor(0xe8, 0x5c, 0x5c));
-    painter.drawText(target.adjusted(14.0, 14.0, -14.0, -14.0),
-                     Qt::AlignCenter | Qt::TextWordWrap,
-                     m_error.isEmpty() ? m_channel : m_error);
+    painter.setClipping(false);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
+    painter.drawRoundedRect(frameRect, 4.0, 4.0);
 }
 
 PbrPreviewGL::PbrPreviewGL(QWidget* parent) : QWidget(parent)
@@ -468,6 +479,7 @@ PbrPreviewGL::PbrPreviewGL(QWidget* parent) : QWidget(parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
+    setAcceptDrops(true);
     m_freeTimer = new QTimer(this);
     m_freeTimer->setInterval(16);
     connect(m_freeTimer, &QTimer::timeout, this, [this] { freeCameraTick(); });
@@ -520,6 +532,27 @@ void PbrPreviewGL::scheduleAsyncMaterialRefresh()
         m_asyncReloadScheduled = false;
         setMaterial(m_document, m_textureRoot);
     });
+}
+
+static const QImage& missingTextureCheckerboard()
+{
+    static const QImage img = [] {
+        QImage out(256, 256, QImage::Format_RGBA8888);
+        constexpr int cell = 32;
+        for (int y = 0; y < 256; ++y) {
+            uchar* row = out.scanLine(y);
+            const int cy = y / cell;
+            for (int x = 0; x < 256; ++x) {
+                const bool magenta = ((x / cell + cy) & 1) == 0;
+                row[x * 4 + 0] = magenta ? 255 : 0;
+                row[x * 4 + 1] = 0;
+                row[x * 4 + 2] = magenta ? 255 : 0;
+                row[x * 4 + 3] = 255;
+            }
+        }
+        return out;
+    }();
+    return img;
 }
 
 void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QString& textureRoot)
@@ -755,6 +788,10 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     const bool baseHasPacked = !base.path.trimmed().isEmpty();
     const bool rmaosHasPacked = !rmaos.path.trimmed().isEmpty();
     const bool emHasPacked = !emissive.path.trimmed().isEmpty();
+    if (baseColorOn && baseHasPacked && m_baseImage.isNull()
+        && !boolValue(base.values, QStringLiteral("base_color_override"), false)) {
+        m_baseImage = missingTextureCheckerboard();
+    }
 
     m_hasBase = (baseColorOn || opacityOn) && !m_baseImage.isNull();
     m_hasNormal = normalOn && !m_normalImage.isNull() && !normal.path.trimmed().isEmpty();
@@ -1277,9 +1314,23 @@ void PbrPreviewGL::setShape(Shape shape)
     if (shape == Shape::Plane) m_mesh = m_displacementTessellation
         ? PreviewMeshes::planeGrid(m_planeOrientation, 64, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect);
     else if (shape == Shape::Cube) m_mesh = PreviewMeshes::cube();
+    else if (shape == Shape::BeveledCube) m_mesh = PreviewMeshes::beveledCube(m_cubeBevel);
     else if (shape == Shape::Sphere) m_mesh = PreviewMeshes::sphere();
     else if (!m_mesh.isValid()) return;
     m_meshDirty = true; m_vkMeshDirty = true; m_submesh = 0; frameObject(); update();
+}
+
+void PbrPreviewGL::setCubeBevel(float bevel)
+{
+    const float clamped = std::clamp(bevel, 0.0f, 1.0f);
+    if (std::abs(clamped - m_cubeBevel) < 1e-5f) return;
+    m_cubeBevel = clamped;
+    if (m_shape == Shape::BeveledCube) {
+        m_mesh = PreviewMeshes::beveledCube(m_cubeBevel);
+        m_meshDirty = true;
+        m_vkMeshDirty = true;
+        update();
+    }
 }
 
 void PbrPreviewGL::setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, bool twoSided)
@@ -1290,11 +1341,9 @@ void PbrPreviewGL::setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, 
 
 bool PbrPreviewGL::loadCustomMesh(const QString& path, QString* error)
 {
-    const QString suffix=QFileInfo(path).suffix();
-    PreviewMesh imported=suffix.compare(QStringLiteral("nif"),Qt::CaseInsensitive)==0
-        ? PreviewMeshes::loadStaticNif(path,error):PreviewMeshes::loadStaticFbx(path,error);
+    PreviewMesh imported = PreviewMeshes::loadStaticMesh(path, error);
     if (!imported.isValid()) return false;
-    m_mesh = std::move(imported); m_shape = Shape::Custom; m_meshDirty = true; m_vkMeshDirty = true; m_submesh = 0;
+    m_mesh = std::move(imported); m_shape = Shape::Custom; m_meshDirty = true; m_vkMeshDirty = true; m_submesh = 0; m_hiddenSubmeshes.clear(); m_primarySelectedSubmesh = -1; m_secondarySelectedSubmeshes.clear(); m_outlineCacheKey.clear(); m_companions.clear(); m_companionsDirty = true;
     frameObject(); update(); return true;
 }
 
@@ -1349,20 +1398,325 @@ void PbrPreviewGL::setParticleSimulation(float age,bool autoAge,float ageRate,fl
 void PbrPreviewGL::setLandscapeLayer(int layer){const int next=std::clamp(layer,0,15);if(next==m_landscapeLayer)return;m_landscapeLayer=next;setMaterial(m_document,m_textureRoot);}
 void PbrPreviewGL::setSubmesh(int index, bool all) { m_submesh = std::clamp(index, 0, std::max(0, int(m_mesh.submeshes.size()) - 1)); m_applyAllSubmeshes = all; update(); }
 
+static QString detectFallout4DataDir()
+{
+    static bool checked = false;
+    static QString cached;
+    if (checked) return cached;
+    checked = true;
+#ifdef Q_OS_WIN
+    const QStringList regKeys{
+        QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Fallout4"),
+        QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Bethesda Softworks\\Fallout4")
+    };
+    for (const QString& key : regKeys) {
+        const QString p = QSettings(key, QSettings::NativeFormat).value(QStringLiteral("Installed Path")).toString().trimmed();
+        if (!p.isEmpty()) {
+            const QString dataDir = QDir::cleanPath(QDir(p).filePath(QStringLiteral("Data")));
+            if (QDir(dataDir).exists()) {
+                cached = dataDir;
+                break;
+            }
+        }
+    }
+#endif
+    return cached;
+}
+
+static QStringList collectSourceMaterialRoots(const QString& anchorPath)
+{
+    QStringList searchRoots;
+    auto pushRoot = [&](const QString& rawDir, bool includeSubdirs) {
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(rawDir.trimmed()));
+        if (clean.isEmpty() || !QDir(clean).exists()) return;
+        QDir d(clean);
+        if (d.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0
+            || d.dirName().compare(QStringLiteral("Meshes"), Qt::CaseInsensitive) == 0
+            || d.dirName().compare(QStringLiteral("Materials"), Qt::CaseInsensitive) == 0) {
+            d.cdUp();
+        }
+        const QString rootPath = QDir::cleanPath(d.absolutePath());
+        if (!searchRoots.contains(rootPath, Qt::CaseInsensitive))
+            searchRoots.append(rootPath);
+        if (includeSubdirs) {
+            for (const QFileInfo& sub : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString sp = QDir::cleanPath(sub.absoluteFilePath());
+                if (!searchRoots.contains(sp, Qt::CaseInsensitive))
+                    searchRoots.append(sp);
+            }
+        }
+    };
+    if (!anchorPath.isEmpty() && !anchorPath.startsWith(QStringLiteral("ba2://"))) {
+        QDir md = QFileInfo(anchorPath).absoluteDir();
+        if (!searchRoots.contains(md.absolutePath(), Qt::CaseInsensitive))
+            searchRoots.append(md.absolutePath());
+        for (int up = 0; up < 6 && md.exists(); ++up) {
+            if (md.dirName().compare(QStringLiteral("Meshes"), Qt::CaseInsensitive) == 0
+                || md.dirName().compare(QStringLiteral("Materials"), Qt::CaseInsensitive) == 0) {
+                QDir parent = md;
+                if (parent.cdUp()) pushRoot(parent.absolutePath(), false);
+                break;
+            }
+            if (!md.cdUp()) break;
+        }
+    }
+    QSettings settings;
+    for (const QString& modDir : settings.value(QStringLiteral("TextureSources/modFolders")).toStringList())
+        pushRoot(modDir, false);
+    for (const QString& wsDir : settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList())
+        pushRoot(wsDir, true);
+    const QString legacyWs = settings.value(QStringLiteral("Browser/rootFolder")).toString();
+    if (!legacyWs.isEmpty()) pushRoot(legacyWs, true);
+    QString gameData = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString().trimmed();
+    if (gameData.isEmpty()) gameData = detectFallout4DataDir();
+    if (!gameData.isEmpty()) pushRoot(gameData, false);
+    return searchRoots;
+}
+
+static QStringList collectSourceMaterialArchives()
+{
+    QStringList archives;
+    QSettings settings;
+    for (const QString& a : settings.value(QStringLiteral("TextureSources/archives")).toStringList()) {
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(a.trimmed()));
+        if (!clean.isEmpty() && QFileInfo::exists(clean) && !archives.contains(clean, Qt::CaseInsensitive))
+            archives.append(clean);
+    }
+    QString gameData = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString().trimmed();
+    if (gameData.isEmpty()) gameData = detectFallout4DataDir();
+    if (!gameData.isEmpty() && QDir(gameData).exists()) {
+        QDir gd(gameData);
+        if (gd.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0
+            || gd.dirName().compare(QStringLiteral("Materials"), Qt::CaseInsensitive) == 0) {
+            gd.cdUp();
+        }
+        for (const QFileInfo& fi : gd.entryInfoList({QStringLiteral("*Materials*.ba2"), QStringLiteral("* - Main.ba2")}, QDir::Files, QDir::Name)) {
+            const QString clean = QDir::cleanPath(fi.absoluteFilePath());
+            if (!archives.contains(clean, Qt::CaseInsensitive))
+                archives.append(clean);
+        }
+    }
+    return archives;
+}
+
+static bool loadBgsmBytes(const QString& pathSpec, QByteArray* outBytes, const QString& anchorPath = QString())
+{
+    if (!outBytes) return false;
+    if (pathSpec.startsWith(QStringLiteral("ba2://"))) {
+        const QString body = pathSpec.mid(6);
+        const int sep = body.indexOf(QLatin1Char('|'));
+        if (sep <= 0) return false;
+        *outBytes = TextureArchive::extract(body.left(sep), body.mid(sep + 1));
+        return !outBytes->isEmpty();
+    }
+    if (QFileInfo::exists(pathSpec)) {
+        QFile f(pathSpec);
+        if (f.open(QIODevice::ReadOnly)) { *outBytes = f.readAll(); return !outBytes->isEmpty(); }
+    }
+    // Resolve relative material path (e.g. from sRootMaterialPath) across loose Sources & BA2s
+    QString rel = QDir::fromNativeSeparators(pathSpec.trimmed());
+    if (rel.isEmpty()) return false;
+    QString relNoMat = rel;
+    if (relNoMat.startsWith(QStringLiteral("materials/"), Qt::CaseInsensitive))
+        relNoMat.remove(0, 10);
+    for (const QString& root : collectSourceMaterialRoots(anchorPath)) {
+        const QString cand = QDir::cleanPath(QDir(root).filePath(QStringLiteral("Materials/") + relNoMat));
+        if (QFileInfo::exists(cand)) {
+            QFile f(cand);
+            if (f.open(QIODevice::ReadOnly)) { *outBytes = f.readAll(); return !outBytes->isEmpty(); }
+        }
+    }
+    const QString archEntry = QStringLiteral("materials/") + relNoMat;
+    for (const QString& ba2 : collectSourceMaterialArchives()) {
+        if (TextureArchive::contains(ba2, archEntry)) {
+            *outBytes = TextureArchive::extract(ba2, archEntry);
+            if (!outBytes->isEmpty()) return true;
+        }
+    }
+    return false;
+}
+
 PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QString& pbrmPath) const
 {
     CompanionMaterial companion;
     companion.pbrmPath = pbrmPath;
+
+    // Native Fallout 4 .bgsm / .bgem fallback rendering using FO4's lighting formula
+    const bool isBgsmOrBgem = pbrmPath.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+        || pbrmPath.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+        || pbrmPath.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+        || pbrmPath.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive);
+    if (isBgsmOrBgem) {
+        QByteArray rawBytes;
+        if (!loadBgsmBytes(pbrmPath, &rawBytes, pbrmPath)) {
+            companion.error = QStringLiteral("Could not load %1").arg(pbrmPath);
+            return companion;
+        }
+        Bgsm::Material mat;
+        if (!Bgsm::read(rawBytes, &mat, &companion.error))
+            return companion;
+        Bgsm::resolveRootChain(&mat, [&](const QString& refPath, QByteArray* data) {
+            return loadBgsmBytes(refPath, data, pbrmPath);
+        });
+
+        QString texRoot = m_textureRoot;
+        if (!pbrmPath.startsWith(QStringLiteral("ba2://"))) {
+            QDir dir = QFileInfo(pbrmPath).absoluteDir();
+            for (int up = 0; up < 6 && dir.exists(); ++up) {
+                if (dir.dirName().compare(QLatin1String("Materials"), Qt::CaseInsensitive) == 0) {
+                    QDir parent = dir;
+                    if (parent.cdUp() && parent.exists(QStringLiteral("Textures"))) {
+                        texRoot = QDir::cleanPath(parent.filePath(QStringLiteral("Textures")));
+                        break;
+                    }
+                }
+                if (!dir.cdUp()) break;
+            }
+        }
+
+        const QString baseTexPath = (mat.kind == Bgsm::Kind::Bgem) ? mat.baseTexture : mat.diffuseTexture;
+        if (!baseTexPath.isEmpty()) {
+            companion.baseImage = TextureImage::load(baseTexPath, texRoot);
+            if (companion.baseImage.isNull())
+                companion.baseImage = missingTextureCheckerboard();
+        }
+        if (!mat.normalTexture.isEmpty()) companion.normalImage = TextureImage::load(mat.normalTexture, texRoot);
+        if (mat.kind == Bgsm::Kind::Bgsm && mat.glowmap && !mat.glowTexture.isEmpty())
+            companion.emissiveImage = TextureImage::load(mat.glowTexture, texRoot);
+        if (mat.environmentMapping && !mat.envmapTexture.isEmpty()) {
+            const QVector<QImage> faces = TextureImage::loadCubemapFaces(mat.envmapTexture, texRoot);
+            if (faces.size() == 6 && !faces.front().isNull())
+                companion.envCubeFaces = faces;
+        }
+        companion.specularColor = mat.specularColor;
+        companion.iblIntensity = mat.environmentMapping
+            ? std::clamp(mat.environmentMappingMaskScale, 0.25f, 3.0f) : 1.0f;
+
+        // Convert Fallout 4 _s.dds (R = smoothness, G = specular mask) to OpenPBR RMAOS via FO4's Blinn-Phong -> GGX formula
+        auto fo4SmoothToRough = [](float smooth) -> float {
+            const float s = std::clamp(smooth, 0.0f, 1.0f);
+            const float blinnExp = std::exp2(s * 10.0f); // FO4 range 1..1024
+            return std::clamp(std::sqrt(2.0f / (blinnExp + 2.0f)), 0.04f, 1.0f);
+        };
+
+        if (mat.kind == Bgsm::Kind::Bgsm && !mat.smoothSpecTexture.isEmpty()) {
+            const QImage sImg = TextureImage::load(mat.smoothSpecTexture, texRoot);
+            if (!sImg.isNull()) {
+                const QImage src = sImg.convertToFormat(QImage::Format_RGBA8888);
+                QImage rmaos(src.size(), QImage::Format_RGBA8888);
+                const float smoothMul = std::clamp(mat.smoothness, 0.0f, 1.0f);
+                const float specMul = mat.specularEnabled ? std::clamp(mat.specularMult, 0.0f, 2.0f) : 0.0f;
+                const float specColLuma = 0.2126f * mat.specularColor.x() + 0.7152f * mat.specularColor.y() + 0.0722f * mat.specularColor.z();
+                const float effSpecScale = std::clamp(specMul * std::max(0.0f, specColLuma), 0.0f, 1.0f);
+                for (int y = 0; y < src.height(); ++y) {
+                    const uchar* sp = src.constScanLine(y);
+                    uchar* dp = rmaos.scanLine(y);
+                    for (int x = 0; x < src.width(); ++x) {
+                        const float sVal = (float(sp[x * 4 + 0]) / 255.0f) * smoothMul;
+                        const float gVal = (float(sp[x * 4 + 1]) / 255.0f) * effSpecScale;
+                        const float envMetal = (mat.environmentMapping && mat.environmentMappingMaskScale > 0.5f)
+                            ? std::clamp((float(sp[x * 4 + 1]) / 255.0f) * std::clamp(mat.environmentMappingMaskScale * 0.65f, 0.0f, 1.0f), 0.0f, 1.0f)
+                            : 0.0f;
+                        dp[x * 4 + 0] = uchar(std::clamp(int(std::lround(fo4SmoothToRough(sVal) * 255.0f)), 0, 255));
+                        dp[x * 4 + 1] = uchar(std::clamp(int(std::lround(envMetal * 255.0f)), 0, 255));
+                        dp[x * 4 + 2] = 255u; // AO = 1.0
+                        dp[x * 4 + 3] = uchar(std::clamp(int(std::lround(std::clamp(gVal, 0.0f, 1.0f) * 255.0f)), 0, 255));
+                    }
+                }
+                companion.rmaosImage = std::move(rmaos);
+            }
+        }
+
+        companion.hasBase = !companion.baseImage.isNull();
+        companion.hasNormal = !companion.normalImage.isNull();
+        companion.hasRmaos = !companion.rmaosImage.isNull();
+        companion.hasEmissive = !companion.emissiveImage.isNull();
+        companion.overrideBaseColor = !companion.hasBase;
+        companion.overrideNormal = !companion.hasNormal;
+        companion.normalStrength = 1.0f;
+        companion.normalSpace = mat.modelSpaceNormals ? 1 : 0;
+        companion.roughness = fo4SmoothToRough(mat.smoothness);
+        companion.metallic = 0.0f;
+        companion.ao = 1.0f;
+        companion.specularWeight = mat.specularEnabled ? std::clamp(mat.specularMult, 0.0f, 1.0f) : 0.0f;
+        companion.useRoughness = companion.hasRmaos;
+        companion.useMetallic = companion.hasRmaos && mat.environmentMapping && mat.environmentMappingMaskScale > 0.5f;
+        companion.useAo = false;
+        companion.useSpecularWeight = companion.hasRmaos;
+
+        if (mat.kind == Bgsm::Kind::Bgem) {
+            companion.tint = mat.baseColor;
+            companion.colorScale = std::max(0.0f, mat.baseColorScale);
+            if (!mat.effectLightingEnabled) {
+                companion.emissiveImage = companion.baseImage;
+                companion.hasEmissive = companion.hasBase;
+                companion.emissiveColor = mat.baseColor;
+                companion.emissiveIntensity = std::max(0.0f, mat.baseColorScale) * 0.65f;
+                companion.overrideEmissiveColor = !companion.hasEmissive;
+                companion.overrideEmissiveMask = true;
+            }
+        } else if (mat.emitEnabled) {
+            companion.emissiveColor = mat.emittanceColor;
+            companion.emissiveIntensity = std::max(0.0f, mat.emittanceMult);
+            companion.overrideEmissiveColor = !companion.hasEmissive;
+            companion.overrideEmissiveMask = true;
+        }
+
+        const bool usesAlpha = mat.alphaTest || mat.blendMode != Bgsm::AlphaBlendMode::None;
+        companion.overrideOpacity = !(companion.hasBase && usesAlpha);
+        companion.opacity = 1.0f;
+        companion.globalOpacity = std::clamp(mat.alpha, 0.0f, 1.0f);
+        companion.alphaThreshold = float(mat.alphaTestRef) / 255.0f;
+        if (mat.alphaTest) companion.compositionMode = 1;
+        else if (mat.blendMode == Bgsm::AlphaBlendMode::Standard) companion.compositionMode = 2;
+        else if (mat.blendMode == Bgsm::AlphaBlendMode::Additive) companion.compositionMode = 4;
+        else if (mat.blendMode == Bgsm::AlphaBlendMode::Multiplicative) companion.compositionMode = 5;
+        else companion.compositionMode = 0;
+
+        companion.twoSided = mat.twoSided;
+        companion.uvTransform = QVector4D(mat.uScale, mat.vScale, mat.uOffset, mat.vOffset);
+        return companion;
+    }
+
     Pbr::MaterialDocument document;
-    if (!document.load(pbrmPath, &companion.error)) return companion;
+    bool loaded = false;
+    if (pbrmPath.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+        loaded = TexturePacker::loadSourceFile(pbrmPath, &document, nullptr, &companion.error);
+    } else {
+        loaded = document.load(pbrmPath, &companion.error);
+    }
+    if (!loaded) {
+        companion.baseImage = missingTextureCheckerboard();
+        companion.hasBase = true;
+        companion.overrideBaseColor = false;
+        return companion;
+    }
+    QString texRoot = m_textureRoot;
+    {
+        QDir dir = QFileInfo(pbrmPath).absoluteDir();
+        for (int up = 0; up < 6 && dir.exists(); ++up) {
+            if (dir.dirName().compare(QLatin1String("Materials"), Qt::CaseInsensitive) == 0) {
+                QDir parent = dir;
+                if (parent.cdUp() && parent.exists(QStringLiteral("Textures"))) {
+                    texRoot = QDir::cleanPath(parent.filePath(QStringLiteral("Textures")));
+                    break;
+                }
+            }
+            if (!dir.cdUp()) break;
+        }
+    }
     const auto base = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"));
     const auto normal = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal"));
     const auto rmaos = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"));
     const auto emissive = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive"));
-    companion.baseImage = loadTexture(base, m_textureRoot);
-    companion.normalImage = loadTexture(normal, m_textureRoot);
-    companion.rmaosImage = loadTexture(rmaos, m_textureRoot);
-    companion.emissiveImage = loadTexture(emissive, m_textureRoot);
+    companion.baseImage = loadTexture(base, texRoot);
+    if (!base.path.trimmed().isEmpty() && companion.baseImage.isNull()
+        && !boolValue(base.values, QStringLiteral("base_color_override"), false)) {
+        companion.baseImage = missingTextureCheckerboard();
+    }
+    companion.normalImage = loadTexture(normal, texRoot);
+    companion.rmaosImage = loadTexture(rmaos, texRoot);
+    companion.emissiveImage = loadTexture(emissive, texRoot);
     companion.hasBase = !companion.baseImage.isNull();
     companion.hasNormal = !companion.normalImage.isNull();
     companion.hasRmaos = !companion.rmaosImage.isNull();
@@ -1450,22 +1804,211 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
 
 void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>& assignments)
 {
-    m_companions.clear();
-    QHash<QString, int> companionByPath;
+    // Keep already-loaded companion materials resident in their GPU slots so
+    // switching PBR <-> Legacy (or clicking Outliner variants) is instant.
+    for (auto& c : m_companions)
+        c.submeshes.clear();
+
+    auto buildCacheKey = [](const QString& pathSpec) -> QString {
+        if (pathSpec.startsWith(QStringLiteral("ba2://")))
+            return pathSpec.toLower();
+        const QFileInfo fi(pathSpec);
+        return pathSpec.toLower() + QLatin1Char('|')
+            + QString::number(fi.lastModified().toMSecsSinceEpoch())
+            + QLatin1Char('|') + QString::number(fi.size());
+    };
+
+    bool anyChanged = false;
     for (const auto& assignment : assignments) {
         if (assignment.second.isEmpty()) continue;
         int submeshIndex = -1;
         for (int i = 0; i < m_mesh.submeshes.size(); ++i)
             if (m_mesh.submeshes[i].name == assignment.first) { submeshIndex = i; break; }
         if (submeshIndex < 0) continue;
-        int companionIndex = companionByPath.value(assignment.second, -1);
+
+        const QString key = buildCacheKey(assignment.second);
+        int companionIndex = -1;
+        for (int c = 0; c < int(m_companions.size()); ++c) {
+            if (m_companions[c].cacheKey == key) { companionIndex = c; break; }
+        }
         if (companionIndex < 0) {
-            companionIndex = int(m_companions.size());
-            m_companions.push_back(makeCompanionMaterial(assignment.second));
-            companionByPath.insert(assignment.second, companionIndex);
+            CompanionMaterial loaded = makeCompanionMaterial(assignment.second);
+            loaded.cacheKey = key;
+            // Reuse a slot with the same path (if file changed on disk), or append up to 32,
+            // or evict an unused slot.
+            int targetSlot = -1;
+            for (int c = 0; c < int(m_companions.size()); ++c) {
+                if (m_companions[c].pbrmPath.compare(assignment.second, Qt::CaseInsensitive) == 0) {
+                    targetSlot = c;
+                    break;
+                }
+            }
+            if (targetSlot >= 0) {
+                m_companions[targetSlot] = std::move(loaded);
+                companionIndex = targetSlot;
+            } else if (int(m_companions.size()) < 32) {
+                companionIndex = int(m_companions.size());
+                m_companions.push_back(std::move(loaded));
+            } else {
+                for (int c = 0; c < int(m_companions.size()); ++c) {
+                    if (m_companions[c].submeshes.isEmpty()) { targetSlot = c; break; }
+                }
+                if (targetSlot < 0) targetSlot = 0;
+                m_companions[targetSlot] = std::move(loaded);
+                companionIndex = targetSlot;
+            }
+            anyChanged = true;
         }
         m_companions[companionIndex].submeshes.append(submeshIndex);
     }
+    if (anyChanged) m_companionsDirty = true;
+    update();
+}
+
+void PbrPreviewGL::updateLiveLegacyMaterial(const QString& pathSpec, const Bgsm::Material& mat)
+{
+    int targetSlot = -1;
+    for (int c = 0; c < int(m_companions.size()); ++c) {
+        if (m_companions[c].pbrmPath.compare(pathSpec, Qt::CaseInsensitive) == 0) {
+            targetSlot = c;
+            break;
+        }
+    }
+    if (targetSlot < 0) return;
+
+    auto& existing = m_companions[targetSlot];
+    const QVector<int> keepSubmeshes = existing.submeshes;
+
+    QString texRoot = m_textureRoot;
+    if (!pathSpec.startsWith(QStringLiteral("ba2://"))) {
+        QDir dir = QFileInfo(pathSpec).absoluteDir();
+        for (int up = 0; up < 6 && dir.exists(); ++up) {
+            if (dir.dirName().compare(QLatin1String("Materials"), Qt::CaseInsensitive) == 0) {
+                QDir parent = dir;
+                if (parent.cdUp() && parent.exists(QStringLiteral("Textures"))) {
+                    texRoot = QDir::cleanPath(parent.filePath(QStringLiteral("Textures")));
+                    break;
+                }
+            }
+            if (!dir.cdUp()) break;
+        }
+    }
+
+    auto fo4SmoothToRough = [](float smooth) -> float {
+        const float s = std::clamp(smooth, 0.0f, 1.0f);
+        const float blinnExp = std::exp2(s * 10.0f);
+        return std::clamp(std::sqrt(2.0f / (blinnExp + 2.0f)), 0.04f, 1.0f);
+    };
+
+    const QString baseTexPath = (mat.kind == Bgsm::Kind::Bgem) ? mat.baseTexture : mat.diffuseTexture;
+    const QString texSig = QStringLiteral("live|%1|%2|%3|%4|%5|%6|%7|%8|%9")
+        .arg(baseTexPath, mat.normalTexture, mat.smoothSpecTexture, mat.glowTexture, mat.envmapTexture)
+        .arg(mat.smoothness, 0, 'f', 3).arg(mat.specularMult, 0, 'f', 3)
+        .arg(mat.environmentMapping ? mat.environmentMappingMaskScale : -1.0f, 0, 'f', 3)
+        .arg(mat.specularEnabled ? 1 : 0);
+
+    // Only reload/repack textures when texture paths or _s packing multipliers changed.
+    if (existing.cacheKey != texSig) {
+        existing.baseImage = {};
+        if (!baseTexPath.isEmpty()) {
+            existing.baseImage = TextureImage::load(baseTexPath, texRoot);
+            if (existing.baseImage.isNull()) existing.baseImage = missingTextureCheckerboard();
+        }
+        existing.normalImage = !mat.normalTexture.isEmpty() ? TextureImage::load(mat.normalTexture, texRoot) : QImage{};
+        existing.emissiveImage = (mat.kind == Bgsm::Kind::Bgsm && mat.glowmap && !mat.glowTexture.isEmpty())
+            ? TextureImage::load(mat.glowTexture, texRoot) : QImage{};
+        existing.envCubeFaces.clear();
+        if (mat.environmentMapping && !mat.envmapTexture.isEmpty()) {
+            const QVector<QImage> faces = TextureImage::loadCubemapFaces(mat.envmapTexture, texRoot);
+            if (faces.size() == 6 && !faces.front().isNull()) existing.envCubeFaces = faces;
+        }
+        existing.rmaosImage = {};
+        if (mat.kind == Bgsm::Kind::Bgsm && !mat.smoothSpecTexture.isEmpty()) {
+            const QImage sImg = TextureImage::load(mat.smoothSpecTexture, texRoot);
+            if (!sImg.isNull()) {
+                const QImage src = sImg.convertToFormat(QImage::Format_RGBA8888);
+                QImage rmaos(src.size(), QImage::Format_RGBA8888);
+                const float smoothMul = std::clamp(mat.smoothness, 0.0f, 1.0f);
+                const float specMul = mat.specularEnabled ? std::clamp(mat.specularMult, 0.0f, 2.0f) : 0.0f;
+                const float specColLuma = 0.2126f * mat.specularColor.x() + 0.7152f * mat.specularColor.y() + 0.0722f * mat.specularColor.z();
+                const float effSpecScale = std::clamp(specMul * std::max(0.0f, specColLuma), 0.0f, 1.0f);
+                for (int y = 0; y < src.height(); ++y) {
+                    const uchar* sp = src.constScanLine(y);
+                    uchar* dp = rmaos.scanLine(y);
+                    for (int x = 0; x < src.width(); ++x) {
+                        const float sVal = (float(sp[x * 4 + 0]) / 255.0f) * smoothMul;
+                        const float gVal = (float(sp[x * 4 + 1]) / 255.0f) * effSpecScale;
+                        const float envMetal = (mat.environmentMapping && mat.environmentMappingMaskScale > 0.5f)
+                            ? std::clamp((float(sp[x * 4 + 1]) / 255.0f) * std::clamp(mat.environmentMappingMaskScale * 0.65f, 0.0f, 1.0f), 0.0f, 1.0f)
+                            : 0.0f;
+                        dp[x * 4 + 0] = uchar(std::clamp(int(std::lround(fo4SmoothToRough(sVal) * 255.0f)), 0, 255));
+                        dp[x * 4 + 1] = uchar(std::clamp(int(std::lround(envMetal * 255.0f)), 0, 255));
+                        dp[x * 4 + 2] = 255u;
+                        dp[x * 4 + 3] = uchar(std::clamp(int(std::lround(std::clamp(gVal, 0.0f, 1.0f) * 255.0f)), 0, 255));
+                    }
+                }
+                existing.rmaosImage = std::move(rmaos);
+            }
+        }
+        existing.cacheKey = texSig;
+    }
+
+    existing.submeshes = keepSubmeshes;
+    existing.hasBase = !existing.baseImage.isNull();
+    existing.hasNormal = !existing.normalImage.isNull();
+    existing.hasRmaos = !existing.rmaosImage.isNull();
+    existing.hasEmissive = !existing.emissiveImage.isNull();
+    existing.overrideBaseColor = !existing.hasBase;
+    existing.overrideNormal = !existing.hasNormal;
+    existing.normalStrength = 1.0f;
+    existing.normalSpace = mat.modelSpaceNormals ? 1 : 0;
+    existing.roughness = fo4SmoothToRough(mat.smoothness);
+    existing.metallic = 0.0f;
+    existing.ao = 1.0f;
+    existing.specularWeight = mat.specularEnabled ? std::clamp(mat.specularMult, 0.0f, 1.0f) : 0.0f;
+    existing.specularColor = mat.specularColor;
+    existing.iblIntensity = mat.environmentMapping ? std::clamp(mat.environmentMappingMaskScale, 0.25f, 3.0f) : 1.0f;
+    existing.useRoughness = existing.hasRmaos;
+    existing.useMetallic = existing.hasRmaos && mat.environmentMapping && mat.environmentMappingMaskScale > 0.5f;
+    existing.useAo = false;
+    existing.useSpecularWeight = existing.hasRmaos;
+    existing.tint = QVector3D(1.0f, 1.0f, 1.0f);
+    existing.colorScale = 1.0f;
+    existing.emissiveIntensity = 0.0f;
+    existing.overrideEmissiveColor = true;
+    existing.overrideEmissiveMask = true;
+
+    if (mat.kind == Bgsm::Kind::Bgem) {
+        existing.tint = mat.baseColor;
+        existing.colorScale = std::max(0.0f, mat.baseColorScale);
+        if (!mat.effectLightingEnabled) {
+            existing.emissiveImage = existing.baseImage;
+            existing.hasEmissive = existing.hasBase;
+            existing.emissiveColor = mat.baseColor;
+            existing.emissiveIntensity = std::max(0.0f, mat.baseColorScale) * 0.65f;
+            existing.overrideEmissiveColor = !existing.hasEmissive;
+            existing.overrideEmissiveMask = true;
+        }
+    } else if (mat.emitEnabled) {
+        existing.emissiveColor = mat.emittanceColor;
+        existing.emissiveIntensity = std::max(0.0f, mat.emittanceMult);
+        existing.overrideEmissiveColor = !existing.hasEmissive;
+        existing.overrideEmissiveMask = true;
+    }
+
+    const bool usesAlpha = mat.alphaTest || mat.blendMode != Bgsm::AlphaBlendMode::None;
+    existing.overrideOpacity = !(existing.hasBase && usesAlpha);
+    existing.opacity = 1.0f;
+    existing.globalOpacity = std::clamp(mat.alpha, 0.0f, 1.0f);
+    existing.alphaThreshold = float(mat.alphaTestRef) / 255.0f;
+    if (mat.alphaTest) existing.compositionMode = 1;
+    else if (mat.blendMode == Bgsm::AlphaBlendMode::Standard) existing.compositionMode = 2;
+    else if (mat.blendMode == Bgsm::AlphaBlendMode::Additive) existing.compositionMode = 4;
+    else if (mat.blendMode == Bgsm::AlphaBlendMode::Multiplicative) existing.compositionMode = 5;
+    else existing.compositionMode = 0;
+
+    existing.twoSided = mat.twoSided;
+    existing.uvTransform = QVector4D(mat.uScale, mat.vScale, mat.uOffset, mat.vOffset);
     m_companionsDirty = true;
     update();
 }
@@ -1593,6 +2136,7 @@ void PbrPreviewGL::setGlare(bool enabled, float fNumber) { m_glareEnabled = enab
 void PbrPreviewGL::setExposure(float ev) { m_exposure = std::clamp(ev, -10.0f, 10.0f); update(); }
 void PbrPreviewGL::setSsao(bool enabled, float strength) { m_ssaoEnabled = enabled; m_ssaoStrength = std::clamp(strength, 0.0f, 1.0f); update(); }
 void PbrPreviewGL::setGroundEnabled(bool value) { m_groundEnabled = value; update(); }
+void PbrPreviewGL::setGroundColor(const QColor& color) { if (color.isValid()) { m_groundColor = color; update(); } }
 bool PbrPreviewGL::specularColorLayerBound() const { return (m_specialMask&(1<<SpecularColorLayer))!=0; }
 void PbrPreviewGL::setShadows(bool enabled, float intensity) { m_shadowsEnabled=enabled;m_shadowIntensity=std::clamp(intensity,0.0f,1.0f);update(); }
 void PbrPreviewGL::setDerivedEnvironmentShadow(bool enabled, float directionalWeight) { m_derivedEnvironmentShadow=enabled;m_derivedEnvironmentShadowWeight=std::clamp(directionalWeight,0.0f,1.0f);update(); }
@@ -1656,7 +2200,8 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
 
     double weightedLuminance = 0, solidAngleSum = 0;
     float maximumLuminance = 0;
-    QVector3D maximumDirection, maximumColor;
+    QVector3D maximumDirection, maximumColor, excessFlux;
+    const float texelArea = 4.0f * float(stride * stride) / float(size * size);
     for (int face = 0; face < 6; ++face) for (int y = stride / 2; y < size; y += stride) for (int x = stride / 2; x < size; x += stride) {
         const float u = 2.0f * (float(x) + .5f) / float(size) - 1.0f;
         const float v = 2.0f * (float(y) + .5f) / float(size) - 1.0f;
@@ -1665,6 +2210,10 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
         const float value = luminance(color);
         weightedLuminance += double(value) * solidAngle; solidAngleSum += solidAngle;
         if (value > maximumLuminance) { maximumLuminance = value; maximumDirection = cubeDirection(face, u, v); maximumColor = color; }
+        const QVector3D excess(std::max(color.x() - 6.0f, 0.0f), std::max(color.y() - 6.0f, 0.0f), std::max(color.z() - 6.0f, 0.0f));
+        if (excess.x() > 0.0f || excess.y() > 0.0f || excess.z() > 0.0f) {
+            excessFlux += excess * (texelArea * solidAngle);
+        }
     }
     const float averageLuminance = solidAngleSum > 0 ? float(weightedLuminance / solidAngleSum) : 0;
     if (!(maximumLuminance > std::max(averageLuminance * 1.25f, 1.0e-5f))) return result;
@@ -1693,6 +2242,7 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
     result.pitch = std::clamp(qRadiansToDegrees(std::asin(std::clamp(worldLight.y(), -1.0f, 1.0f))), -89.0f, 89.0f);
     const float contrast = luminance(patchColor) / std::max(averageLuminance, 1.0e-5f);
     result.intensity = std::clamp(1.0f + std::log2(std::max(contrast, 1.0f)), .1f, 8.0f);
+    result.sunFlux = std::min(std::max({excessFlux.x(), excessFlux.y(), excessFlux.z()}), 24.0f);
     result.color = QColor::fromRgbF(std::clamp(normalizedColor.x(), 0.0f, 1.0f), std::clamp(normalizedColor.y(), 0.0f, 1.0f), std::clamp(normalizedColor.z(), 0.0f, 1.0f));
     return result;
 }
@@ -1995,6 +2545,18 @@ void MaterialPreviewWidget::buildViewportOverlay()
                                     "The shaded material, or one channel on its own."));
     fillViewPicker(m_overlayChannel);
 
+    // Single PBR / Legacy toggle button in the 3D viewport (top-left):
+    // switches all submeshes between PBR (.pbrmsrc / .pbrm) and Legacy FO4 (.bgsm / .bgem).
+    m_overlayMaterialMode = new QToolButton(m_materialCanvas);
+    m_overlayMaterialMode->setCheckable(true);
+    m_overlayMaterialMode->setText(tr("PBR"));
+    m_overlayMaterialMode->setCursor(Qt::ArrowCursor);
+    m_overlayMaterialMode->setToolTip(tr("Toggle all submeshes between PBR (.pbrmsrc / .pbrm) and Legacy Fallout 4 (.bgsm / .bgem) materials."));
+    connect(m_overlayMaterialMode, &QToolButton::toggled, this, [this](bool legacy) {
+        togglePbrLegacyMode(legacy);
+    });
+    m_overlayMaterialMode->hide();
+
     connect(m_overlayChannelLeft,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
         const QVariant mode=m_overlayChannelLeft->itemData(index);
         if (!mode.isValid()) return;
@@ -2062,13 +2624,29 @@ void MaterialPreviewWidget::layoutViewportOverlay()
         m_overlayChannelLeft->setGeometry(margin,margin,channelWidth,height);
         m_overlayChannelLeft->raise();
     }
+    if (m_overlayMaterialMode && m_overlayMaterialMode->isVisible()) {
+        const int leftX = (m_overlayChannelLeft && m_overlayChannelLeft->isVisible())
+            ? (margin + channelWidth + spacing) : margin;
+        const int modeW = std::max(m_overlayMaterialMode->sizeHint().width(), 54);
+        m_overlayMaterialMode->resize(modeW, height);
+        m_overlayMaterialMode->move(leftX, margin);
+        m_overlayMaterialMode->raise();
+    }
     const int right=m_materialCanvas->width()-margin;
-    m_overlayChannel->setGeometry(right-channelWidth,margin,channelWidth,height);
+    m_overlayChannel->resize(channelWidth,height);
+    m_overlayDimension->resize(dimensionWidth,height);
+    const int actualChanH=m_overlayChannel->height();
+    const int actualDimH=m_overlayDimension->height();
+    const int rowH=std::max(actualChanH,actualDimH);
+    const int bottomY=m_materialCanvas->height()-margin-rowH;
+    m_overlayChannel->move(right-channelWidth,bottomY+(rowH-actualChanH)/2);
     const int dimX = right-channelWidth-spacing-dimensionWidth;
-    m_overlayDimension->setGeometry(dimX,margin,dimensionWidth,height);
+    m_overlayDimension->move(dimX,bottomY+(rowH-actualDimH)/2);
     if (m_overlayTile) {
         const int tileW = std::max(m_overlayTile->sizeHint().width(), 34);
-        m_overlayTile->setGeometry(dimX - spacing - tileW, margin, tileW, height);
+        m_overlayTile->resize(tileW, height);
+        const int actualTileH = m_overlayTile->height();
+        m_overlayTile->move(dimX - spacing - tileW, bottomY + (rowH - actualTileH) / 2);
         m_overlayTile->raise();
     }
     m_overlayDimension->raise();
@@ -2118,8 +2696,8 @@ void PbrPreviewGL::navGizmoLayout(QPointF& center,float& radius,float& ballRadiu
 {
     radius=38.0f;
     ballRadius=10.0f;
-    // Bottom right: the top right corner belongs to the view buttons.
-    center=QPointF(width()-radius-18.0,height()-radius-18.0);
+    // Top right: Blender-style gizmo placement; view buttons sit at bottom right.
+    center=QPointF(width()-radius-18.0,radius+18.0);
 }
 
 void PbrPreviewGL::navGizmoBalls(QPointF positions[6],float depths[6]) const
@@ -2218,11 +2796,15 @@ void PbrPreviewGL::drawNavGizmo(QPainter& painter)
         const float alpha=0.35f+0.65f*t;
         const QColor color=axisColors[k];
         if(positive){
-            QColor lineColor=color;lineColor.setAlphaF(alpha);
-            QPen pen(lineColor,2.2);
-            pen.setCapStyle(Qt::RoundCap);
-            painter.setPen(pen);
-            painter.drawLine(center,positions[i]);
+            const QPointF delta=positions[i]-center;
+            const double len=std::hypot(delta.x(),delta.y());
+            if(len>double(ballRadius)){
+                QColor lineColor=color;lineColor.setAlphaF(alpha);
+                QPen pen(lineColor,2.2);
+                pen.setCapStyle(Qt::FlatCap);
+                painter.setPen(pen);
+                painter.drawLine(center,positions[i]-delta*(double(ballRadius)/len));
+            }
         }
         if(positive||hover){
             QColor fill=color;fill.setAlphaF(positive?alpha:(0.25f+0.5f*t));
@@ -2246,6 +2828,7 @@ void PbrPreviewGL::drawNavGizmo(QPainter& painter)
 void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
 {
     if (m_screenshotMode) return; // captures show the clean render only
+    drawSelectionOutlines(painter);
     drawNavGizmo(painter); // orientation lives in the gizmo; the grid stays label-free
     if((m_debugView!=m_debugViewLeft)&&m_debugView!=DebugView::Wireframe&&m_debugSplit>0.001f){
         // Divider between the two halves of the split view. In flat view the
@@ -2277,28 +2860,7 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
         painter.setPen(QPen(QColor(240,196,80,220),1.0));
         painter.drawLine(splitX,top,splitX,bottom);
     }
-    if(m_pathTraced){
-        // Convergence readout for the progressive path-traced render.
-        painter.setPen(QColor(223,226,230,200));
-        painter.drawText(QRectF(8,height()-24,width()-16,18),Qt::AlignLeft|Qt::AlignVCenter,
-            m_accumSamples>=m_traceMaxSamples
-                ? tr("Path Traced - converged (%1 spp)").arg(m_traceMaxSamples)
-                : tr("Path Traced - %1 / %2 spp").arg(m_accumSamples).arg(m_traceMaxSamples));
-    }
-    if(m_freeCamera){
-        // FPS crosshair + flight hint.
-        painter.setRenderHint(QPainter::Antialiasing,true);
-        const QPointF center(width()*0.5,height()*0.5);
-        painter.setPen(QPen(QColor(240,240,240,220),1.4));
-        painter.drawLine(center-QPointF(7,0),center-QPointF(2,0));
-        painter.drawLine(center+QPointF(2,0),center+QPointF(7,0));
-        painter.drawLine(center-QPointF(0,7),center-QPointF(0,2));
-        painter.drawLine(center+QPointF(0,2),center+QPointF(0,7));
-        painter.setPen(QColor(223,226,230,220));
-        painter.drawText(QRectF(8,height()-24,width()-16,18),Qt::AlignLeft|Qt::AlignVCenter,
-            tr("Free camera - WASD fly - Q/E down/up - Shift boost - wheel speed %1x - LMB confirm - RMB/Esc back")
-                .arg(double(m_freeCamSpeed),0,'f',2));
-    }
+    int bottomLeftStackY = height() - 10;
     if (m_vkRenderer && m_vkRenderer->isReady()) {
         const auto& vk = VkContext::shared();
         const QString badge = (m_pathTraced && vk.supportsRayQuery())
@@ -2310,13 +2872,39 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
         const QFontMetrics fm(badgeFont);
         const int tw = fm.horizontalAdvance(badge) + 14;
         const int th = fm.height() + 6;
-        const QRectF pill(10, 10, tw, th);
+        const QRectF pill(10, bottomLeftStackY - th, tw, th);
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(18, 20, 24, 155));
         painter.drawRoundedRect(pill, 4.0, 4.0);
         painter.setPen(QColor(195, 210, 228, 215));
         painter.drawText(pill, Qt::AlignCenter, badge);
+        bottomLeftStackY -= (th + 6);
+    }
+    if(m_pathTraced){
+        // Convergence readout for the progressive path-traced render.
+        painter.setPen(QColor(223,226,230,200));
+        const QString denName = activeTraceDenoiserName();
+        const QString denTag = denName.isEmpty() ? QString() : (QStringLiteral(" - ") + denName);
+        painter.drawText(QRectF(10,bottomLeftStackY-18,width()-20,18),Qt::AlignLeft|Qt::AlignVCenter,
+            m_accumSamples>=m_traceMaxSamples
+                ? tr("Path Traced - converged (%1 spp)%2").arg(m_traceMaxSamples).arg(denTag)
+                : tr("Path Traced - %1 / %2 spp%3").arg(m_accumSamples).arg(m_traceMaxSamples).arg(denTag));
+        bottomLeftStackY -= 20;
+    }
+    if(m_freeCamera){
+        // FPS crosshair + flight hint.
+        painter.setRenderHint(QPainter::Antialiasing,true);
+        const QPointF center(width()*0.5,height()*0.5);
+        painter.setPen(QPen(QColor(240,240,240,220),1.4));
+        painter.drawLine(center-QPointF(7,0),center-QPointF(2,0));
+        painter.drawLine(center+QPointF(2,0),center+QPointF(7,0));
+        painter.drawLine(center-QPointF(0,7),center-QPointF(0,2));
+        painter.drawLine(center+QPointF(0,2),center+QPointF(0,7));
+        painter.setPen(QColor(223,226,230,220));
+        painter.drawText(QRectF(10,bottomLeftStackY-18,width()-20,18),Qt::AlignLeft|Qt::AlignVCenter,
+            tr("Free camera - WASD fly - Q/E down/up - Shift boost - wheel speed %1x - LMB confirm - RMB/Esc back")
+                .arg(double(m_freeCamSpeed),0,'f',2));
     }
     drawMaskPaintOverlay(painter);
 }
@@ -2463,6 +3051,204 @@ void PbrPreviewGL::setMaskOverlay(const QImage& mask)
 int PbrPreviewGL::pickTriangle(const QPointF& widgetPos) const
 {
     return pickTriangle(widgetPos, nullptr, nullptr);
+}
+
+int PbrPreviewGL::pickSubmeshAt(const QPointF& widgetPos) const
+{
+    const int tri = pickTriangle(widgetPos, nullptr, nullptr);
+    if (tri < 0) return -1;
+    const int idx = tri * 3;
+    for (int i = 0; i < m_mesh.submeshes.size(); ++i) {
+        const auto& sm = m_mesh.submeshes[i];
+        if (idx >= sm.firstIndex && idx < sm.firstIndex + sm.indexCount)
+            return i;
+    }
+    return -1;
+}
+
+void PbrPreviewGL::setSubmeshVisible(int index, bool visible)
+{
+    if (visible) m_hiddenSubmeshes.remove(index);
+    else m_hiddenSubmeshes.insert(index);
+    update();
+}
+
+bool PbrPreviewGL::isSubmeshVisible(int index) const
+{
+    return !m_hiddenSubmeshes.contains(index);
+}
+
+void PbrPreviewGL::clearHiddenSubmeshes()
+{
+    m_hiddenSubmeshes.clear();
+    m_outlineCacheKey.clear();
+    update();
+}
+
+void PbrPreviewGL::setSelectedSubmeshes(int primarySubmesh, const QSet<int>& secondarySubmeshes)
+{
+    if (m_primarySelectedSubmesh == primarySubmesh && m_secondarySelectedSubmeshes == secondarySubmeshes)
+        return;
+    m_primarySelectedSubmesh = primarySubmesh;
+    m_secondarySelectedSubmeshes = secondarySubmeshes;
+    m_secondarySelectedSubmeshes.remove(primarySubmesh);
+    m_outlineCacheKey.clear();
+    update();
+}
+
+void PbrPreviewGL::drawSelectionOutlines(QPainter& painter)
+{
+    if (m_flatView || m_mesh.submeshes.isEmpty()) return;
+    if (m_primarySelectedSubmesh < 0 && m_secondarySelectedSubmeshes.isEmpty()) return;
+    const int w = width(), h = height();
+    if (w < 8 || h < 8) return;
+
+    const QMatrix4x4 mvp = projectionMatrix() * viewMatrix() * objectModelMatrix();
+    QByteArray key;
+    key.reserve(128);
+    key.append(reinterpret_cast<const char*>(mvp.constData()), sizeof(float) * 16);
+    key.append(reinterpret_cast<const char*>(&w), sizeof(int));
+    key.append(reinterpret_cast<const char*>(&h), sizeof(int));
+    key.append(reinterpret_cast<const char*>(&m_primarySelectedSubmesh), sizeof(int));
+    QList<int> secSorted(m_secondarySelectedSubmeshes.cbegin(), m_secondarySelectedSubmeshes.cend());
+    std::sort(secSorted.begin(), secSorted.end());
+    for (int s : secSorted) key.append(reinterpret_cast<const char*>(&s), sizeof(int));
+    QList<int> hidSorted(m_hiddenSubmeshes.cbegin(), m_hiddenSubmeshes.cend());
+    std::sort(hidSorted.begin(), hidSorted.end());
+    key.append('|');
+    for (int s : hidSorted) key.append(reinterpret_cast<const char*>(&s), sizeof(int));
+
+    if (key != m_outlineCacheKey || m_outlineOverlay.size() != QSize(w, h)) {
+        m_outlineCacheKey = key;
+        const int sw = w * 2, sh = h * 2;
+        const size_t total = size_t(sw) * size_t(sh);
+        m_outlineMask.assign(total, 0u);
+        m_outlineDepth.assign(total, 1e9f);
+
+        auto rasterizeSubmesh = [&](int smIdx, uint8_t id) {
+            if (smIdx < 0 || smIdx >= m_mesh.submeshes.size() || m_hiddenSubmeshes.contains(smIdx)) return;
+            const auto& sm = m_mesh.submeshes[smIdx];
+            const int end = std::min(int(m_mesh.indices.size()), sm.firstIndex + sm.indexCount);
+            for (int ii = sm.firstIndex; ii + 2 < end; ii += 3) {
+                const quint32 i0 = m_mesh.indices[ii], i1 = m_mesh.indices[ii + 1], i2 = m_mesh.indices[ii + 2];
+                if (i0 >= quint32(m_mesh.vertices.size()) || i1 >= quint32(m_mesh.vertices.size()) || i2 >= quint32(m_mesh.vertices.size()))
+                    continue;
+                const QVector4D c0 = mvp * QVector4D(m_mesh.vertices[i0].position, 1.0f);
+                const QVector4D c1 = mvp * QVector4D(m_mesh.vertices[i1].position, 1.0f);
+                const QVector4D c2 = mvp * QVector4D(m_mesh.vertices[i2].position, 1.0f);
+                if (c0.w() <= 1e-4f || c1.w() <= 1e-4f || c2.w() <= 1e-4f) continue;
+                const float x0 = (c0.x() / c0.w() * 0.5f + 0.5f) * float(sw);
+                const float y0 = (0.5f - c0.y() / c0.w() * 0.5f) * float(sh);
+                const float z0 = c0.z() / c0.w();
+                const float x1 = (c1.x() / c1.w() * 0.5f + 0.5f) * float(sw);
+                const float y1 = (0.5f - c1.y() / c1.w() * 0.5f) * float(sh);
+                const float z1 = c1.z() / c1.w();
+                const float x2 = (c2.x() / c2.w() * 0.5f + 0.5f) * float(sw);
+                const float y2 = (0.5f - c2.y() / c2.w() * 0.5f) * float(sh);
+                const float z2 = c2.z() / c2.w();
+
+                const float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                if (std::abs(area) < 1e-4f) continue;
+                const float invArea = 1.0f / area;
+
+                const int minX = std::max(0, int(std::floor(std::min({x0, x1, x2}))));
+                const int maxX = std::min(sw - 1, int(std::ceil(std::max({x0, x1, x2}))));
+                const int minY = std::max(0, int(std::floor(std::min({y0, y1, y2}))));
+                const int maxY = std::min(sh - 1, int(std::ceil(std::max({y0, y1, y2}))));
+                if (minX > maxX || minY > maxY) continue;
+
+                for (int py = minY; py <= maxY; ++py) {
+                    const float fy = float(py) + 0.5f;
+                    uint8_t* mRow = m_outlineMask.data() + size_t(py) * size_t(sw);
+                    float* dRow = m_outlineDepth.data() + size_t(py) * size_t(sw);
+                    for (int px = minX; px <= maxX; ++px) {
+                        const float fx = float(px) + 0.5f;
+                        const float w0 = ((x1 - fx) * (y2 - fy) - (y1 - fy) * (x2 - fx)) * invArea;
+                        const float w1 = ((x2 - fx) * (y0 - fy) - (y2 - fy) * (x0 - fx)) * invArea;
+                        const float w2 = 1.0f - w0 - w1;
+                        if (w0 >= -1e-4f && w1 >= -1e-4f && w2 >= -1e-4f) {
+                            const float z = w0 * z0 + w1 * z1 + w2 * z2;
+                            if (z < dRow[px]) {
+                                dRow[px] = z;
+                                mRow[px] = id;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        for (int s : secSorted) rasterizeSubmesh(s, 1u);
+        if (m_primarySelectedSubmesh >= 0) rasterizeSubmesh(m_primarySelectedSubmesh, 2u);
+
+        if (m_outlineOverlay.size() != QSize(w, h) || m_outlineOverlay.format() != QImage::Format_ARGB32_Premultiplied)
+            m_outlineOverlay = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
+        m_outlineOverlay.fill(Qt::transparent);
+
+        // Evaluate 2x supersampled 2-subpixel edge coverage and 2x2 downsample with proper premultiplied alpha
+        auto sampleMask = [&](int sx, int sy) -> uint8_t {
+            if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) return 0u;
+            return m_outlineMask[size_t(sy) * size_t(sw) + size_t(sx)];
+        };
+        auto edgeAtSub = [&](int sx, int sy) -> uint8_t {
+            const uint8_t c = sampleMask(sx, sy);
+            // 2-subpixel radius (1.0 logical px stroke) gives crisp, anti-aliased Blender silhouette width
+            static constexpr int kOff[12][2] = {
+                {-1, 0}, {1, 0}, {0, -1}, {0, 1},
+                {-1, -1}, {1, -1}, {-1, 1}, {1, 1},
+                {-2, 0}, {2, 0}, {0, -2}, {0, 2}
+            };
+            uint8_t best = 0u;
+            for (const auto& o : kOff) {
+                const uint8_t nv = sampleMask(sx + o[0], sy + o[1]);
+                if (nv != c && nv > best) best = nv;
+            }
+            if (best == 2u) return 2u;
+            if (best == 1u && c == 0u) return 1u;
+            return 0u;
+        };
+
+        for (int y = 0; y < h; ++y) {
+            auto* dst = reinterpret_cast<QRgb*>(m_outlineOverlay.scanLine(y));
+            const int sy0 = y * 2;
+            for (int x = 0; x < w; ++x) {
+                const int sx0 = x * 2;
+                int pHits = 0, sHits = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const uint8_t e = edgeAtSub(sx0 + dx, sy0 + dy);
+                        if (e == 2u) ++pHits;
+                        else if (e == 1u) ++sHits;
+                    }
+                }
+                if (pHits > 0) {
+                    const int alpha = std::min(255, pHits * 64);
+                    dst[x] = qPremultiply(qRgba(255, 168, 52, alpha));
+                } else if (sHits > 0) {
+                    const int alpha = std::min(255, sHits * 64);
+                    dst[x] = qPremultiply(qRgba(224, 82, 38, alpha));
+                }
+            }
+        }
+    }
+
+    painter.drawImage(0, 0, m_outlineOverlay);
+
+    // Draw Blender-style origin dots at each selected submesh's actual node/shape origin
+    auto drawOriginDot = [&](int smIdx, const QColor& fill) {
+        if (smIdx < 0 || smIdx >= m_mesh.submeshes.size() || m_hiddenSubmeshes.contains(smIdx)) return;
+        const auto& sm = m_mesh.submeshes[smIdx];
+        const QVector4D clip = mvp * QVector4D(sm.origin, 1.0f);
+        if (clip.w() <= 1e-4f) return;
+        const QPointF pt((clip.x() / clip.w() * 0.5f + 0.5f) * float(w),
+                         (0.5f - clip.y() / clip.w() * 0.5f) * float(h));
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor(0x14, 0x15, 0x17, 235), 1.2));
+        painter.setBrush(fill);
+        painter.drawEllipse(pt, 2.8, 2.8);
+    };
+    for (int s : secSorted) drawOriginDot(s, QColor(0xe0, 0x52, 0x26));
+    if (m_primarySelectedSubmesh >= 0) drawOriginDot(m_primarySelectedSubmesh, QColor(0xff, 0xaa, 0x38));
 }
 
 int PbrPreviewGL::pickTriangle(const QPointF& widgetPos, float* outU, float* outV) const
@@ -2661,11 +3447,19 @@ void PbrPreviewGL::setFlatView(bool enabled)
     update();
 }
 
-void PbrPreviewGL::setTraceDenoise(bool enabled)
+void PbrPreviewGL::setTraceDenoiserMode(int mode)
 {
-    if (m_traceDenoise == enabled) return;
-    m_traceDenoise = enabled;
+    const int clamped = std::clamp(mode, 0, 3);
+    if (m_traceDenoiserMode == clamped) return;
+    m_traceDenoiserMode = clamped;
+    m_lastTraceFrame = QImage();
     update();
+}
+
+QString PbrPreviewGL::activeTraceDenoiserName() const
+{
+    if (!m_vkRenderer) return QString();
+    return m_vkRenderer->activeDenoiserName(static_cast<VkPreviewRenderer::TraceDenoiserMode>(m_traceDenoiserMode));
 }
 
 void PbrPreviewGL::setPathTraceSettings(int maxBounces, int maxSamples, float fireflyClamp)
@@ -2844,19 +3638,92 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         bentAndDistImg, QColor(128, 128, 128, 128),
         extraMasksImg, QColor(255, 0, 255, 255));
 
+    if (m_companionsDirty && m_vkRenderer) {
+        QVector<VkPreviewRenderer::CompanionMaterialData> vkComp;
+        vkComp.reserve(m_companions.size());
+        for (const auto& c : m_companions) {
+            VkPreviewRenderer::CompanionMaterialData d;
+            d.cacheKey = c.cacheKey;
+            d.base = c.baseImage;
+            d.normal = c.normalImage;
+            d.rmaos = c.rmaosImage;
+            d.emissive = c.emissiveImage;
+            d.envCubeFaces = c.envCubeFaces;
+            d.specularColor = c.specularColor;
+            d.iblIntensity = c.iblIntensity;
+            d.baseFallback = QColor::fromRgbF(std::clamp(c.baseFallback.x(), 0.0f, 1.0f),
+                                              std::clamp(c.baseFallback.y(), 0.0f, 1.0f),
+                                              std::clamp(c.baseFallback.z(), 0.0f, 1.0f));
+            d.tint = c.tint;
+            d.opacity = c.opacity;
+            d.colorScale = c.colorScale;
+            d.roughness = c.roughness;
+            d.metallic = c.metallic;
+            d.ao = c.ao;
+            d.specularWeight = c.specularWeight;
+            d.normalStrength = c.normalStrength * c.globalNormalStrength;
+            d.normalFallback = QColor::fromRgbF(std::clamp(c.normalFallback.x(), 0.0f, 1.0f),
+                                                std::clamp(c.normalFallback.y(), 0.0f, 1.0f),
+                                                std::clamp(c.normalFallback.z(), 0.0f, 1.0f));
+            d.emissiveColor = QColor::fromRgbF(std::clamp(c.emissiveColor.x(), 0.0f, 1.0f),
+                                               std::clamp(c.emissiveColor.y(), 0.0f, 1.0f),
+                                               std::clamp(c.emissiveColor.z(), 0.0f, 1.0f));
+            d.emissiveIntensity = c.emissiveIntensity;
+            d.emissiveMask = c.emissiveMask;
+            d.uvTransform = c.uvTransform;
+            d.uvRotation = c.uvRotation;
+            d.compositionMode = c.compositionMode;
+            d.globalOpacity = c.globalOpacity;
+            d.alphaThreshold = c.alphaThreshold;
+            d.hasBase = c.hasBase;
+            d.hasNormal = c.hasNormal;
+            d.hasRmaos = c.hasRmaos;
+            d.hasEmissive = c.hasEmissive;
+            d.overrideBaseColor = c.overrideBaseColor;
+            d.overrideOpacity = c.overrideOpacity;
+            d.overrideNormal = c.overrideNormal;
+            d.useRoughness = c.useRoughness;
+            d.useMetallic = c.useMetallic;
+            d.useAo = c.useAo;
+            d.useSpecularWeight = c.useSpecularWeight;
+            d.overrideEmissiveColor = c.overrideEmissiveColor;
+            d.overrideEmissiveMask = c.overrideEmissiveMask;
+            vkComp.push_back(std::move(d));
+        }
+        m_vkRenderer->setCompanionMaterials(vkComp);
+        m_companionsDirty = false;
+    }
+
     VkPreviewRenderer::RenderParams p{};
     p.width = std::max(16, pixelWidth);
     p.height = std::max(16, pixelHeight);
+    if (!m_flatView && !m_mesh.submeshes.isEmpty()
+        && (!m_companions.empty() || !m_hiddenSubmeshes.isEmpty())) {
+        for (int i = 0; i < m_mesh.submeshes.size(); ++i) {
+            if (m_hiddenSubmeshes.contains(i)) continue;
+            int compIdx = -1;
+            for (int c = 0; c < int(m_companions.size()); ++c) {
+                if (m_companions[c].submeshes.contains(i)) { compIdx = c; break; }
+            }
+            const auto& sm = m_mesh.submeshes[i];
+            if (sm.indexCount > 0)
+                p.submeshDraws.push_back({uint32_t(sm.firstIndex), uint32_t(sm.indexCount), compIdx});
+        }
+        // If all submeshes are hidden, push a zero-count sentinel so renderer skips drawing instead of falling back to full mesh.
+        if (p.submeshDraws.isEmpty())
+            p.submeshDraws.push_back({0u, 0u, -1});
+    }
     p.msaaSamples = m_msaaSamples;
     p.backgroundMode = m_flatView ? 5 : int(m_background);
     p.backgroundBlur = m_flatView ? 0.0f : m_backgroundBlur;
     p.drawGround = m_groundEnabled && !m_flatView;
+    p.groundColor = m_groundColor;
     p.drawGrid = m_gridEnabled && !m_flatView;
     p.wireframe = (m_debugView == DebugView::Wireframe);
     p.wireframeOverlay = m_wireframeOverlay && !m_flatView;
     p.uniforms.uPreviewExtra[0] = m_flatView ? 1.0f : m_uvTiling;
     p.uniforms.uPreviewExtra[1] = 0.0f;
-    p.uniforms.uPreviewExtra[2] = 0.0f;
+    p.uniforms.uPreviewExtra[2] = m_derivedEnvironmentShadow ? (m_cachedEnvironmentLight.sunFlux * m_environmentIntensity) : 0.0f;
     p.uniforms.uPreviewExtra[3] = 0.0f;
     p.bloomEnabled = m_bloomEnabled && m_debugView == DebugView::Shaded && m_debugViewLeft == DebugView::Shaded;
     p.bloomStrength = m_bloomStrength;
@@ -2874,10 +3741,21 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     p.invViewProj = p.viewProj.inverted();
 
     const QVector3D lightDir = keyDirection();
-    const QVector3D up = std::abs(QVector3D::dotProduct(lightDir, QVector3D(0, 1, 0))) > 0.95f
+    // For low-horizon EXR maps (e.g. Sunrise at 0.3° elevation), a near-horizontal shadow frustum
+    // shoots shadows far beyond the 5-unit ground plane. Clamp the shadow-casting elevation to >= 12°
+    // when lighting is derived from the EXR so the sun still casts a crisp long shadow in the exact
+    // EXR azimuth direction.
+    QVector3D shadowDir = lightDir;
+    if (m_derivedEnvironmentShadow && m_keyPitch < 12.0f) {
+        const float yaw = qDegreesToRadians(m_keyYaw);
+        const float pitch = qDegreesToRadians(12.0f);
+        const float cp = std::cos(pitch);
+        shadowDir = QVector3D(std::sin(yaw) * cp, std::sin(pitch), std::cos(yaw) * cp).normalized();
+    }
+    const QVector3D up = std::abs(QVector3D::dotProduct(shadowDir, QVector3D(0, 1, 0))) > 0.95f
         ? QVector3D(0, 0, 1) : QVector3D(0, 1, 0);
     QMatrix4x4 lightView, lightProj;
-    lightView.lookAt(lightDir * 6.0f, QVector3D(), up);
+    lightView.lookAt(shadowDir * 6.0f, QVector3D(), up);
     lightProj.ortho(-5.2f, 5.2f, -5.2f, 5.2f, 0.1f, 12.0f);
     QMatrix4x4 vkDepthRemap;
     vkDepthRemap.scale(1.0f, 1.0f, 0.5f);
@@ -3341,16 +4219,50 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         stateHash.append(reinterpret_cast<const char*>(p.viewProj.constData()), sizeof(float) * 16);
         stateHash.append(reinterpret_cast<const char*>(&p.width), sizeof(int) * 4);
         stateHash.append(reinterpret_cast<const char*>(&p.drawGround), sizeof(bool));
+        const QRgb gRgb = p.groundColor.rgb();
+        stateHash.append(reinterpret_cast<const char*>(&gRgb), sizeof(gRgb));
         stateHash.append(reinterpret_cast<const char*>(&m_materialGeneration), sizeof(int));
         if (stateHash != m_traceStateHash) {
             m_traceStateHash = stateHash;
             m_accumSamples = 0;
+            m_traceBatchSize = 1;
+            m_lastTraceFrame = QImage();
         }
-        const QImage frame = m_vkRenderer->renderPathTracedFrame(p, m_accumSamples, m_traceBounces, m_traceFireflyClamp, m_traceDenoise);
+        if (!forScreenshot && m_accumSamples >= m_traceMaxSamples && !m_lastTraceFrame.isNull()) {
+            return m_lastTraceFrame;
+        }
+        const int remaining = std::max(1, m_traceMaxSamples - m_accumSamples);
+        const int maxBatch = m_vkRenderer->maxTraceBatchSize();
+        const int interactiveSpp = (maxBatch >= 64) ? 4 : (maxBatch >= 24 ? 2 : 1);
+        const int batch = forScreenshot
+            ? std::min(16, remaining)
+            : (m_accumSamples == 0 ? std::min(interactiveSpp, remaining) : std::min(m_traceBatchSize, remaining));
+        QElapsedTimer batchTimer;
+        batchTimer.start();
+        const auto requestedDenoiser = static_cast<VkPreviewRenderer::TraceDenoiserMode>(m_traceDenoiserMode);
+        // In Auto mode: use 100% on-GPU Vulkan A-Trous for live viewport frames (0.2 ms, zero stutter),
+        // and reserve NVIDIA OptiX RTX AI for screenshots or when explicitly selected in the Denoiser dropdown.
+        const auto frameDenoiser = (requestedDenoiser == VkPreviewRenderer::TraceDenoiserMode::Auto)
+            ? (forScreenshot ? VkPreviewRenderer::TraceDenoiserMode::OptiX : VkPreviewRenderer::TraceDenoiserMode::VulkanAtrous)
+            : requestedDenoiser;
+        const QImage frame = m_vkRenderer->renderPathTracedFrame(
+            p, m_accumSamples, m_traceBounces, m_traceFireflyClamp, frameDenoiser, batch);
+        const double ms = double(batchTimer.nsecsElapsed()) * 1e-6;
         if (!frame.isNull() && !forScreenshot) {
-            ++m_accumSamples;
+            m_accumSamples += batch;
+            m_lastTraceFrame = frame;
+            // Adaptive batch sizing bounded by detected GPU tier (discrete vs iGPU + VRAM)
+            // and live measured ms/sample: stays 1-spp snappy while orbiting or on weak GPUs,
+            // and ramps up to 32-64 spp/frame on high-end discrete RT cards (e.g. Blackwell).
+            if (m_accumSamples > 0) {
+                const int maxBatch = m_vkRenderer->maxTraceBatchSize();
+                const double budgetMs = m_vkRenderer->targetTraceFrameMs();
+                const double msPerSample = std::max(ms / double(batch), 0.12);
+                const int target = std::clamp(int(std::round(budgetMs / msPerSample)), 1, maxBatch);
+                m_traceBatchSize = std::min(target, std::max(m_traceBatchSize * 2, 4));
+            }
             if (m_accumSamples < m_traceMaxSamples) {
-                QTimer::singleShot(0, this, [this] { update(); });
+                QTimer::singleShot(8, this, [this] { update(); });
             }
         }
         return frame;
@@ -3362,9 +4274,10 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), QColor(0x23, 0x25, 0x29));
+    painter.fillRect(rect(), QColor(0x2d, 0x2f, 0x33));
+    const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath clipPath;
-    clipPath.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+    clipPath.addRoundedRect(frameRect, 4.0, 4.0);
     painter.setClipPath(clipPath);
     if (!m_vkRenderer && !m_vulkanInitScheduled) {
         m_vulkanInitScheduled = true;
@@ -3389,6 +4302,10 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
             m_shaderErrorLog.isEmpty() ? tr("Vulkan 1.2 renderer unavailable.") : m_shaderErrorLog);
     }
     drawViewportOverlays(painter);
+    painter.setClipping(false);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(0x44, 0x48, 0x50), 1.0));
+    painter.drawRoundedRect(frameRect, 4.0, 4.0);
 }
 
 
@@ -3429,6 +4346,10 @@ void PbrPreviewGL::mousePressEvent(QMouseEvent* event)
         // The split divider is a handle: grab it and it follows the cursor.
         if(nearDebugSplit(event->position())){m_splitDrag=true;event->accept();return;}
     }
+    if (event->button() == Qt::LeftButton) {
+        m_clickStartPos = event->position();
+        m_clickMoved = false;
+    }
     m_lastMouse=event->position();m_dragButton=event->button();event->accept();
 }
 
@@ -3464,6 +4385,10 @@ void PbrPreviewGL::mouseMoveEvent(QMouseEvent* event)
     // reads as a handle rather than a painted line.
     if(m_dragButton==Qt::NoButton&&!m_maskPaint)
         setCursor(nearDebugSplit(event->position())?Qt::SplitHCursor:Qt::ArrowCursor);
+    if (m_dragButton == Qt::LeftButton && !m_clickMoved
+        && (event->position() - m_clickStartPos).manhattanLength() > 4.0) {
+        m_clickMoved = true;
+    }
     const QPointF delta=event->position()-m_lastMouse;m_lastMouse=event->position();
     if(m_navDrag){
         // The nav gizmo is another way to orbit, so it is locked out in 2D too.
@@ -3497,10 +4422,18 @@ void PbrPreviewGL::mouseMoveEvent(QMouseEvent* event)
 
 void PbrPreviewGL::mouseReleaseEvent(QMouseEvent* event)
 {
+    const bool wasClick = (event->button() == Qt::LeftButton && m_dragButton == Qt::LeftButton
+                           && !m_clickMoved && !m_painting && !m_navDrag && !m_splitDrag && !m_flatView
+                           && !m_trianglePicking && !m_maskPaint);
     if(m_painting&&event->button()==Qt::LeftButton){m_painting=false;update();}
     if(m_navDrag&&event->button()==Qt::LeftButton){m_navDrag=false;update();}
     if(m_splitDrag&&event->button()==Qt::LeftButton)m_splitDrag=false;
     if(event->button()==m_dragButton)m_dragButton=Qt::NoButton;
+    if (wasClick) {
+        const int hit = pickSubmeshAt(event->position());
+        const bool additive = (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) != 0;
+        emit submeshClicked(hit, additive);
+    }
     event->accept();
 }
 
@@ -3603,6 +4536,69 @@ void PbrPreviewGL::leaveEvent(QEvent* event)
     QWidget::leaveEvent(event);
 }
 
+void PbrPreviewGL::dragEnterEvent(QDragEnterEvent* event)
+{
+    const QMimeData* md = event->mimeData();
+    if (!md) return;
+    if (md->hasFormat(QStringLiteral("application/x-fo4-pbrm-tab-index"))
+        || md->hasFormat(QStringLiteral("application/x-fo4-pbrm-active-material"))) {
+        event->acceptProposedAction();
+        return;
+    }
+    if (md->hasUrls()) {
+        for (const QUrl& u : md->urls()) {
+            if (!u.isLocalFile()) continue;
+            const QString f = u.toLocalFile();
+            if (PreviewMeshes::isSupportedMeshExtension(f)
+                || f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                || f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+                event->acceptProposedAction();
+                return;
+            }
+        }
+    }
+    event->ignore();
+}
+
+void PbrPreviewGL::dragMoveEvent(QDragMoveEvent* event)
+{
+    event->acceptProposedAction();
+}
+
+void PbrPreviewGL::dropEvent(QDropEvent* event)
+{
+    const QMimeData* md = event->mimeData();
+    if (!md) return;
+    const bool useActive = md->hasFormat(QStringLiteral("application/x-fo4-pbrm-active-material"));
+    QString materialFile;
+    QString meshFile;
+    if (md->hasUrls()) {
+        for (const QUrl& u : md->urls()) {
+            if (!u.isLocalFile()) continue;
+            const QString f = u.toLocalFile();
+            if (PreviewMeshes::isSupportedMeshExtension(f)) { meshFile = f; break; }
+            if (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                || f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+                materialFile = f;
+                break;
+            }
+        }
+    }
+    if (!meshFile.isEmpty()) {
+        event->acceptProposedAction();
+        emit meshFileDropped(meshFile);
+        return;
+    }
+    if (useActive || !materialFile.isEmpty()) {
+        int hit = pickSubmeshAt(event->position());
+        if (hit < 0 && m_mesh.submeshes.size() == 1) hit = 0;
+        event->acceptProposedAction();
+        emit materialDroppedOnSubmesh(hit, materialFile, useActive);
+        return;
+    }
+    event->ignore();
+}
+
 MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode, const QString& initialTextureRoot) : QFrame(parent), m_converterMode(converterMode), m_textureRoot(initialTextureRoot)
 {
     setObjectName(QStringLiteral("PreviewPanel"));
@@ -3620,6 +4616,386 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     shaderErrorLabel->setStyleSheet(QStringLiteral("background:#5a2326;color:#ffd4d6;border:1px solid #8a3a3e;border-radius:2px;padding:4px;"));
     shaderErrorLabel->hide();
     canvasLayout->addWidget(shaderErrorLabel);
+
+    // Scene Outliner (placed in the Outliner tab below the 3D viewport)
+    m_outlinerPanel = new QWidget(this);
+    auto* outlinerLayout = new QVBoxLayout(m_outlinerPanel);
+    outlinerLayout->setContentsMargins(8, 8, 8, 8);
+    outlinerLayout->setSpacing(6);
+    m_outlinerFilter = new QLineEdit(m_outlinerPanel);
+    m_outlinerFilter->setPlaceholderText(tr("Filter scene…"));
+    m_outlinerFilter->setClearButtonEnabled(true);
+    outlinerLayout->addWidget(m_outlinerFilter);
+
+    class SceneOutlinerTree final : public QTreeWidget {
+    public:
+        using QTreeWidget::QTreeWidget;
+        std::function<void(const QString&)> onMeshDropped;
+        std::function<void(const QString&, const QString&, bool)> onMaterialDropped; // submeshName, materialPath, useActive
+    protected:
+        void drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const override {
+            const QModelIndex col0 = index.siblingAtColumn(0);
+            const bool isSel = selectionModel() && selectionModel()->isSelected(col0);
+            if (isSel) {
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x33, 0x4d, 0x80));
+            } else if (col0.data(Qt::UserRole + 2).toString() == QLatin1String("submesh") && selectionModel()) {
+                const int rows = model()->rowCount(col0);
+                for (int r = 0; r < rows; ++r) {
+                    if (selectionModel()->isSelected(model()->index(r, 0, col0))) {
+                        painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1d, 0x31, 0x4d));
+                        break;
+                    }
+                }
+            }
+            QTreeWidget::drawRow(painter, options, index);
+        }
+        void dragEnterEvent(QDragEnterEvent* e) override {
+            const QMimeData* md = e->mimeData();
+            if (md && (md->hasFormat(QStringLiteral("application/x-fo4-pbrm-tab-index"))
+                       || md->hasFormat(QStringLiteral("application/x-fo4-pbrm-active-material")))) {
+                e->acceptProposedAction();
+                return;
+            }
+            if (md && md->hasUrls()) {
+                for (const QUrl& u : md->urls()) {
+                    if (!u.isLocalFile()) continue;
+                    const QString f = u.toLocalFile();
+                    if (PreviewMeshes::isSupportedMeshExtension(f)
+                        || f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                        || f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+                        e->acceptProposedAction();
+                        return;
+                    }
+                }
+            }
+            e->ignore();
+        }
+        void dragMoveEvent(QDragMoveEvent* e) override {
+            if (QTreeWidgetItem* hit = itemAt(e->position().toPoint()))
+                setCurrentItem(hit);
+            e->acceptProposedAction();
+        }
+        void dropEvent(QDropEvent* e) override {
+            const QMimeData* md = e->mimeData();
+            if (!md) return;
+            const bool useActive = md->hasFormat(QStringLiteral("application/x-fo4-pbrm-active-material"));
+            QString meshFile, matFile;
+            if (md->hasUrls()) {
+                for (const QUrl& u : md->urls()) {
+                    if (!u.isLocalFile()) continue;
+                    const QString f = u.toLocalFile();
+                    if (PreviewMeshes::isSupportedMeshExtension(f)) { meshFile = f; break; }
+                    if (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                        || f.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+                        matFile = f;
+                        break;
+                    }
+                }
+            }
+            if (!meshFile.isEmpty()) {
+                e->acceptProposedAction();
+                if (onMeshDropped) onMeshDropped(meshFile);
+                return;
+            }
+            if (useActive || !matFile.isEmpty()) {
+                QTreeWidgetItem* hit = itemAt(e->position().toPoint());
+                QString submeshName;
+                if (hit) {
+                    submeshName = hit->data(0, Qt::UserRole).toString();
+                    if (submeshName.isEmpty() && hit->parent())
+                        submeshName = hit->parent()->data(0, Qt::UserRole).toString();
+                }
+                if (!submeshName.isEmpty()) {
+                    e->acceptProposedAction();
+                    if (onMaterialDropped) onMaterialDropped(submeshName, matFile, useActive);
+                    return;
+                }
+            }
+            e->ignore();
+        }
+    };
+    auto* outlinerTree = new SceneOutlinerTree(m_outlinerPanel);
+    outlinerTree->setColumnCount(2);
+    outlinerTree->setHeaderHidden(true);
+    outlinerTree->header()->setStretchLastSection(false);
+    outlinerTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    outlinerTree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    outlinerTree->header()->resizeSection(1, 20);
+    outlinerTree->setAlternatingRowColors(false);
+    outlinerTree->setIndentation(14);
+    outlinerTree->setUniformRowHeights(true);
+    outlinerTree->setIconSize(QSize(16, 16));
+    outlinerTree->setAcceptDrops(true);
+    outlinerTree->setDropIndicatorShown(true);
+    outlinerTree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    outlinerTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    outlinerTree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    outlinerTree->setStyleSheet(QStringLiteral(
+        "QTreeWidget { padding: 6px; }"
+        "QTreeWidget::item:selected { background: #334d80; }"
+        "QTreeWidget::branch:selected { background: #334d80; }"));
+    class OutlinerSelectionDelegate final : public QStyledItemDelegate {
+    public:
+        explicit OutlinerSelectionDelegate(QTreeWidget* tree) : QStyledItemDelegate(tree), m_tree(tree) {}
+        void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+            QStyleOptionViewItem opt(option);
+            initStyleOption(&opt, index);
+            if (!m_tree) { QStyledItemDelegate::paint(painter, opt, index); return; }
+            const QModelIndex col0 = index.siblingAtColumn(0);
+            const QString kind = col0.data(Qt::UserRole + 2).toString();
+            const bool isSubmesh = (kind == QLatin1String("submesh"));
+            const bool isSelected = (opt.state & QStyle::State_Selected) != 0;
+            bool childMatSelected = false;
+            bool childMatPrimary = false;
+            if (isSubmesh) {
+                const int rows = index.model()->rowCount(col0);
+                for (int r = 0; r < rows; ++r) {
+                    const QModelIndex ch = index.model()->index(r, 0, col0);
+                    if (m_tree->selectionModel() && m_tree->selectionModel()->isSelected(ch)) {
+                        childMatSelected = true;
+                        if (m_tree->currentIndex().siblingAtColumn(0) == ch) childMatPrimary = true;
+                    }
+                }
+            }
+            if (isSelected || childMatSelected) {
+                const bool isPrimary = (m_tree->currentIndex().siblingAtColumn(0) == col0) || childMatPrimary;
+                const QColor bgCol = (isSubmesh && childMatSelected && !isSelected)
+                    ? QColor(0x1d, 0x31, 0x4d)
+                    : QColor(0x33, 0x4d, 0x80);
+                painter->save();
+                painter->fillRect(opt.rect, bgCol);
+                int x = opt.rect.left() + 3;
+                if (!opt.icon.isNull()) {
+                    const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);
+                    const int iy = opt.rect.top() + (opt.rect.height() - isz.height()) / 2;
+                    if (index.column() == 1) {
+                        const int ix = opt.rect.left() + (opt.rect.width() - isz.width()) / 2;
+                        opt.icon.paint(painter, QRect(ix, iy, isz.width(), isz.height()));
+                    } else {
+                        opt.icon.paint(painter, QRect(x, iy, isz.width(), isz.height()));
+                        x += isz.width() + 5;
+                    }
+                }
+                if (!opt.text.isEmpty()) {
+                    const QColor textCol = isSubmesh
+                        ? (isPrimary ? QColor(0xff, 0xaa, 0x40) : QColor(0xe0, 0x6c, 0x44))
+                        : QColor(0xe6, 0xe9, 0xef);
+                    painter->setPen(textCol);
+                    painter->setFont(opt.font);
+                    const QRect textRect(x, opt.rect.top(), std::max(0, opt.rect.right() - x - 4), opt.rect.height());
+                    const QString elided = painter->fontMetrics().elidedText(opt.text, Qt::ElideRight, textRect.width());
+                    painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+                }
+                painter->restore();
+                return;
+            }
+            if (index.column() == 1 && !isSelected && !childMatSelected) {
+                if (!opt.icon.isNull()) {
+                    const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);
+                    const int ix = opt.rect.left() + (opt.rect.width() - isz.width()) / 2;
+                    const int iy = opt.rect.top() + (opt.rect.height() - isz.height()) / 2;
+                    opt.icon.paint(painter, QRect(ix, iy, isz.width(), isz.height()));
+                }
+                return;
+            }
+            QStyledItemDelegate::paint(painter, opt, index);
+        }
+    private:
+        QTreeWidget* m_tree = nullptr;
+    };
+    outlinerTree->setItemDelegate(new OutlinerSelectionDelegate(outlinerTree));
+    outlinerTree->onMeshDropped = [this](const QString& path) { importMeshFile(path, true); };
+    outlinerTree->onMaterialDropped = [this](const QString& submeshName, const QString& matPath, bool useActive) {
+        assignTemporarySubmeshMaterial(submeshName, matPath, useActive);
+    };
+    m_sceneOutliner = outlinerTree;
+    outlinerLayout->addWidget(m_sceneOutliner, 1);
+
+    connect(m_outlinerFilter, &QLineEdit::textChanged, this, [this] { rebuildSceneOutliner(); });
+    auto syncOutlinerSelection = [this] {
+        if (!m_sceneOutliner || !m_materialCanvas) return;
+        int primaryIdx = -1;
+        QSet<int> selectedSet;
+        auto itemSubmeshIndex = [](QTreeWidgetItem* it) -> int {
+            if (!it) return -1;
+            const QString kind = it->data(0, Qt::UserRole + 2).toString();
+            if (kind == QLatin1String("submesh") || kind == QLatin1String("material"))
+                return it->data(0, Qt::UserRole + 1).toInt();
+            return -1;
+        };
+        if (QTreeWidgetItem* cur = m_sceneOutliner->currentItem()) {
+            if (cur->isSelected()) primaryIdx = itemSubmeshIndex(cur);
+        }
+        for (QTreeWidgetItem* sel : m_sceneOutliner->selectedItems()) {
+            const int idx = itemSubmeshIndex(sel);
+            if (idx >= 0) selectedSet.insert(idx);
+        }
+        if (primaryIdx < 0 && !selectedSet.isEmpty())
+            primaryIdx = *selectedSet.cbegin();
+        QSet<int> secondarySet = selectedSet;
+        secondarySet.remove(primaryIdx);
+        m_materialCanvas->setSelectedSubmeshes(primaryIdx, secondarySet);
+
+        // Tint selected mesh names in the Outliner (primary = orange, secondary = red-orange)
+        QTreeWidgetItem* root = m_sceneOutliner->topLevelItem(0);
+        if (root) {
+            for (int i = 0; i < root->childCount(); ++i) {
+                QTreeWidgetItem* smItem = root->child(i);
+                const int idx = smItem->data(0, Qt::UserRole + 1).toInt();
+                const bool isVis = m_materialCanvas->isSubmeshVisible(idx);
+                if (idx == primaryIdx) smItem->setForeground(0, QColor(0xff, 0xaa, 0x38));
+                else if (secondarySet.contains(idx)) smItem->setForeground(0, QColor(0xe0, 0x6c, 0x44));
+                else smItem->setForeground(0, isVis ? QColor(0xe6, 0xe9, 0xef) : QColor(0x78, 0x7e, 0x8a));
+            }
+        }
+        m_sceneOutliner->viewport()->update();
+    };
+    connect(m_sceneOutliner, &QTreeWidget::itemSelectionChanged, this, syncOutlinerSelection);
+    connect(m_sceneOutliner, &QTreeWidget::currentItemChanged, this, [syncOutlinerSelection](QTreeWidgetItem*, QTreeWidgetItem*) {
+        syncOutlinerSelection();
+    });
+    connect(m_sceneOutliner, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int col) {
+        if (!item) return;
+        const QString kind = item->data(0, Qt::UserRole + 2).toString();
+        if (col == 1 && kind == QLatin1String("submesh")) {
+            const int smIdx = item->data(0, Qt::UserRole + 1).toInt();
+            if (smIdx >= 0) {
+                m_materialCanvas->setSubmeshVisible(smIdx, !m_materialCanvas->isSubmeshVisible(smIdx));
+                rebuildSceneOutliner();
+            }
+            return;
+        }
+        if (col == 0 && kind == QLatin1String("material")) {
+            const QString smName = item->data(0, Qt::UserRole).toString();
+            const QString matPath = item->data(0, Qt::UserRole + 3).toString();
+            if (!smName.isEmpty() && !matPath.isEmpty() && m_submeshAssignments.value(smName) != matPath) {
+                m_submeshAssignments.insert(smName, matPath);
+                applySubmeshAssignments();
+                // Update text brightness among sibling material rows without resetting selection
+                if (QTreeWidgetItem* parent = item->parent()) {
+                    for (int i = 0; i < parent->childCount(); ++i) {
+                        QTreeWidgetItem* sib = parent->child(i);
+                        const bool active = (sib->data(0, Qt::UserRole + 3).toString() == matPath);
+                        QFont sf = sib->font(0);
+                        sf.setBold(active);
+                        sib->setFont(0, sf);
+                        sib->setForeground(0, active ? QColor(0xe6, 0xe9, 0xef) : QColor(0x8e, 0x95, 0xa2));
+                    }
+                }
+            }
+        }
+    });
+    connect(m_sceneOutliner, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int col) {
+        if (!item || col != 0) return;
+        if (item->data(0, Qt::UserRole + 2).toString() == QLatin1String("material")) {
+            const QString matPath = item->data(0, Qt::UserRole + 3).toString();
+            if (!matPath.isEmpty()) {
+                const bool fromBa2 = matPath.startsWith(QStringLiteral("ba2://"));
+                const QString dp = fromBa2 ? matPath.section(QLatin1Char('|'), 1) : matPath;
+                const bool isKnownMat = dp.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive);
+                if (isKnownMat && (fromBa2 || QFileInfo::exists(matPath))) {
+                    emit materialActivated(matPath);
+                }
+            }
+        }
+    });
+    connect(m_sceneOutliner, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QTreeWidgetItem* item = m_sceneOutliner->itemAt(pos);
+        if (!item) return;
+        const QString kind = item->data(0, Qt::UserRole + 2).toString();
+        QString submeshName = item->data(0, Qt::UserRole).toString();
+        int smIdx = item->data(0, Qt::UserRole + 1).toInt();
+        if (submeshName.isEmpty() && item->parent()) {
+            submeshName = item->parent()->data(0, Qt::UserRole).toString();
+            smIdx = item->parent()->data(0, Qt::UserRole + 1).toInt();
+        }
+        QMenu menu(m_sceneOutliner);
+        if (!submeshName.isEmpty()) {
+            const QString rowMat = (kind == QLatin1String("material")) ? item->data(0, Qt::UserRole + 3).toString() : QString();
+            const QString assigned = !rowMat.isEmpty() ? rowMat : m_submeshAssignments.value(submeshName);
+            const bool fromBa2 = assigned.startsWith(QStringLiteral("ba2://"));
+            const bool isLooseFile = !assigned.isEmpty() && !fromBa2 && QFileInfo::exists(assigned);
+            const QString dp = fromBa2 ? assigned.section(QLatin1Char('|'), 1) : assigned;
+            const bool isOpenableMat = !assigned.isEmpty() && (fromBa2 || isLooseFile)
+                && (dp.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                    || dp.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive));
+            if (isOpenableMat) {
+                menu.addAction(tr("Open Material in Tab"), this, [this, assigned] {
+                    emit materialActivated(assigned);
+                });
+            }
+            menu.addAction(tr("Assign Material (.pbrm / .pbrmsrc / .bgsm / .bgem)…"), this, [this, submeshName] {
+                const QString cur = m_submeshAssignments.value(submeshName);
+                const QString start = (!cur.isEmpty() && !cur.startsWith(QStringLiteral("ba2://")))
+                    ? QFileInfo(cur).absolutePath()
+                    : QFileInfo(m_assignmentsMeshPath).absolutePath();
+                const QString picked = QFileDialog::getOpenFileName(this, tr("Assign Material to %1").arg(submeshName),
+                    start, tr("Materials (*.pbrm *.pbrmsrc *.bgsm *.bgem);;PBR Materials (*.pbrm *.pbrmsrc);;Fallout 4 Materials (*.bgsm *.bgem)"));
+                if (!picked.isEmpty())
+                    assignTemporarySubmeshMaterial(submeshName, picked, false);
+            });
+            menu.addAction(tr("Use Edited Material (Temporary)"), this, [this, submeshName] {
+                assignTemporarySubmeshMaterial(submeshName, QString(), true);
+            });
+            if (m_autoSubmeshAssignments.contains(submeshName)) {
+                menu.addAction(tr("Reset to Auto-Detected Material"), this, [this, submeshName] {
+                    m_submeshAssignments.insert(submeshName, m_autoSubmeshAssignments.value(submeshName));
+                    m_tempSubmeshOverrides.remove(submeshName);
+                    applySubmeshAssignments();
+                    rebuildSceneOutliner();
+                });
+            }
+            if (isLooseFile) {
+                menu.addAction(tr("Show Material in Explorer"), this, [assigned] {
+                    QProcess::startDetached(QStringLiteral("explorer.exe"),
+                        {QStringLiteral("/select,") + QDir::toNativeSeparators(assigned)});
+                });
+            }
+            menu.addSeparator();
+            if (smIdx >= 0) {
+                const bool vis = m_materialCanvas->isSubmeshVisible(smIdx);
+                menu.addAction(vis ? tr("Hide Mesh") : tr("Show Mesh"), this, [this, smIdx, vis] {
+                    m_materialCanvas->setSubmeshVisible(smIdx, !vis);
+                    rebuildSceneOutliner();
+                });
+                menu.addAction(tr("Isolate This Mesh"), this, [this, smIdx] {
+                    const int n = m_materialCanvas->mesh().submeshes.size();
+                    for (int i = 0; i < n; ++i) m_materialCanvas->setSubmeshVisible(i, i == smIdx);
+                    rebuildSceneOutliner();
+                });
+            }
+        } else if (kind.isEmpty() && !m_assignmentsMeshPath.isEmpty() && QFileInfo::exists(m_assignmentsMeshPath)) {
+            const QString meshPath = m_assignmentsMeshPath;
+            menu.addAction(tr("Show Mesh in Explorer"), this, [meshPath] {
+                QProcess::startDetached(QStringLiteral("explorer.exe"),
+                    {QStringLiteral("/select,") + QDir::toNativeSeparators(meshPath)});
+            });
+            menu.addSeparator();
+        }
+        menu.addAction(tr("Show All Meshes"), this, [this] {
+            m_materialCanvas->clearHiddenSubmeshes();
+            rebuildSceneOutliner();
+        });
+        if (!m_assignmentsMeshPath.isEmpty() && !m_submeshAssignments.isEmpty()) {
+            menu.addSeparator();
+            menu.addAction(tr("Save Material Assignments to .pbrmset"), this, [this] {
+                m_tempSubmeshOverrides.clear();
+                saveSubmeshAssignments();
+                rebuildSceneOutliner();
+            });
+        }
+        menu.exec(m_sceneOutliner->viewport()->mapToGlobal(pos));
+    });
+
     m_stack=new QStackedWidget(canvasHost);
     m_previewContainer=new QWidget(m_stack);
     auto* previewSplit=new QHBoxLayout(m_previewContainer);previewSplit->setContentsMargins(0,0,0,0);previewSplit->setSpacing(2);
@@ -3632,6 +5008,39 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     connect(m_materialCanvas,&PbrPreviewGL::shaderErrorsChanged,this,[shaderErrorLabel](const QString& log){
         shaderErrorLabel->setText(tr("Shader error — the preview may be incomplete:\n")+log.left(600));
         shaderErrorLabel->setVisible(!log.isEmpty());
+    });
+    connect(m_materialCanvas,&PbrPreviewGL::meshFileDropped,this,[this](const QString& path){
+        importMeshFile(path, true);
+    });
+    connect(m_materialCanvas,&PbrPreviewGL::materialDroppedOnSubmesh,this,[this](int submeshIndex, const QString& materialPath, bool useEdited){
+        const auto& mesh = m_materialCanvas->mesh();
+        if (mesh.submeshes.isEmpty()) return;
+        const int idx = (submeshIndex >= 0 && submeshIndex < mesh.submeshes.size()) ? submeshIndex : 0;
+        assignTemporarySubmeshMaterial(mesh.submeshes[idx].name, materialPath, useEdited);
+    });
+    connect(m_materialCanvas, &PbrPreviewGL::submeshClicked, this, [this, syncOutlinerSelection](int hitIdx, bool additive) {
+        if (!m_sceneOutliner) return;
+        QTreeWidgetItem* root = m_sceneOutliner->topLevelItem(0);
+        if (!root) return;
+        QSignalBlocker b(m_sceneOutliner);
+        if (!additive) m_sceneOutliner->clearSelection();
+        if (hitIdx >= 0) {
+            for (int i = 0; i < root->childCount(); ++i) {
+                QTreeWidgetItem* smItem = root->child(i);
+                if (smItem->data(0, Qt::UserRole + 1).toInt() == hitIdx) {
+                    if (additive && smItem->isSelected()) {
+                        smItem->setSelected(false);
+                    } else {
+                        smItem->setSelected(true);
+                        m_sceneOutliner->setCurrentItem(smItem, 0, QItemSelectionModel::NoUpdate);
+                    }
+                    break;
+                }
+            }
+        } else if (!additive) {
+            m_sceneOutliner->setCurrentItem(nullptr);
+        }
+        syncOutlinerSelection();
     });
     connect(m_materialCanvas,&PbrPreviewGL::cameraChanged,this,[this]{if(m_referenceCanvas->isVisible())m_referenceCanvas->copyCameraFrom(m_materialCanvas);});
     connect(m_referenceCanvas,&PbrPreviewGL::cameraChanged,this,[this]{if(m_referenceCanvas->isVisible())m_materialCanvas->copyCameraFrom(m_referenceCanvas);});
@@ -3722,8 +5131,18 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     auto* scene=new QWidget(tabs);auto* sceneForm=new QFormLayout(scene);sceneForm->setContentsMargins(8,8,8,8);sceneForm->setVerticalSpacing(6);
     addHeading(sceneForm,tr("Preview Object"));
     auto* modelField=new QWidget(scene);auto* modelRow=new QHBoxLayout(modelField);modelRow->setContentsMargins(0,0,0,0);modelRow->setSpacing(6);
-    m_shape=new QComboBox(modelField);m_shape->setObjectName(QStringLiteral("PreviewModel"));m_shape->addItems({tr("Plane"),tr("Cube"),tr("Sphere"),tr("Imported Mesh")});m_shape->setToolTip(tr("Choose the geometry used to preview the current material."));modelRow->addWidget(m_shape,1);
-    m_loadMesh=new QPushButton(tr("Import…"),modelField);m_loadMesh->setToolTip(tr("Import a static FBX or Fallout 4 NIF preview mesh."));modelRow->addWidget(m_loadMesh);sceneForm->addRow(tr("Model"),modelField);
+    m_shape=new QComboBox(modelField);m_shape->setObjectName(QStringLiteral("PreviewModel"));
+    m_shape->addItem(tr("Plane"), int(PbrPreviewGL::Shape::Plane));
+    m_shape->addItem(tr("Cube"), int(PbrPreviewGL::Shape::Cube));
+    m_shape->addItem(tr("Beveled Cube"), int(PbrPreviewGL::Shape::BeveledCube));
+    m_shape->addItem(tr("Sphere"), int(PbrPreviewGL::Shape::Sphere));
+    m_shape->addItem(tr("Imported Mesh"), int(PbrPreviewGL::Shape::Custom));
+    m_shape->setToolTip(tr("Choose the geometry used to preview the current material."));modelRow->addWidget(m_shape,1);
+    m_loadMesh=new QPushButton(tr("Import…"),modelField);m_loadMesh->setToolTip(tr("Import a static NIF, FBX, OBJ, or glTF/GLB preview mesh (or drag-and-drop onto the viewport)."));modelRow->addWidget(m_loadMesh);sceneForm->addRow(tr("Model"),modelField);
+    m_cubeBevelLabel=new QLabel(tr("Bevel"),scene);
+    m_cubeBevel=new DragNumericEdit(scene);m_cubeBevel->setRange(0.0,1.0);m_cubeBevel->setSingleStep(0.02);m_cubeBevel->setDecimals(2);m_cubeBevel->setDragSensitivity(0.005);m_cubeBevel->setValue(0.12);
+    m_cubeBevel->setToolTip(tr("Edge bevel radius for the Beveled Cube preview mesh (0 = sharp cube, 1 = sphere)."));
+    sceneForm->addRow(m_cubeBevelLabel,m_cubeBevel);
     m_planeOptionsLabel=new QLabel(tr("Plane setup"),scene);
     m_planeOptions=new QWidget(scene);auto* planeRow=new QHBoxLayout(m_planeOptions);planeRow->setContentsMargins(0,0,0,0);planeRow->setSpacing(6);
     m_planeOrientation=new QComboBox(m_planeOptions);m_planeOrientation->addItems({tr("Facing Camera (XY)"),tr("Ground Plane (XZ)"),tr("Side Plane (YZ)")});planeRow->addWidget(m_planeOrientation,1);
@@ -3742,8 +5161,11 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     addHeading(sceneForm,tr("Stage"));
     m_ground=new QCheckBox(tr("Show ground plane"),scene);m_ground->setChecked(true);
+    m_groundColor=new ColorEdit(QColor(0x7f,0x7f,0x7f),false,scene);
+    m_groundColor->setToolTip(tr("Albedo color of the studio ground plane."));
     m_grid=new QCheckBox(tr("Ground grid with axis directions"),scene);m_grid->setChecked(true);m_grid->setToolTip(tr("NifSkope-style grid on the ground: X axis red, Z axis blue, direction labels at the ends."));
     sceneForm->addRow(QString(),m_ground);
+    sceneForm->addRow(tr("Ground color"),m_groundColor);
     sceneForm->addRow(QString(),m_grid);
 
     addHeading(sceneForm,tr("Camera"));
@@ -3825,6 +5247,8 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(m_twoSided,[this]{m_twoSided->setChecked(true);});
         r.add(m_uvTiling,[this]{m_uvTiling->setValue(1.0);});
         r.add(m_ground,[this]{m_ground->setChecked(true);});
+        r.add(m_groundColor,[this]{m_groundColor->setColor(QColor(0x7f,0x7f,0x7f));});
+        r.add(m_cubeBevel,[this]{m_cubeBevel->setValue(0.12);});
         r.add(m_grid,[this]{m_grid->setChecked(true);});
         r.add(m_projection,[this]{m_projection->setCurrentIndex(0);});
         r.add(m_fov,[this]{m_fov->setValue(45.0);});
@@ -3836,6 +5260,10 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(timePause,[timePause]{timePause->setChecked(false);});
         r.after=[this]{m_materialCanvas->resetView();};
         r.install(scene,sceneForm,tr("Put the plane setup, UV tiling, stage, camera, object transform and animation back to their defaults, and reset the camera. The model and material layer stay as they are."));
+    }
+    if (m_outlinerPanel) {
+        m_outlinerPanel->setParent(tabs);
+        tabs->addTab(m_outlinerPanel, tr("Outliner"));
     }
     tabs->addTab(wrapSettingsTab(scene),tr("Scene"));
 
@@ -3958,7 +5386,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(8,8,8,8);displayForm->setVerticalSpacing(6);
     m_exposure=spin(-8,8,.25,tr(" EV"),display);
-    m_tonemap=new QComboBox(display);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)"),tr("GT7 (Physical)")});m_tonemap->setCurrentIndex(2);
+    m_tonemap=new QComboBox(display);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)"),tr("GT7 (Physical)")});m_tonemap->setCurrentIndex(4);
     m_tonemap->setToolTip(tr("HDR-to-display transform. ACES is filmic and punchy, AgX keeps saturated emissives from skewing hue, Reinhard is the soft legacy curve, Linear clamps raw output for honest comparisons. "
                              "GT7 (Physical) is Polyphony Digital's Gran Turismo 7 operator: scene 1.0 = 100 nits mapped to a 250-nit SDR paper white, with hue-preserving highlight desaturation in ICtCp. "
                              "Midtones read about 1.4 EV darker than Reinhard at the same exposure by design (mid-grey 0.18 lands at 5.8% display-linear); raise Exposure rather than expecting a match."));
@@ -4034,9 +5462,14 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     m_pathTrace=new QCheckBox(tr("Path Traced"),traceRow);
     m_pathTrace->setToolTip(tr("Hardware Vulkan progressive path tracing: true soft shadows, multi-bounce GI, emissive illumination, and reflections, converging while the camera is still."));
-    m_traceDenoise=new QCheckBox(tr("Denoise"),traceRow);m_traceDenoise->setChecked(true);m_traceDenoise->setEnabled(false);
-    m_traceDenoise->setToolTip(tr("Edge-aware 3x3 bilateral denoise over the first 32 samples; fades out automatically as samples accumulate."));
-    traceLayout->addWidget(m_pathTrace);traceLayout->addStretch();traceLayout->addWidget(m_traceDenoise);
+    traceLayout->addWidget(m_pathTrace);traceLayout->addStretch();
+    m_traceDenoiser = new QComboBox(display);
+    m_traceDenoiser->addItem(tr("Auto (Hardware)"), 0);
+    m_traceDenoiser->addItem(tr("OptiX RTX AI (NVIDIA)"), 1);
+    m_traceDenoiser->addItem(tr("Vulkan A-Trous (All GPUs)"), 2);
+    m_traceDenoiser->addItem(tr("Off"), 3);
+    m_traceDenoiser->setEnabled(false);
+    m_traceDenoiser->setToolTip(tr("Auto selects NVIDIA OptiX Tensor Core AI denoising on RTX GPUs and falls back to the G-buffer guided Vulkan A-Trous wavelet denoiser on all other GPUs."));
     m_traceBouncesEdit = new DragNumericEdit(display);
     m_traceBouncesEdit->setRange(1, 8); m_traceBouncesEdit->setDecimals(0); m_traceBouncesEdit->setSingleStep(1); m_traceBouncesEdit->setValue(4);
     m_traceBouncesEdit->setEnabled(false);
@@ -4083,6 +5516,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     addHeading(displayForm,tr("Path Tracing"));
     displayForm->addRow(QString(),traceRow);
+    displayForm->addRow(tr("Denoiser"),m_traceDenoiser);
     displayForm->addRow(tr("Max bounces"),m_traceBouncesEdit);
     displayForm->addRow(tr("Max samples"),m_traceMaxSamplesEdit);
     displayForm->addRow(tr("Firefly clamp"),m_traceFireflyEdit);
@@ -4095,7 +5529,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(m_antiAliasing,[this]{m_antiAliasing->setCurrentIndex(m_antiAliasing->findData(4));});
         r.add(m_wireframeOverlay,[this]{m_wireframeOverlay->setChecked(false);});
         r.add(m_exposure,[this]{m_exposure->setValue(0.0);});
-        r.add(m_tonemap,[this]{m_tonemap->setCurrentIndex(2);});
+        r.add(m_tonemap,[this]{m_tonemap->setCurrentIndex(4);});
         r.add(m_bloomStrength,[this]{m_bloomStrength->setValue(0.4);});
         r.add(m_glareFNumber,[this]{m_glareFNumber->setValue(8.0);});
         r.add(m_glare,[this]{m_glare->setChecked(false);});
@@ -4107,7 +5541,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(m_traceBouncesEdit,[this]{m_traceBouncesEdit->setValue(4);});
         r.add(m_traceMaxSamplesEdit,[this]{m_traceMaxSamplesEdit->setValue(512);});
         r.add(m_traceFireflyEdit,[this]{m_traceFireflyEdit->setValue(20.0);});
-        r.add(m_traceDenoise,[this]{m_traceDenoise->setChecked(true);});
+        r.add(m_traceDenoiser,[this]{m_traceDenoiser->setCurrentIndex(0);});
         r.add(m_pathTrace,[this]{m_pathTrace->setChecked(false);});
         r.install(display,displayForm,tr("Put every setting on this tab back to its default. The reference material and the camera are not touched."));
     }
@@ -4134,7 +5568,8 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         if(!loaded){QMessageBox::warning(this,tr("Reference material"),error);return;}
         settings.setValue(QStringLiteral("Preview/referenceDirectory"),QFileInfo(fileName).absolutePath());
         m_referenceDocument=reference;
-        m_referenceCanvas->setShape(static_cast<PbrPreviewGL::Shape>(qMin(m_shape->currentIndex(),2)));
+        const auto curShape = static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt());
+        m_referenceCanvas->setShape(curShape == PbrPreviewGL::Shape::Custom ? PbrPreviewGL::Shape::Sphere : curShape);
         m_referenceCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));
         m_referenceCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));
         m_referenceCanvas->setEnvironmentCubemap(m_cubemap->currentData().toString(),m_textureRoot);
@@ -4187,16 +5622,46 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     auto updatePlane=[this]{m_materialCanvas->setPlaneOptions(static_cast<PreviewMeshes::PlaneOrientation>(m_planeOrientation->currentIndex()),m_twoSided->isChecked());savePreviewSettings();};
     connect(m_planeOrientation,qOverload<int>(&QComboBox::currentIndexChanged),this,[updatePlane](int){updatePlane();});connect(m_twoSided,&QCheckBox::toggled,this,[updatePlane](bool){updatePlane();});
-    connect(m_shape,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
-        if(index==3){m_loadMesh->click();return;}m_materialCanvas->setShape(static_cast<PbrPreviewGL::Shape>(index));refreshMeshControls();savePreviewSettings();});
+    connect(m_cubeBevel,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){
+        m_materialCanvas->setCubeBevel(float(v));
+        m_referenceCanvas->setCubeBevel(float(v));
+        refreshMeshControls();
+        savePreviewSettings();
+    });
+    connect(m_shape,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+        const auto shape = static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt());
+        if(shape==PbrPreviewGL::Shape::Custom){m_loadMesh->click();return;}
+        m_materialCanvas->setShape(shape);refreshMeshControls();savePreviewSettings();});
     connect(m_loadMesh,&QPushButton::clicked,this,[this]{
         QSettings settings;
-        const QString path=QFileDialog::getOpenFileName(this,tr("Load static preview mesh"),settings.value(QStringLiteral("Preview/lastMeshDirectory"),settings.value(QStringLiteral("Preview/lastFbxDirectory"))).toString(),tr("Static Meshes (*.fbx *.nif);;FBX Mesh (*.fbx);;Fallout 4 NIF (*.nif)"));
-        if(path.isEmpty()){if(m_shape->currentIndex()==3&&!m_materialCanvas->mesh().sourcePath.size()){QSignalBlocker b(m_shape);m_shape->setCurrentIndex(0);}return;}
-        QString error;if(!m_materialCanvas->loadCustomMesh(path,&error)){QMessageBox::warning(this,tr("Mesh import failed"),error);QSignalBlocker b(m_shape);m_shape->setCurrentIndex(0);return;}
-        settings.setValue(QStringLiteral("Preview/lastMeshDirectory"),QFileInfo(path).absolutePath());settings.setValue(QStringLiteral("Preview/customMesh"),path);QSignalBlocker b(m_shape);m_shape->setCurrentIndex(3);refreshMeshControls();savePreviewSettings();});
-    connect(m_submesh,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setSubmesh(i,m_allSubmeshes->isChecked());savePreviewSettings();});
-    connect(m_allSubmeshes,&QCheckBox::toggled,this,[this](bool all){m_submesh->setEnabled(!all);m_materialCanvas->setSubmesh(m_submesh->currentIndex(),all);savePreviewSettings();});
+        const QString path=QFileDialog::getOpenFileName(this,tr("Load static preview mesh"),
+            settings.value(QStringLiteral("Preview/lastMeshDirectory"),settings.value(QStringLiteral("Preview/lastFbxDirectory"))).toString(),
+            tr("Static Meshes (*.nif *.fbx *.obj *.gltf *.glb);;Fallout 4 NIF (*.nif);;FBX Mesh (*.fbx);;OBJ Mesh (*.obj);;glTF / GLB (*.gltf *.glb)"));
+        if(path.isEmpty()){if(static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt())==PbrPreviewGL::Shape::Custom&&!m_materialCanvas->mesh().sourcePath.size()){QSignalBlocker b(m_shape);m_shape->setCurrentIndex(0);}return;}
+        if(!importMeshFile(path, false)){QSignalBlocker b(m_shape);m_shape->setCurrentIndex(0);}
+    });
+    connect(m_submesh,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){
+        m_materialCanvas->setSubmesh(i, m_allSubmeshes->isChecked());
+        if (!m_allSubmeshes->isChecked()) {
+            const int n = m_materialCanvas->mesh().submeshes.size();
+            for (int k = 0; k < n; ++k) m_materialCanvas->setSubmeshVisible(k, k == i);
+            rebuildSceneOutliner();
+        }
+        savePreviewSettings();
+    });
+    connect(m_allSubmeshes,&QCheckBox::toggled,this,[this](bool all){
+        m_submesh->setEnabled(!all);
+        m_materialCanvas->setSubmesh(m_submesh->currentIndex(), all);
+        if (all) {
+            m_materialCanvas->clearHiddenSubmeshes();
+        } else {
+            const int cur = m_submesh->currentIndex();
+            const int n = m_materialCanvas->mesh().submeshes.size();
+            for (int k = 0; k < n; ++k) m_materialCanvas->setSubmeshVisible(k, k == cur);
+        }
+        rebuildSceneOutliner();
+        savePreviewSettings();
+    });
     connect(m_submeshMaterials,&QPushButton::clicked,this,[this]{showSubmeshMaterialsDialog();});
     connect(m_uvSet,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setUvSet(i);const QString layer=i==1?tr("Secondary (UV1)"):(i==2?tr("Tertiary (UV2)"):(i==3?tr("Combined (All Layers)"):tr("Primary (UV0)")));m_title->setText(tr("Material Preview • %1").arg(layer));savePreviewSettings();});
     connect(m_landscapeLayer,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setLandscapeLayer(i);savePreviewSettings();});
@@ -4254,7 +5719,9 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     connect(m_backgroundBlur,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setBackgroundBlur(float(v));m_referenceCanvas->setBackgroundBlur(float(v));savePreviewSettings();});
     connect(m_wireframeOverlay,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setWireframeOverlay(v);m_referenceCanvas->setWireframeOverlay(v);savePreviewSettings();});
     connect(m_debug,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->itemData(i).toInt()));savePreviewSettings();});
-    connect(m_ground,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setGroundEnabled(v);savePreviewSettings();});connect(m_compare,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setComparisonEnabled(v);savePreviewSettings();});
+    connect(m_ground,&QCheckBox::toggled,this,[this](bool v){m_groundColor->setEnabled(v);m_materialCanvas->setGroundEnabled(v);savePreviewSettings();});
+    connect(m_groundColor,&ColorEdit::colorChanged,this,[this](const QColor& c){m_materialCanvas->setGroundColor(c);m_referenceCanvas->setGroundColor(c);savePreviewSettings();});
+    connect(m_compare,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setComparisonEnabled(v);savePreviewSettings();});
     connect(m_grid,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setGridEnabled(v);m_referenceCanvas->setGridEnabled(v);savePreviewSettings();});
     connect(m_debugSplit,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setDebugSplit(float(v)/100.0f);savePreviewSettings();});
     // Dragging the divider in the viewport is the same setting; keep the field
@@ -4285,7 +5752,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     connect(m_ssaoStrength,qOverload<double>(&QDoubleSpinBox::valueChanged),this,applySsao);
     connect(m_pathTrace,&QCheckBox::toggled,this,[this](bool checked){
         m_materialCanvas->setPathTraced(checked); // reference canvas stays rasterized
-        m_traceDenoise->setEnabled(checked);
+        m_traceDenoiser->setEnabled(checked);
         m_traceBouncesEdit->setEnabled(checked);
         m_traceMaxSamplesEdit->setEnabled(checked);
         m_traceFireflyEdit->setEnabled(checked);
@@ -4308,8 +5775,8 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     connect(m_traceBouncesEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, applyPathTraceSettings);
     connect(m_traceMaxSamplesEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, applyPathTraceSettings);
     connect(m_traceFireflyEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, applyPathTraceSettings);
-    connect(m_traceDenoise,&QCheckBox::toggled,this,[this](bool checked){
-        m_materialCanvas->setTraceDenoise(checked);
+    connect(m_traceDenoiser,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+        m_materialCanvas->setTraceDenoiserMode(m_traceDenoiser->currentData().toInt());
         savePreviewSettings();
     });
     connect(m_tonemap,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
@@ -4338,32 +5805,471 @@ void MaterialPreviewWidget::refreshMeshControls()
 {
     const auto& mesh=m_materialCanvas->mesh();QSignalBlocker blocker(m_submesh);m_submesh->clear();
     for(const auto& submesh:mesh.submeshes) m_submesh->addItem(submesh.name);
-    const bool showSubmeshes=m_shape->currentIndex()==3&&m_submesh->count()>1;
+    const auto curShape = static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt());
+    const bool showSubmeshes=curShape==PbrPreviewGL::Shape::Custom&&m_submesh->count()>1;
     m_submeshLabel->setVisible(showSubmeshes);m_submeshOptions->setVisible(showSubmeshes);
     m_submesh->setEnabled(showSubmeshes&&!m_allSubmeshes->isChecked());
     if(mesh.sourcePath!=m_assignmentsMeshPath){m_assignmentsMeshPath=mesh.sourcePath;loadSubmeshAssignments();}
     applySubmeshAssignments();
+    rebuildSceneOutliner();
     const QString uvHint=mesh.hasUv1?tr("Uses the mesh's authored UV1 coordinates."):tr("This mesh has no distinct UV1 coordinates; UV1 mirrors UV0 for preview.");
     m_uvSet->setItemData(1,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(2,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(3,uvHint,Qt::ToolTipRole);
-    const bool showPlaneOptions=m_shape->currentIndex()==0;m_planeOptionsLabel->setVisible(showPlaneOptions);m_planeOptions->setVisible(showPlaneOptions);
+    const bool showPlaneOptions=curShape==PbrPreviewGL::Shape::Plane;m_planeOptionsLabel->setVisible(showPlaneOptions);m_planeOptions->setVisible(showPlaneOptions);
+    const bool showBevelOptions=curShape==PbrPreviewGL::Shape::BeveledCube;m_cubeBevelLabel->setVisible(showBevelOptions);m_cubeBevel->setVisible(showBevelOptions);
     QString status=mesh.sourcePath.isEmpty()?tr("Built-in mesh: %1 vertices, %2 triangles.").arg(mesh.vertices.size()).arg(mesh.indices.size()/3):mesh.diagnostics.join(QStringLiteral(" "));
-    m_shape->setToolTip(status);m_importStatus->setText(status);m_importStatus->setToolTip(mesh.sourcePath);m_importStatus->setVisible(m_shape->currentIndex()==3);m_materialCanvas->setSubmesh(m_submesh->currentIndex(),m_allSubmeshes->isChecked());
+    m_shape->setToolTip(status);m_importStatus->setText(status);m_importStatus->setToolTip(mesh.sourcePath);m_importStatus->setVisible(curShape==PbrPreviewGL::Shape::Custom);m_materialCanvas->setSubmesh(m_submesh->currentIndex(),m_allSubmeshes->isChecked());
+}
+
+static QStringList resolveAllMaterialsForSubmesh(const QString& meshPath, const QString& rawMaterialPath)
+{
+    QStringList found;
+    QString mat = QDir::fromNativeSeparators(rawMaterialPath.trimmed());
+    if (mat.isEmpty()) return found;
+
+    // Strip leading "materials/" if present and build base relative path without .bgsm/.bgem/.pbrm/.pbrmsrc
+    QString relNoExt = mat;
+    if (relNoExt.startsWith(QStringLiteral("materials/"), Qt::CaseInsensitive))
+        relNoExt.remove(0, 10);
+    for (const QString& ext : {QStringLiteral(".bgsm"), QStringLiteral(".bgem"), QStringLiteral(".bgsmsrc"), QStringLiteral(".bgemsrc"), QStringLiteral(".pbrm"), QStringLiteral(".pbrmsrc")}) {
+        if (relNoExt.endsWith(ext, Qt::CaseInsensitive)) {
+            relNoExt.chop(ext.size());
+            break;
+        }
+    }
+    if (relNoExt.isEmpty()) return found;
+    const QString leafName = QFileInfo(relNoExt).fileName();
+    const QStringList searchRoots = collectSourceMaterialRoots(meshPath);
+
+    auto findFirstLoose = [&](const QString& ext) -> QString {
+        for (const QString& root : searchRoots) {
+            const QDir rd(root);
+            const QString candMat = QDir::cleanPath(rd.filePath(QStringLiteral("Materials/") + relNoExt + ext));
+            if (QFileInfo::exists(candMat)) return candMat;
+            const QString candDirect = QDir::cleanPath(rd.filePath(relNoExt + ext));
+            if (QFileInfo::exists(candDirect)) return candDirect;
+            if (!leafName.isEmpty() && leafName != relNoExt) {
+                const QString candLeaf = QDir::cleanPath(rd.filePath(leafName + ext));
+                if (QFileInfo::exists(candLeaf)) return candLeaf;
+            }
+        }
+        return {};
+    };
+
+    // Strict display & priority order: 1. .pbrmsrc, 2. .pbrm, 3. .bgsm / .bgem (loose then BA2)
+    const QString srcPath = findFirstLoose(QStringLiteral(".pbrmsrc"));
+    if (!srcPath.isEmpty()) found.append(srcPath);
+
+    const QString pbrmPath = findFirstLoose(QStringLiteral(".pbrm"));
+    if (!pbrmPath.isEmpty()) found.append(pbrmPath);
+
+    const bool wantBgem = mat.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+        || mat.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive);
+    const QString bgsmSrcPath = findFirstLoose(wantBgem ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc"));
+    if (!bgsmSrcPath.isEmpty()) found.append(bgsmSrcPath);
+    const QStringList fo4Exts = wantBgem
+        ? QStringList{QStringLiteral(".bgem"), QStringLiteral(".bgsm")}
+        : QStringList{QStringLiteral(".bgsm"), QStringLiteral(".bgem")};
+    QString fo4Path;
+    for (const QString& ext : fo4Exts) {
+        for (const QString& root : searchRoots) {
+            const QDir rd(root);
+            const QString candMat = QDir::cleanPath(rd.filePath(QStringLiteral("Materials/") + relNoExt + ext));
+            if (QFileInfo::exists(candMat)) { fo4Path = candMat; break; }
+            const QString candDirect = QDir::cleanPath(rd.filePath(relNoExt + ext));
+            if (QFileInfo::exists(candDirect)) { fo4Path = candDirect; break; }
+        }
+        if (!fo4Path.isEmpty()) break;
+    }
+    if (fo4Path.isEmpty()) {
+        const QStringList archives = collectSourceMaterialArchives();
+        for (const QString& ext : fo4Exts) {
+            const QString archEntry = QStringLiteral("materials/") + relNoExt + ext;
+            for (const QString& ba2 : archives) {
+                if (TextureArchive::contains(ba2, archEntry)) {
+                    fo4Path = QStringLiteral("ba2://") + ba2 + QLatin1Char('|') + archEntry;
+                    break;
+                }
+            }
+            if (!fo4Path.isEmpty()) break;
+        }
+    }
+    if (!fo4Path.isEmpty()) found.append(fo4Path);
+    return found;
+}
+
+bool MaterialPreviewWidget::importMeshFile(const QString& path, bool confirmReplace)
+{
+    if (path.trimmed().isEmpty()) return false;
+    const QString prevMesh = m_materialCanvas->mesh().sourcePath;
+    if (confirmReplace && !prevMesh.isEmpty()
+        && QDir::cleanPath(prevMesh).compare(QDir::cleanPath(path), Qt::CaseInsensitive) != 0) {
+        const auto reply = QMessageBox::question(this, tr("Replace Preview Mesh"),
+            tr("Replace current mesh \"%1\" with \"%2\"?")
+                .arg(QFileInfo(prevMesh).fileName(), QFileInfo(path).fileName()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (reply != QMessageBox::Yes) return false;
+    }
+    QString error;
+    if (!m_materialCanvas->loadCustomMesh(path, &error)) {
+        QMessageBox::warning(this, tr("Mesh import failed"), error);
+        return false;
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("Preview/lastMeshDirectory"), QFileInfo(path).absolutePath());
+    settings.setValue(QStringLiteral("Preview/customMesh"), path);
+    {
+        QSignalBlocker b(m_shape);
+        const int customIdx = m_shape->findData(int(PbrPreviewGL::Shape::Custom));
+        if (customIdx >= 0) m_shape->setCurrentIndex(customIdx);
+    }
+    refreshMeshControls();
+    savePreviewSettings();
+    return true;
+}
+
+void MaterialPreviewWidget::reloadSubmeshMaterials()
+{
+    loadSubmeshAssignments();
+    applySubmeshAssignments();
+    rebuildSceneOutliner();
+}
+
+void MaterialPreviewWidget::updateLiveLegacyMaterial(const QString& pathSpec, const Bgsm::Material& mat)
+{
+    if (m_materialCanvas) m_materialCanvas->updateLiveLegacyMaterial(pathSpec, mat);
+}
+
+static int materialVariantKindForPath(const QString& pathSpec)
+{
+    const QString p = pathSpec.startsWith(QStringLiteral("ba2://"))
+        ? pathSpec.section(QLatin1Char('|'), 1) : pathSpec;
+    if (p.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) return 0;
+    if (p.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) return 1;
+    if (p.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+        || p.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+        || p.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+        || p.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) return 2;
+    return -1;
+}
+
+void MaterialPreviewWidget::togglePbrLegacyMode(bool legacy)
+{
+    const auto& mesh = m_materialCanvas->mesh();
+    bool changed = false;
+    for (const auto& sm : mesh.submeshes) {
+        const QStringList variants = m_availableSubmeshMaterials.value(sm.name);
+        QString target;
+        if (legacy) {
+            for (const QString& mp : variants) {
+                if (materialVariantKindForPath(mp) == 2) { target = mp; break; }
+            }
+        } else {
+            // Prefer .pbrmsrc first, then .pbrm
+            for (const QString& mp : variants) {
+                if (materialVariantKindForPath(mp) == 0) { target = mp; break; }
+            }
+            if (target.isEmpty()) {
+                for (const QString& mp : variants) {
+                    if (materialVariantKindForPath(mp) == 1) { target = mp; break; }
+                }
+            }
+        }
+        if (!target.isEmpty()
+            && (m_submeshAssignments.value(sm.name).compare(target, Qt::CaseInsensitive) != 0
+                || m_tempSubmeshOverrides.contains(sm.name))) {
+            m_submeshAssignments.insert(sm.name, target);
+            m_tempSubmeshOverrides.remove(sm.name);
+            changed = true;
+        }
+    }
+    if (changed) {
+        applySubmeshAssignments();
+        rebuildSceneOutliner();
+    } else {
+        updateVariantOverlayState();
+    }
+}
+
+void MaterialPreviewWidget::updateVariantOverlayState()
+{
+    if (!m_overlayMaterialMode) return;
+    bool hasPbr = false, hasLegacy = false;
+    bool anyPbrActive = false, anyLegacyOnDual = false;
+    const auto& mesh = m_materialCanvas->mesh();
+    for (const auto& sm : mesh.submeshes) {
+        const QStringList variants = m_availableSubmeshMaterials.value(sm.name);
+        const int activeKind = materialVariantKindForPath(m_submeshAssignments.value(sm.name));
+        bool smPbr = false, smLegacy = false;
+        for (const QString& mp : variants) {
+            const int k = materialVariantKindForPath(mp);
+            if (k == 0 || k == 1) { smPbr = true; hasPbr = true; }
+            else if (k == 2) { smLegacy = true; hasLegacy = true; }
+        }
+        if (smPbr && smLegacy) {
+            if (activeKind == 0 || activeKind == 1) anyPbrActive = true;
+            else if (activeKind == 2) anyLegacyOnDual = true;
+        }
+    }
+    const bool isLegacy = anyLegacyOnDual && !anyPbrActive;
+    {
+        QSignalBlocker b(m_overlayMaterialMode);
+        m_overlayMaterialMode->setChecked(isLegacy);
+        m_overlayMaterialMode->setText(isLegacy ? tr("Legacy") : tr("PBR"));
+    }
+    m_overlayMaterialMode->setVisible(hasPbr && hasLegacy);
+    layoutViewportOverlay();
+}
+
+void MaterialPreviewWidget::assignTemporarySubmeshMaterial(const QString& submeshName, const QString& materialPath, bool useEditedMaterial)
+{
+    if (submeshName.isEmpty()) return;
+    if (useEditedMaterial || materialPath.trimmed().isEmpty()) {
+        m_submeshAssignments.remove(submeshName);
+        m_tempSubmeshOverrides.insert(submeshName);
+    } else if (QFileInfo::exists(materialPath)) {
+        m_submeshAssignments.insert(submeshName, QDir::cleanPath(materialPath));
+        m_tempSubmeshOverrides.insert(submeshName);
+    }
+    applySubmeshAssignments();
+    rebuildSceneOutliner();
+}
+
+void MaterialPreviewWidget::rebuildSceneOutliner()
+{
+    if (!m_sceneOutliner) return;
+    QSignalBlocker block(m_sceneOutliner);
+    m_sceneOutliner->clear();
+
+    auto makeEyeIcon = [](bool visible) {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QColor col = visible ? QColor(0xf0, 0xf2, 0xf5) : QColor(0x64, 0x6a, 0x76);
+        p.setPen(QPen(col, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        if (visible) {
+            QPainterPath eye;
+            eye.moveTo(2.0, 8.0);
+            eye.cubicTo(4.5, 4.0, 11.5, 4.0, 14.0, 8.0);
+            eye.cubicTo(11.5, 12.0, 4.5, 12.0, 2.0, 8.0);
+            p.drawPath(eye);
+            p.setBrush(col);
+            p.setPen(Qt::NoPen);
+            p.drawEllipse(QPointF(8.0, 8.0), 2.15, 2.15);
+        } else {
+            // Clean Blender-style closed eyelid arch (no lashes)
+            QPainterPath lid;
+            lid.moveTo(2.2, 9.2);
+            lid.cubicTo(5.0, 6.2, 11.0, 6.2, 13.8, 9.2);
+            p.drawPath(lid);
+        }
+        return QIcon(pm);
+    };
+    auto paintBadgeBox = [](QPainter& p) {
+        const QRectF box(0.75, 0.75, 14.5, 14.5);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(0x56, 0x5c, 0x68), 0.95));
+        p.drawRoundedRect(box, 3.0, 3.0);
+    };
+    auto makeMeshIcon = [paintBadgeBox]() {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        paintBadgeBox(p);
+        p.setPen(QPen(QColor(0xe6, 0x91, 0x45), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPolygonF tri;
+        tri << QPointF(3.8, 4.4) << QPointF(12.2, 4.4) << QPointF(8.0, 11.8);
+        p.drawPolygon(tri);
+        return QIcon(pm);
+    };
+    auto makeMatIcon = [paintBadgeBox](const QColor& accent) {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        paintBadgeBox(p);
+        const QRectF circle(3.4, 3.4, 9.2, 9.2);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        // Blender-style 2x2 checkered material circle (top-right & bottom-left quadrants filled)
+        p.drawPie(circle, 0 * 16, 90 * 16);
+        p.drawPie(circle, 180 * 16, 90 * 16);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(accent, 1.15));
+        p.drawEllipse(circle);
+        return QIcon(pm);
+    };
+    static const QIcon kEyeOn = makeEyeIcon(true);
+    static const QIcon kEyeOff = makeEyeIcon(false);
+    static const QIcon kMeshIcon = makeMeshIcon();
+    static const QIcon kMatSrc = makeMatIcon(QColor(0xd2, 0x65, 0x6f));     // .pbrmsrc (coral-red)
+    static const QIcon kMatPbrm = makeMatIcon(QColor(0xe2, 0xb4, 0x6a));    // .pbrm (warm gold)
+    static const QIcon kMatBgsmSrc = makeMatIcon(QColor(0x5b, 0xc0, 0xbe)); // .bgsmsrc / .bgemsrc (teal)
+    static const QIcon kMatBgsm = makeMatIcon(QColor(0x7d, 0x9e, 0xc4));    // .bgsm / .bgem (steel blue)
+    static const QIcon kMatTemp = makeMatIcon(QColor(0x6e, 0xc8, 0x9b)); // temporary override (green)
+    static const QIcon kMatEdit = makeMatIcon(QColor(0xd2, 0x65, 0x6f));
+    static const QIcon kSceneFileIcon = [paintBadgeBox]() {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        paintBadgeBox(p);
+        const QColor accent(0xe6, 0x91, 0x45);
+        const QPointF top(8.0, 3.4), ur(11.9, 5.7), lr(11.9, 10.3), bot(8.0, 12.6), ll(4.1, 10.3), ul(4.1, 5.7), ctr(8.0, 8.0);
+        QPolygonF topFace;
+        topFace << top << ur << ctr << ul;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe6, 0x91, 0x45, 70));
+        p.drawPolygon(topFace);
+        QPolygonF hex;
+        hex << top << ur << lr << bot << ll << ul;
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(accent, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolygon(hex);
+        p.setPen(QPen(accent, 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(ul, ctr);
+        p.drawLine(ur, ctr);
+        p.drawLine(ctr, bot);
+        return QIcon(pm);
+    }();
+
+    const auto& mesh = m_materialCanvas->mesh();
+    const QString filter = m_outlinerFilter ? m_outlinerFilter->text().trimmed() : QString();
+    const QString rootLabel = !mesh.sourcePath.isEmpty()
+        ? QFileInfo(mesh.sourcePath).fileName()
+        : (m_shape ? m_shape->currentText() : tr("Preview Mesh"));
+
+    auto* rootItem = new QTreeWidgetItem(m_sceneOutliner);
+    rootItem->setIcon(0, kSceneFileIcon);
+    rootItem->setText(0, rootLabel);
+    rootItem->setToolTip(0, mesh.sourcePath.isEmpty() ? rootLabel : QDir::toNativeSeparators(mesh.sourcePath));
+    rootItem->setForeground(0, QColor(0xd8, 0xde, 0xe8));
+    QFont rf = rootItem->font(0);
+    rf.setBold(true);
+    rootItem->setFont(0, rf);
+
+    for (int i = 0; i < mesh.submeshes.size(); ++i) {
+        const auto& sm = mesh.submeshes[i];
+        const QString assigned = m_submeshAssignments.value(sm.name);
+        const bool isTemp = m_tempSubmeshOverrides.contains(sm.name);
+        const bool isVis = m_materialCanvas->isSubmeshVisible(i);
+
+        // Build ordered list of all available materials for this submesh:
+        // .pbrmsrc first, .pbrm second, .bgsm / .bgem third (plus any custom/temp override).
+        QStringList matList = m_availableSubmeshMaterials.value(sm.name);
+        if (!assigned.isEmpty() && !matList.contains(assigned, Qt::CaseInsensitive))
+            matList.prepend(assigned);
+
+        if (!filter.isEmpty()) {
+            bool anyMatch = sm.name.contains(filter, Qt::CaseInsensitive)
+                || sm.materialPath.contains(filter, Qt::CaseInsensitive);
+            for (const QString& mp : matList) {
+                if (mp.contains(filter, Qt::CaseInsensitive)) { anyMatch = true; break; }
+            }
+            if (!anyMatch) continue;
+        }
+
+        auto* smItem = new QTreeWidgetItem(rootItem);
+        smItem->setIcon(0, kMeshIcon);
+        smItem->setText(0, sm.name);
+        smItem->setToolTip(0, tr("%1 — %2 triangles\nDrop a .pbrm / .pbrmsrc or top tab here to temporarily replace its material.")
+            .arg(sm.name).arg(sm.indexCount / 3));
+        smItem->setIcon(1, isVis ? kEyeOn : kEyeOff);
+        smItem->setToolTip(1, isVis ? tr("Hide mesh in viewport") : tr("Show mesh in viewport"));
+        smItem->setData(0, Qt::UserRole, sm.name);
+        smItem->setData(0, Qt::UserRole + 1, i);
+        smItem->setData(0, Qt::UserRole + 2, QStringLiteral("submesh"));
+        smItem->setForeground(0, isVis ? QColor(0xe6, 0xe9, 0xef) : QColor(0x78, 0x7e, 0x8a));
+
+        if (matList.isEmpty()) {
+            auto* matItem = new QTreeWidgetItem(smItem);
+            matItem->setIcon(0, kMatEdit);
+            matItem->setText(0, isTemp ? tr("Edited Material (temp)") : tr("Edited Material"));
+            if (!sm.materialPath.isEmpty())
+                matItem->setToolTip(0, tr("Using edited material (mesh references: %1)").arg(sm.materialPath));
+            matItem->setData(0, Qt::UserRole, sm.name);
+            matItem->setData(0, Qt::UserRole + 1, i);
+            matItem->setData(0, Qt::UserRole + 2, QStringLiteral("material"));
+            matItem->setForeground(0, isVis ? QColor(0xe6, 0xe9, 0xef) : QColor(0x78, 0x7e, 0x8a));
+        } else {
+            for (const QString& mp : matList) {
+                const bool fromBa2 = mp.startsWith(QStringLiteral("ba2://"));
+                const QString displayPath = fromBa2 ? mp.section(QLatin1Char('|'), 1) : mp;
+                const bool isFo4Src = displayPath.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                    || displayPath.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive);
+                const bool isFo4Legacy = displayPath.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+                    || displayPath.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive);
+                const bool isActive = (mp.compare(assigned, Qt::CaseInsensitive) == 0);
+                const bool showTemp = isActive && isTemp;
+                QString matLabel = QFileInfo(displayPath).fileName();
+                if (showTemp) matLabel += tr(" (temp)");
+                const QString matTip = fromBa2
+                    ? tr("Fallout 4 archive material: %1\n(%2)\nClick to preview on mesh.").arg(displayPath, QDir::toNativeSeparators(mp.mid(6).section(QLatin1Char('|'), 0, 0)))
+                    : tr("%1\nClick to preview on mesh; double-click to open in tab.").arg(QDir::toNativeSeparators(mp));
+                const bool isPbrmCompiled = displayPath.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive);
+                const QIcon matIcon = showTemp ? kMatTemp
+                    : (isFo4Src ? kMatBgsmSrc : (isFo4Legacy ? kMatBgsm : (isPbrmCompiled ? kMatPbrm : kMatSrc)));
+                const QColor baseCol = showTemp ? QColor(0x7d, 0xd3, 0xa8) : (isActive ? QColor(0xe6, 0xe9, 0xef) : QColor(0x8e, 0x95, 0xa2));
+
+                auto* matItem = new QTreeWidgetItem(smItem);
+                matItem->setIcon(0, matIcon);
+                matItem->setText(0, matLabel);
+                matItem->setToolTip(0, matTip);
+                matItem->setData(0, Qt::UserRole, sm.name);
+                matItem->setData(0, Qt::UserRole + 1, i);
+                matItem->setData(0, Qt::UserRole + 2, QStringLiteral("material"));
+                matItem->setData(0, Qt::UserRole + 3, mp);
+                QFont mf = matItem->font(0);
+                mf.setBold(isActive && matList.size() > 1);
+                matItem->setFont(0, mf);
+                matItem->setForeground(0, isVis ? baseCol : baseCol.darker(155));
+            }
+        }
+        smItem->setExpanded(true);
+    }
+    rootItem->setExpanded(true);
+    updateVariantOverlayState();
 }
 
 void MaterialPreviewWidget::loadSubmeshAssignments()
 {
     m_submeshAssignments.clear();
+    m_autoSubmeshAssignments.clear();
+    m_availableSubmeshMaterials.clear();
+    m_tempSubmeshOverrides.clear();
     if(m_assignmentsMeshPath.isEmpty())return;
+    // 1. Load saved .pbrmset sidecar assignments if present
     QFile sidecar(m_assignmentsMeshPath+QStringLiteral(".pbrmset"));
-    if(!sidecar.open(QIODevice::ReadOnly))return;
-    const QJsonObject root=QJsonDocument::fromJson(sidecar.readAll()).object();
-    const QJsonObject assignments=root.value(QStringLiteral("assignments")).toObject();
-    const QDir meshDir=QFileInfo(m_assignmentsMeshPath).dir();
-    for(auto it=assignments.begin();it!=assignments.end();++it){
-        const QString stored=it.value().toString();
-        if(stored.isEmpty())continue;
-        const QString resolved=QDir::isAbsolutePath(stored)?stored:QDir::cleanPath(meshDir.filePath(stored));
-        m_submeshAssignments.insert(it.key(),resolved);
+    if(sidecar.open(QIODevice::ReadOnly)){
+        const QJsonObject root=QJsonDocument::fromJson(sidecar.readAll()).object();
+        const QJsonObject assignments=root.value(QStringLiteral("assignments")).toObject();
+        const QDir meshDir=QFileInfo(m_assignmentsMeshPath).dir();
+        for(auto it=assignments.begin();it!=assignments.end();++it){
+            const QString stored=it.value().toString();
+            if(stored.isEmpty())continue;
+            const QString resolved=QDir::isAbsolutePath(stored)?stored:QDir::cleanPath(meshDir.filePath(stored));
+            if(QFileInfo::exists(resolved))
+                m_submeshAssignments.insert(it.key(),resolved);
+        }
+    }
+    // 2. Discover ALL available material variants (.pbrmsrc -> .pbrm -> .bgsm/.bgem) via Sources
+    const auto& mesh = m_materialCanvas->mesh();
+    for (const auto& sm : mesh.submeshes) {
+        if (sm.materialPath.isEmpty()) continue;
+        const QStringList allFound = resolveAllMaterialsForSubmesh(m_assignmentsMeshPath, sm.materialPath);
+        if (!allFound.isEmpty()) {
+            m_availableSubmeshMaterials.insert(sm.name, allFound);
+            m_autoSubmeshAssignments.insert(sm.name, allFound.first());
+            if (!m_submeshAssignments.contains(sm.name))
+                m_submeshAssignments.insert(sm.name, allFound.first());
+        }
     }
 }
 
@@ -4390,8 +6296,15 @@ void MaterialPreviewWidget::applySubmeshAssignments()
 {
     QVector<QPair<QString,QString>> assignments;
     assignments.reserve(m_submeshAssignments.size());
-    for(auto it=m_submeshAssignments.begin();it!=m_submeshAssignments.end();++it)
+    for(auto it=m_submeshAssignments.begin();it!=m_submeshAssignments.end();++it) {
+        // If this submesh's assigned material is the one currently open in the editor,
+        // omit it from static companions so live edits show up in real time on that submesh.
+        if (!m_activeDocumentPath.isEmpty()
+            && QDir::cleanPath(QDir::fromNativeSeparators(it.value())).compare(m_activeDocumentPath, Qt::CaseInsensitive) == 0) {
+            continue;
+        }
         assignments.append({it.key(),it.value()});
+    }
     m_materialCanvas->setCompanionMaterials(assignments);
 }
 
@@ -4443,6 +6356,7 @@ void MaterialPreviewWidget::showSubmeshMaterialsDialog()
         QMessageBox::warning(this,tr("Missing Materials"),tr("These assignments were skipped because the file does not exist:\n%1").arg(missing.join(QLatin1Char('\n'))));
     saveSubmeshAssignments();
     applySubmeshAssignments();
+    rebuildSceneOutliner();
 }
 
 void MaterialPreviewWidget::applyLightingPreset(int index)
@@ -4577,11 +6491,30 @@ void MaterialPreviewWidget::loadPreviewSettings()
     }
     QSignalBlocker a(m_shape),b(m_projection),c(m_background),d(m_debug),e(m_ground),f(m_compare),gridBlocker(m_grid),h(m_planeOrientation),i(m_twoSided),j(m_allSubmeshes),k(m_uvSet),landscapeBlocker(m_landscapeLayer),aaBlocker(m_antiAliasing);
     QSignalBlocker l(m_keyIntensity),m(m_keyYaw),n(m_keyPitch),o(m_environmentIntensity),p(m_environmentYaw),q(m_exposure),r(m_temperature),shadowBlocker(m_shadows),shadowIntensityBlocker(m_shadowIntensity),deriveBlocker(m_deriveExrLighting),presetBlocker(m_lightingPreset);
-    m_shape->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/shape"),0).toInt(),0,3));
+    {
+        const int savedShape = std::clamp(s.value(QStringLiteral("Preview/shape"), 0).toInt(), 0, 4);
+        const int idx = m_shape->findData(savedShape);
+        m_shape->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    {
+        QSignalBlocker bb(m_cubeBevel);
+        m_cubeBevel->setValue(std::clamp(s.value(QStringLiteral("Preview/cubeBevel"), 0.12).toDouble(), 0.0, 1.0));
+        m_materialCanvas->setCubeBevel(float(m_cubeBevel->value()));
+        m_referenceCanvas->setCubeBevel(float(m_cubeBevel->value()));
+    }
     m_planeOrientation->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/planeOrientation"),0).toInt(),0,2));m_twoSided->setChecked(s.value(QStringLiteral("Preview/twoSided"),true).toBool());
     m_projection->setCurrentIndex(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convProjection")
         :QStringLiteral("Preview/projection"),0).toInt(),0,1));m_background->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/background"),0).toInt(),0,4));const int debugIndex=m_debug->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),0).toInt(),0,24));m_debug->setCurrentIndex(debugIndex>=0?debugIndex:0);
-    m_ground->setChecked(s.value(QStringLiteral("Preview/ground"),true).toBool());m_grid->setChecked(s.value(QStringLiteral("Preview/grid"),true).toBool());m_materialCanvas->setGridEnabled(m_grid->isChecked());m_referenceCanvas->setGridEnabled(m_grid->isChecked());{QSignalBlocker splitBlocker(m_debugSplit);m_debugSplit->setValue(m_converterMode?50.0:s.value(QStringLiteral("Preview/debugSplit"),0.0).toDouble());}m_materialCanvas->setDebugSplit(float(m_debugSplit->value())/100.0f);{QSignalBlocker leftBlocker(m_debugLeft);const int leftIndex=m_debugLeft->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),0).toInt(),0,24));m_debugLeft->setCurrentIndex(leftIndex>=0?leftIndex:0);}m_materialCanvas->setDebugViewLeft(static_cast<PbrPreviewGL::DebugView>(m_debugLeft->currentData().toInt()));{QSignalBlocker bloomBlocker(m_bloom),bloomStrengthBlocker(m_bloomStrength);m_bloom->setChecked(s.value(QStringLiteral("Preview/bloom"),true).toBool());m_bloomStrength->setValue(s.value(QStringLiteral("Preview/bloomStrength"),0.4).toDouble());}{QSignalBlocker glareBlocker(m_glare),glareFBlocker(m_glareFNumber);m_glare->setChecked(s.value(QStringLiteral("Preview/glare"),false).toBool());m_glareFNumber->setValue(s.value(QStringLiteral("Preview/glareFNumber"),8.0).toDouble());}m_bloomStrength->setEnabled(m_bloom->isChecked()&&!m_glare->isChecked());m_glare->setEnabled(m_bloom->isChecked());m_glareFNumber->setEnabled(m_bloom->isChecked()&&m_glare->isChecked());m_materialCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_referenceCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_materialCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));m_referenceCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));{QSignalBlocker tonemapBlocker(m_tonemap);m_tonemap->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/tonemap"),2).toInt(),0,4));}m_materialCanvas->setTonemapOperator(m_tonemap->currentIndex());m_referenceCanvas->setTonemapOperator(m_tonemap->currentIndex());{QSignalBlocker ssaoBlocker(m_ssao),ssaoStrengthBlocker(m_ssaoStrength);m_ssao->setChecked(s.value(QStringLiteral("Preview/ssao"),true).toBool());m_ssaoStrength->setValue(s.value(QStringLiteral("Preview/ssaoStrength"),0.5).toDouble());}m_ssaoStrength->setEnabled(m_ssao->isChecked());m_materialCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));m_referenceCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));{QSignalBlocker pathTraceBlocker(m_pathTrace),traceDenoiseBlocker(m_traceDenoise),bouncesBlocker(m_traceBouncesEdit),samplesBlocker(m_traceMaxSamplesEdit),fireflyBlocker(m_traceFireflyEdit);m_pathTrace->setChecked(s.value(QStringLiteral("Preview/pathTraced"),false).toBool());m_traceDenoise->setChecked(s.value(QStringLiteral("Preview/traceDenoise"),true).toBool());m_traceBouncesEdit->setValue(s.value(QStringLiteral("Preview/traceBounces"),4).toInt());m_traceMaxSamplesEdit->setValue(s.value(QStringLiteral("Preview/traceMaxSamples"),512).toInt());m_traceFireflyEdit->setValue(s.value(QStringLiteral("Preview/traceFireflyClamp"),20.0).toDouble());}m_materialCanvas->setPathTraced(m_pathTrace->isChecked());m_materialCanvas->setTraceDenoise(m_traceDenoise->isChecked());m_materialCanvas->setPathTraceSettings(int(std::lround(m_traceBouncesEdit->value())),int(std::lround(m_traceMaxSamplesEdit->value())),float(m_traceFireflyEdit->value()));const bool ptOn=m_pathTrace->isChecked();m_traceDenoise->setEnabled(ptOn);m_traceBouncesEdit->setEnabled(ptOn);m_traceMaxSamplesEdit->setEnabled(ptOn);m_traceFireflyEdit->setEnabled(ptOn);if(ptOn&&m_overlayChannel){QSignalBlocker ob(m_overlayChannel);const int ti=m_overlayChannel->findData(QStringLiteral("pathtraced"));if(ti>=0)m_overlayChannel->setCurrentIndex(ti);}m_compare->setChecked(s.value(QStringLiteral("Preview/compare"),false).toBool());m_allSubmeshes->setChecked(s.value(QStringLiteral("Preview/allSubmeshes"),true).toBool());m_uvSet->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/layers"),0).toInt(),0,3));m_landscapeLayer->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/landscapeLayer"),0).toInt(),0,15));m_materialCanvas->setLandscapeLayer(m_landscapeLayer->currentIndex());
+    m_ground->setChecked(s.value(QStringLiteral("Preview/ground"),true).toBool());
+    {
+        QSignalBlocker gcb(m_groundColor);
+        const QColor gc(s.value(QStringLiteral("Preview/groundColor"), QStringLiteral("#7f7f7f")).toString());
+        m_groundColor->setColor(gc.isValid() ? gc : QColor(0x7f, 0x7f, 0x7f));
+        m_groundColor->setEnabled(m_ground->isChecked());
+        m_materialCanvas->setGroundColor(m_groundColor->color());
+        m_referenceCanvas->setGroundColor(m_groundColor->color());
+    }
+    m_grid->setChecked(s.value(QStringLiteral("Preview/grid"),true).toBool());m_materialCanvas->setGridEnabled(m_grid->isChecked());m_referenceCanvas->setGridEnabled(m_grid->isChecked());{QSignalBlocker splitBlocker(m_debugSplit);m_debugSplit->setValue(m_converterMode?50.0:s.value(QStringLiteral("Preview/debugSplit"),0.0).toDouble());}m_materialCanvas->setDebugSplit(float(m_debugSplit->value())/100.0f);{QSignalBlocker leftBlocker(m_debugLeft);const int leftIndex=m_debugLeft->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),0).toInt(),0,24));m_debugLeft->setCurrentIndex(leftIndex>=0?leftIndex:0);}m_materialCanvas->setDebugViewLeft(static_cast<PbrPreviewGL::DebugView>(m_debugLeft->currentData().toInt()));{QSignalBlocker bloomBlocker(m_bloom),bloomStrengthBlocker(m_bloomStrength);m_bloom->setChecked(s.value(QStringLiteral("Preview/bloom"),true).toBool());m_bloomStrength->setValue(s.value(QStringLiteral("Preview/bloomStrength"),0.4).toDouble());}{QSignalBlocker glareBlocker(m_glare),glareFBlocker(m_glareFNumber);m_glare->setChecked(s.value(QStringLiteral("Preview/glare"),false).toBool());m_glareFNumber->setValue(s.value(QStringLiteral("Preview/glareFNumber"),8.0).toDouble());}m_bloomStrength->setEnabled(m_bloom->isChecked()&&!m_glare->isChecked());m_glare->setEnabled(m_bloom->isChecked());m_glareFNumber->setEnabled(m_bloom->isChecked()&&m_glare->isChecked());m_materialCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_referenceCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_materialCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));m_referenceCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));{QSignalBlocker tonemapBlocker(m_tonemap);m_tonemap->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/tonemap"),4).toInt(),0,4));}m_materialCanvas->setTonemapOperator(m_tonemap->currentIndex());m_referenceCanvas->setTonemapOperator(m_tonemap->currentIndex());{QSignalBlocker ssaoBlocker(m_ssao),ssaoStrengthBlocker(m_ssaoStrength);m_ssao->setChecked(s.value(QStringLiteral("Preview/ssao"),true).toBool());m_ssaoStrength->setValue(s.value(QStringLiteral("Preview/ssaoStrength"),0.5).toDouble());}m_ssaoStrength->setEnabled(m_ssao->isChecked());m_materialCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));m_referenceCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));{QSignalBlocker pathTraceBlocker(m_pathTrace),traceDenoiseBlocker(m_traceDenoiser),bouncesBlocker(m_traceBouncesEdit),samplesBlocker(m_traceMaxSamplesEdit),fireflyBlocker(m_traceFireflyEdit);m_pathTrace->setChecked(s.value(QStringLiteral("Preview/pathTraced"),false).toBool());const int dMode=std::clamp(s.value(QStringLiteral("Preview/traceDenoiserMode"),0).toInt(),0,3);const int dIdx=m_traceDenoiser->findData(dMode);m_traceDenoiser->setCurrentIndex(dIdx>=0?dIdx:0);m_traceBouncesEdit->setValue(s.value(QStringLiteral("Preview/traceBounces"),4).toInt());m_traceMaxSamplesEdit->setValue(s.value(QStringLiteral("Preview/traceMaxSamples"),512).toInt());m_traceFireflyEdit->setValue(s.value(QStringLiteral("Preview/traceFireflyClamp"),20.0).toDouble());}m_materialCanvas->setPathTraced(m_pathTrace->isChecked());m_materialCanvas->setTraceDenoiserMode(m_traceDenoiser->currentData().toInt());m_materialCanvas->setPathTraceSettings(int(std::lround(m_traceBouncesEdit->value())),int(std::lround(m_traceMaxSamplesEdit->value())),float(m_traceFireflyEdit->value()));const bool ptOn=m_pathTrace->isChecked();m_traceDenoiser->setEnabled(ptOn);m_traceBouncesEdit->setEnabled(ptOn);m_traceMaxSamplesEdit->setEnabled(ptOn);m_traceFireflyEdit->setEnabled(ptOn);if(ptOn&&m_overlayChannel){QSignalBlocker ob(m_overlayChannel);const int ti=m_overlayChannel->findData(QStringLiteral("pathtraced"));if(ti>=0)m_overlayChannel->setCurrentIndex(ti);}m_compare->setChecked(s.value(QStringLiteral("Preview/compare"),false).toBool());m_allSubmeshes->setChecked(s.value(QStringLiteral("Preview/allSubmeshes"),true).toBool());m_uvSet->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/layers"),0).toInt(),0,3));m_landscapeLayer->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/landscapeLayer"),0).toInt(),0,15));m_materialCanvas->setLandscapeLayer(m_landscapeLayer->currentIndex());
     const int aaIndex=m_antiAliasing->findData(s.value(QStringLiteral("Preview/antiAliasing"),4).toInt());m_antiAliasing->setCurrentIndex(aaIndex>=0?aaIndex:2);m_materialCanvas->setMsaaSamples(m_antiAliasing->currentData().toInt());
     {
         const auto restoreField=[&s](DragNumericEdit* field,const QString& key){QSignalBlocker blocker(field);field->setValue(s.value(key,0.0).toDouble());};
@@ -4607,8 +6540,9 @@ void MaterialPreviewWidget::loadPreviewSettings()
     const int temperature=m_temperature->findData(s.value(QStringLiteral("Preview/temperature"),5500).toInt());if(temperature>=0)m_temperature->setCurrentIndex(temperature);
     m_keyColor->setColor(QColor(s.value(QStringLiteral("Preview/keyColor"),temperatureColor(m_temperature->currentData().toInt()).name()).toString()));
     m_materialCanvas->setPlaneOptions(static_cast<PreviewMeshes::PlaneOrientation>(m_planeOrientation->currentIndex()),m_twoSided->isChecked());
-    if(m_shape->currentIndex()==3){const QString path=s.value(QStringLiteral("Preview/customMesh"),s.value(QStringLiteral("Preview/customFbx"))).toString();QString error;if(!m_materialCanvas->loadCustomMesh(path,&error)){m_shape->setCurrentIndex(0);m_materialCanvas->setShape(PbrPreviewGL::Shape::Plane);}}
-    else m_materialCanvas->setShape(static_cast<PbrPreviewGL::Shape>(m_shape->currentIndex()));
+    const auto restoredShape = static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt());
+    if(restoredShape==PbrPreviewGL::Shape::Custom){const QString path=s.value(QStringLiteral("Preview/customMesh"),s.value(QStringLiteral("Preview/customFbx"))).toString();QString error;if(!m_materialCanvas->loadCustomMesh(path,&error)){m_shape->setCurrentIndex(0);m_materialCanvas->setShape(PbrPreviewGL::Shape::Plane);}}
+    else m_materialCanvas->setShape(restoredShape);
     // After the shape restore, never before: flat view switches the shape to a
     // plane, and the line above would put the mesh straight back.
     // The converter opens flat — conversion work is judging maps against each
@@ -4673,9 +6607,10 @@ void MaterialPreviewWidget::savePreviewSettings() const
 void MaterialPreviewWidget::writePreviewSettingsNow() const
 {
     const bool preserveManual=m_manualLightStored&&m_deriveExrLighting->isChecked();
-    QSettings s;s.setValue(QStringLiteral("Preview/settingsVersion"),1);s.setValue(QStringLiteral("Preview/shape"),m_shape->currentIndex());s.setValue(QStringLiteral("Preview/planeOrientation"),m_planeOrientation->currentIndex());s.setValue(QStringLiteral("Preview/twoSided"),m_twoSided->isChecked());s.setValue(m_converterMode?QStringLiteral("Preview/convProjection")
-        :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/glare"),m_glare->isChecked());s.setValue(QStringLiteral("Preview/glareFNumber"),m_glareFNumber->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoise"),m_traceDenoise->isChecked());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
+    QSettings s;s.setValue(QStringLiteral("Preview/settingsVersion"),1);s.setValue(QStringLiteral("Preview/shape"),m_shape->currentData().toInt());s.setValue(QStringLiteral("Preview/cubeBevel"),m_cubeBevel->value());s.setValue(QStringLiteral("Preview/planeOrientation"),m_planeOrientation->currentIndex());s.setValue(QStringLiteral("Preview/twoSided"),m_twoSided->isChecked());s.setValue(m_converterMode?QStringLiteral("Preview/convProjection")
+        :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/glare"),m_glare->isChecked());s.setValue(QStringLiteral("Preview/glareFNumber"),m_glareFNumber->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoiserMode"),m_traceDenoiser->currentData().toInt());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
     s.setValue(QStringLiteral("Preview/fov"),m_fov->value());
+    s.setValue(QStringLiteral("Preview/groundColor"),m_groundColor->color().name());
     s.setValue(QStringLiteral("Preview/uvTiling"),m_uvTiling->value());
     s.setValue(QStringLiteral("Preview/backgroundBlur"),m_backgroundBlur->value());
     s.setValue(QStringLiteral("Preview/wireframeOverlay"),m_wireframeOverlay->isChecked());
@@ -4766,8 +6701,7 @@ void MaterialPreviewWidget::dragEnterEvent(QDragEnterEvent* event)
     for (const QUrl& u : event->mimeData()->urls()) {
         if (!u.isLocalFile()) continue;
         const QString f = u.toLocalFile();
-        if (f.endsWith(QStringLiteral(".fbx"), Qt::CaseInsensitive)
-            || f.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)
+        if (PreviewMeshes::isSupportedMeshExtension(f)
             || f.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
             || f.endsWith(QStringLiteral(".hdr"), Qt::CaseInsensitive)) {
             event->acceptProposedAction();
@@ -4781,23 +6715,9 @@ void MaterialPreviewWidget::dropEvent(QDropEvent* event)
     for (const QUrl& u : event->mimeData()->urls()) {
         if (!u.isLocalFile()) continue;
         const QString path = u.toLocalFile();
-        if (path.endsWith(QStringLiteral(".fbx"), Qt::CaseInsensitive)
-            || path.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
-            QString error;
-            if (!m_materialCanvas->loadCustomMesh(path, &error)) {
-                QMessageBox::warning(this, tr("Mesh import failed"), error);
-                return;
-            }
-            QSettings settings;
-            settings.setValue(QStringLiteral("Preview/lastMeshDirectory"), QFileInfo(path).absolutePath());
-            settings.setValue(QStringLiteral("Preview/customMesh"), path);
-            {
-                QSignalBlocker b(m_shape);
-                m_shape->setCurrentIndex(3);
-            }
-            refreshMeshControls();
-            savePreviewSettings();
-            event->acceptProposedAction();
+        if (PreviewMeshes::isSupportedMeshExtension(path)) {
+            if (importMeshFile(path, true))
+                event->acceptProposedAction();
             return;
         }
         if (path.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
@@ -4950,7 +6870,19 @@ void MaterialPreviewWidget::refreshCustomViewPickerEntries()
     }
 }
 
-void MaterialPreviewWidget::setMaterial(const Pbr::MaterialDocument& document){m_document=document;const bool landscape=document.shaderMode()==Pbr::ShaderMode::LandscapeSurface;m_landscapeLayerLabel->setVisible(landscape);m_landscapeLayer->setVisible(landscape);m_uvSetLabel->setVisible(!landscape);m_uvSet->setVisible(!landscape);m_materialCanvas->setMaterial(m_document,m_textureRoot);rebuildStateControls();refreshCustomViewPickerEntries();if(m_stack->currentWidget()==m_previewContainer)showFullMaterial();}
+void MaterialPreviewWidget::setMaterial(const Pbr::MaterialDocument& document){
+    m_document=document;
+    const QString normDoc = document.fileName().isEmpty() ? QString() : QDir::cleanPath(QDir::fromNativeSeparators(document.fileName()));
+    const bool activePathChanged = (normDoc.compare(m_activeDocumentPath, Qt::CaseInsensitive) != 0);
+    if (activePathChanged) m_activeDocumentPath = normDoc;
+    const bool landscape=document.shaderMode()==Pbr::ShaderMode::LandscapeSurface;
+    m_landscapeLayerLabel->setVisible(landscape);m_landscapeLayer->setVisible(landscape);
+    m_uvSetLabel->setVisible(!landscape);m_uvSet->setVisible(!landscape);
+    m_materialCanvas->setMaterial(m_document,m_textureRoot);
+    if (activePathChanged && !m_submeshAssignments.isEmpty()) applySubmeshAssignments();
+    rebuildStateControls();refreshCustomViewPickerEntries();
+    if(m_stack->currentWidget()==m_previewContainer)showFullMaterial();
+}
 
 void MaterialPreviewWidget::rebuildStateControls()
 {

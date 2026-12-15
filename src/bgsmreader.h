@@ -104,12 +104,39 @@ struct Material {
     float softDepth = 0;
     bool effectPbrSpecular = false;           // v>=20
 
+    // ---- Unpacked editor source channels (.bgsmsrc / .bgemsrc) ----
+    // Optional individual channel maps packed into FO4's _d.dds (A) and _s.dds (R=Smoothness, G=Specular)
+    QString opacitySource;
+    QString smoothnessSource;
+    QString specularMaskSource;
+    QString compiledOutputPath;
+
     bool isFallout76() const { return version > 2; }
 };
 
-// Parses a complete .bgsm/.bgem byte stream (kind chosen by signature).
+// Parses a complete .bgsm/.bgem byte stream (binary or JSON .bgsmsrc/.bgemsrc).
 bool read(const QByteArray& data, Material* material, QString* error = nullptr);
 bool readFile(const QString& fileName, Material* material, QString* error = nullptr);
+// Serializes a Material to JSON (.bgsmsrc / .bgemsrc) using Fallout 4 DataMember names.
+QByteArray writeJson(const Material& material);
+// Serializes a Material to Fallout 4 v2 binary (.bgsm / .bgem).
+QByteArray writeBinary(const Material& material);
+// Packs loose source maps (including separate Smoothness + Specular Mask -> _s.dds BC5,
+// Diffuse + Opacity -> _d.dds BC7 sRGB, Normal -> _n.dds BC5) and writes binary FO4 v2 .bgsm / .bgem.
+bool compileToBinary(const Material& sourceMaterial,
+                     const QString& sourceFilePath,
+                     const QString& outputBgsmPath,
+                     const QString& textureRoot,
+                     int* compiledDdsCount = nullptr,
+                     QString* error = nullptr);
+// Unpacks a binary .bgsm / .bgem and its packed DDS textures into separate lossless PNGs
+// (_diffuse, _opacity, _normal, _smoothness, _specular_mask, _glow, _greyscale) + .bgsmsrc / .bgemsrc JSON.
+bool decompileFromBinary(const Material& binaryMaterial,
+                         const QString& binaryFilePath,
+                         const QString& outputSrcPath,
+                         const QString& textureRoot,
+                         int* extractedCount = nullptr,
+                         QString* error = nullptr);
 
 // Root-material template chains: children frequently leave texture strings
 // empty and rely on sRootMaterialPath. This borrows empty texture fields from

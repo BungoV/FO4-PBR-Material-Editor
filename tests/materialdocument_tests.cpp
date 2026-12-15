@@ -2109,6 +2109,81 @@ int main(int argc, char* argv[])
         }
     }
 
+    // ---- BGSM / BGEM v2 binary + .bgsmsrc / .bgemsrc JSON round-trip ----
+    {
+        Bgsm::Material origBgsm;
+        origBgsm.kind = Bgsm::Kind::Bgsm;
+        origBgsm.version = 2;
+        origBgsm.uScale = 2.5f;
+        origBgsm.vScale = 1.25f;
+        origBgsm.alpha = 0.85f;
+        origBgsm.blendMode = Bgsm::AlphaBlendMode::Standard;
+        origBgsm.alphaTest = true;
+        origBgsm.alphaTestRef = 96;
+        origBgsm.twoSided = true;
+        origBgsm.diffuseTexture = QStringLiteral("Actors/Test/Test_d.dds");
+        origBgsm.normalTexture = QStringLiteral("Actors/Test/Test_n.dds");
+        origBgsm.smoothSpecTexture = QStringLiteral("Actors/Test/Test_s.dds");
+        origBgsm.envmapTexture = QStringLiteral("Shared/Cubemaps/Chrome_e.dds");
+        origBgsm.glowTexture = QStringLiteral("Actors/Test/Test_g.dds");
+        origBgsm.specularEnabled = true;
+        origBgsm.specularColor = QVector3D(0.9f, 0.7f, 0.5f);
+        origBgsm.specularMult = 1.75f;
+        origBgsm.smoothness = 0.65f;
+        origBgsm.fresnelPower = 4.5f;
+        origBgsm.emitEnabled = true;
+        origBgsm.emittanceColor = QVector3D(0.2f, 0.8f, 1.0f);
+        origBgsm.emittanceMult = 2.25f;
+        origBgsm.opacitySource = QStringLiteral("src/test_opacity.png");
+        origBgsm.smoothnessSource = QStringLiteral("src/test_smoothness.png");
+        origBgsm.specularMaskSource = QStringLiteral("src/test_specular_mask.png");
+
+        const QByteArray binBytes = Bgsm::writeBinary(origBgsm);
+        Bgsm::Material readBin;
+        QString bgsmErr;
+        check(Bgsm::read(binBytes, &readBin, &bgsmErr),
+              QStringLiteral("BGSM: binary writeBinary -> read round-trip succeeds: ") + bgsmErr);
+        check(readBin.kind == Bgsm::Kind::Bgsm && readBin.version == 2
+                  && qAbs(readBin.uScale - 2.5f) < 1e-4f && qAbs(readBin.alpha - 0.85f) < 1e-4f
+                  && readBin.blendMode == Bgsm::AlphaBlendMode::Standard
+                  && readBin.alphaTest && readBin.alphaTestRef == 96 && readBin.twoSided
+                  && readBin.diffuseTexture == origBgsm.diffuseTexture
+                  && readBin.smoothSpecTexture == origBgsm.smoothSpecTexture
+                  && readBin.specularEnabled && qAbs(readBin.smoothness - 0.65f) < 1e-4f
+                  && readBin.emitEnabled && qAbs(readBin.emittanceMult - 2.25f) < 1e-4f,
+              QStringLiteral("BGSM: binary round-trip preserves all core fields and textures"));
+
+        const QByteArray jsonBytes = Bgsm::writeJson(origBgsm);
+        Bgsm::Material readJson;
+        check(Bgsm::read(jsonBytes, &readJson, &bgsmErr),
+              QStringLiteral("BGSM: JSON writeJson -> read round-trip succeeds: ") + bgsmErr);
+        check(readJson.opacitySource == origBgsm.opacitySource
+                  && readJson.smoothnessSource == origBgsm.smoothnessSource
+                  && readJson.specularMaskSource == origBgsm.specularMaskSource,
+              QStringLiteral("BGSM: JSON round-trip preserves unpacked _editorSource channels"));
+
+        Bgsm::Material origBgem;
+        origBgem.kind = Bgsm::Kind::Bgem;
+        origBgem.version = 2;
+        origBgem.baseTexture = QStringLiteral("Effects/Test/Plasma_d.dds");
+        origBgem.normalTexture = QStringLiteral("Effects/Test/Plasma_n.dds");
+        origBgem.baseColor = QVector3D(0.4f, 0.9f, 0.3f);
+        origBgem.baseColorScale = 3.0f;
+        origBgem.falloffEnabled = true;
+        origBgem.falloffStartAngle = 0.2f;
+        origBgem.falloffStopAngle = 0.9f;
+        origBgem.softEnabled = true;
+        origBgem.softDepth = 42.0f;
+        const QByteArray bgemBin = Bgsm::writeBinary(origBgem);
+        Bgsm::Material readBgem;
+        check(Bgsm::read(bgemBin, &readBgem, &bgsmErr),
+              QStringLiteral("BGEM: binary writeBinary -> read round-trip succeeds: ") + bgsmErr);
+        check(readBgem.kind == Bgsm::Kind::Bgem && readBgem.baseTexture == origBgem.baseTexture
+                  && qAbs(readBgem.baseColorScale - 3.0f) < 1e-4f
+                  && readBgem.falloffEnabled && readBgem.softEnabled && qAbs(readBgem.softDepth - 42.0f) < 1e-4f,
+              QStringLiteral("BGEM: binary round-trip preserves effect fields and textures"));
+    }
+
     QTextStream(stdout) << "Failures: " << failures << Qt::endl;
     return failures == 0 ? 0 : 1;
 }

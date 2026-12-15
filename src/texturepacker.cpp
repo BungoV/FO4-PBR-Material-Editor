@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 
 #include <algorithm>
 #include <cmath>
@@ -1309,6 +1310,24 @@ QVector<PackInput> extractInputsFromDocument(const Pbr::MaterialDocument& doc,
                 const QDir ws(textureRoot);
                 for (const QFileInfo& sub : ws.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
                     pushRoot(sub.absoluteFilePath());
+            }
+            {
+                QSettings settings;
+                auto pushSourceRoot = [&](const QString& rawDir) {
+                    const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(rawDir.trimmed()));
+                    if (clean.isEmpty() || !QDir(clean).exists()) return;
+                    QDir d(clean);
+                    if (d.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0)
+                        d.cdUp();
+                    pushRoot(d.absolutePath());
+                    for (const QFileInfo& sub : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+                        pushRoot(sub.absoluteFilePath());
+                };
+                for (const QString& wsDir : settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList())
+                    pushSourceRoot(wsDir);
+                for (const QString& modDir : settings.value(QStringLiteral("TextureSources/modFolders")).toStringList())
+                    pushSourceRoot(modDir);
+                pushSourceRoot(settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString());
             }
             for (const QString& mr : modRoots) {
                 const QString cand = QDir::cleanPath(QDir(mr).filePath(QStringLiteral("Materials/") + sourcePbrmRel));

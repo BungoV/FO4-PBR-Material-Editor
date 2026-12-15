@@ -502,12 +502,17 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float3 keyRadiance = keyRad * shadow;
     float3 color = float3(0.0, 0.0, 0.0);
 
+    // When lighting is derived purely from the EXR (manual key intensity == 0),
+    // the shadow map is still rendered from the EXR's dominant sun direction:
+    // apply its occlusion to IBL so EXR lighting casts real-time shadows too.
+    float iblShadow = (uKeyDirIntensity.w <= 0.001) ? shadow : 1.0;
+
     float2 brdf = uBrdfLutTex.SampleLevel(uLinearClamp, float2(nDotV, roughness), 0.0).rg;
     float3 fIbl = fresnelSchlickRoughness(nDotV, F0, roughness);
     float3 f90 = clamp(50.0 * F0, 0.0, 1.0);
     float specOcc = clamp(pow(nDotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    float3 specIbl = samplePrefiltered(reflect(-V, N), roughness * uEnvParams.y) * (F0 * brdf.x + f90 * brdf.y) * specOcc;
-    float3 diffIbl = (1.0 - fIbl) * (1.0 - metalness) * baseColor * samplePrefiltered(bentN, uEnvParams.y) * ao;
+    float3 specIbl = samplePrefiltered(reflect(-V, N), roughness * uEnvParams.y) * (F0 * brdf.x + f90 * brdf.y) * specOcc * lerp(1.0, iblShadow, 0.65);
+    float3 diffIbl = (1.0 - fIbl) * (1.0 - metalness) * baseColor * samplePrefiltered(bentN, uEnvParams.y) * ao * iblShadow;
 
     float sssScale = clamp(uSubsurfaceExtra.x, 0.0, 10.0);
     float sssThickAtten = clamp(uTransmissionScatter.w, 0.05, 1.0);

@@ -79,10 +79,20 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             float ring = (i < 4) ? 7.0 : 15.0;
             float2 d = kAoDirs[i];
             float2 rd = float2(d.x * ca - d.y * sa, d.x * sa + d.y * ca) * ring * texel;
-            float dA = uSrc1.SampleLevel(uLinearClamp, uv + rd, 0.0).r;
-            float dB = uSrc1.SampleLevel(uLinearClamp, uv - rd, 0.0).r;
-            float zA = (dA < 0.9999) ? linearizeDepth(dA) : centerZ;
-            float zB = (dB < 0.9999) ? linearizeDepth(dB) : centerZ;
+            float2 uvA = uv + rd;
+            float2 uvB = uv - rd;
+            // Skip pairs where either tap falls outside the viewport or hits the sky/background:
+            // substituting centerZ breaks symmetric slope cancellation and causes dark halos
+            // along the far edges of sloped flat surfaces such as the ground plane.
+            if (uvA.x < 0.0 || uvA.x > 1.0 || uvA.y < 0.0 || uvA.y > 1.0 ||
+                uvB.x < 0.0 || uvB.x > 1.0 || uvB.y < 0.0 || uvB.y > 1.0)
+                continue;
+            float dA = uSrc1.SampleLevel(uLinearClamp, uvA, 0.0).r;
+            float dB = uSrc1.SampleLevel(uLinearClamp, uvB, 0.0).r;
+            if (dA >= 0.9999 || dB >= 0.9999)
+                continue;
+            float zA = linearizeDepth(dA);
+            float zB = linearizeDepth(dB);
             float diffA = centerZ - zA;
             float diffB = centerZ - zB;
             // Symmetric concavity: cancels linear depth gradient on sloped flat planes
@@ -101,10 +111,33 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float3 lin = srgbToLinear(base.rgb) * ao;
         uDst[id.xy] = float4(clamp(linearToSrgb(lin), 0.0, 1.0), base.a);
     } else if (pc.mode == 5u) {
-        // Edge-aware 3x3 bilateral denoise for young path-traced frames (pc.strength = blend 0..1)
+        // Firefly-rejecting edge-aware 3x3 bilateral denoise for young path-traced frames (pc.strength = blend 0..1)
         float4 center = uSrc0.SampleLevel(uLinearClamp, uv, 0.0);
         float2 texel = 1.0 / float2(pc.outSize);
-        float3 sum = center.rgb;
+        float3 nMin = float3(1e9, 1e9, 1e9);
+        float3 nMax = float3(0.0, 0.0, 0.0);
+        float3 nAvg = float3(0.0, 0.0, 0.0);
+        [unroll]
+        for (int dy0 = -1; dy0 <= 1; ++dy0) {
+            [unroll]
+            for (int dx0 = -1; dx0 <= 1; ++dx0) {
+                if (dx0 == 0 && dy0 == 0) continue;
+                float3 nb = uSrc0.SampleLevel(uLinearClamp, uv + float2(dx0, dy0) * texel, 0.0).rgb;
+                nMin = min(nMin, nb);
+                nMax = max(nMax, nb);
+                nAvg += nb;
+            }
+        }
+        nAvg /= 8.0;
+        // Clamp isolated single-pixel firefly outliers to the 8-neighbor envelope
+        float cLum = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
+        float maxLum = dot(nMax, float3(0.2126, 0.7152, 0.0722));
+        float avgLum = dot(nAvg, float3(0.2126, 0.7152, 0.0722));
+        float3 cleanCenter = center.rgb;
+        if (cLum > max(maxLum * 1.15, avgLum * 2.2) + 0.08) {
+            cleanCenter = clamp(center.rgb, nMin, nMax);
+        }
+        float3 sum = cleanCenter;
         float wSum = 1.0;
         const float sigmaC = 0.14;
         [unroll]
@@ -113,7 +146,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             for (int dx = -1; dx <= 1; ++dx) {
                 if (dx == 0 && dy == 0) continue;
                 float3 n = uSrc0.SampleLevel(uLinearClamp, uv + float2(dx, dy) * texel, 0.0).rgb;
-                float3 diff = n - center.rgb;
+                float3 diff = n - cleanCenter;
                 float dist2 = dot(diff, diff);
                 float spatial = (dx == 0 || dy == 0) ? 0.75 : 0.5;
                 float w = spatial * exp(-dist2 / (2.0 * sigmaC * sigmaC));
@@ -121,7 +154,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 wSum += w;
             }
         }
-        float3 denoised = lerp(center.rgb, sum / max(wSum, 1e-4), saturate(pc.strength));
+        float3 denoised = lerp(cleanCenter, sum / max(wSum, 1e-4), saturate(pc.strength));
         uDst[id.xy] = float4(denoised, center.a);
     } else {
         // Additive linear bloom composite back to sRGB RGBA8

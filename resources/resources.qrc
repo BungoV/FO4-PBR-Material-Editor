@@ -20,5 +20,6 @@
         <file>shaders/vk/post_bloom.comp.spv</file>
         <file>shaders/vk/glare.comp.spv</file>
         <file>shaders/vk/pathtrace_rq.comp.spv</file>
+        <file>shaders/vk/pt_atrous.comp.spv</file>
     </qresource>
 </RCC>

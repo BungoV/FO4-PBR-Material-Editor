@@ -43,6 +43,7 @@ public:
     QString lastError() const { return m_lastError; }
     uint32_t apiVersion() const { return m_apiVersion; }
     bool supportsRayQuery() const { return m_supportsRayQuery; }
+    bool supportsExternalMemoryWin32() const { return m_supportsExternalMemoryWin32; }
     int maxMsaaSamples() const { return m_maxMsaaSamples; }
 
     VkInstance instance() const { return m_instance; }
@@ -56,6 +57,9 @@ public:
 
     bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memProps,
                       VkBufferHandle& out, bool mapPersistent = false) const;
+    // Creates a DEVICE_LOCAL buffer backed by exportable Win32 opaque external memory (for zero-copy CUDA/OptiX interop).
+    bool createExportableBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                                VkBufferHandle& out, void** outWin32Handle) const;
     void destroyBuffer(VkBufferHandle& buf) const;
 
     bool createImage(uint32_t width, uint32_t height, uint32_t mipLevels, uint32_t arrayLayers,
@@ -103,6 +107,7 @@ private:
     QString m_lastError;
     uint32_t m_apiVersion = 0;
     bool m_supportsRayQuery = false;
+    bool m_supportsExternalMemoryWin32 = false;
     int m_maxMsaaSamples = 1;
     float m_maxAnisotropy = 1.0f;
 
@@ -118,5 +123,6 @@ private:
     PFN_vkCmdBuildAccelerationStructuresKHR m_pfnCmdBuildAS = nullptr;
     PFN_vkGetAccelerationStructureDeviceAddressKHR m_pfnGetASDeviceAddress = nullptr;
     PFN_vkGetBufferDeviceAddress m_pfnGetBufferDeviceAddress = nullptr;
+    void* m_pfnGetMemoryWin32Handle = nullptr;
     mutable std::mutex m_queueMutex;
 };

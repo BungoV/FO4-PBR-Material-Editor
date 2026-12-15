@@ -15,6 +15,7 @@ SOURCES += main_cli.cpp \
     ../src/previewmesh.cpp \
     ../src/vkcontext.cpp \
     ../src/vkpreviewrenderer.cpp \
+    ../src/optixdenoiser.cpp \
     ../src/mcpserver.cpp \
     ../src/materialdocument.cpp \
     ../src/texturearchive.cpp \
@@ -24,7 +25,7 @@ SOURCES += main_cli.cpp \
     ../src/texturepacker.cpp \
     ../src/previewenvironmentsettings.cpp \
     ../src/tinyexr_impl.cpp
-HEADERS += ../src/clicommands.h ../src/mcpserver.h ../src/vkcontext.h ../src/vkpreviewrenderer.h ../src/materialdocument.h ../src/texturearchive.h \
+HEADERS += ../src/clicommands.h ../src/mcpserver.h ../src/vkcontext.h ../src/vkpreviewrenderer.h ../src/optixdenoiser.h ../src/materialdocument.h ../src/texturearchive.h \
     ../src/texturecache.h ../src/textureimage.h ../src/texturewriter.h ../src/texturepacker.h ../src/previewenvironmentsettings.h
 
 RESOURCES += ../resources/resources.qrc

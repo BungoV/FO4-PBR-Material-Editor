@@ -1,5 +1,13 @@
 #include "vkcontext.h"
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>
+#endif
+
 #include <QFile>
 #include <QFloat16>
 
@@ -168,10 +176,14 @@ bool VkContext::initialize(QString* error)
     bool hasRayQuery = false;
     bool hasAccelStruct = false;
     bool hasDeferredOps = false;
+    bool hasExtMemWin32 = false;
     for (const auto& e : exts) {
         if (std::strcmp(e.extensionName, VK_KHR_RAY_QUERY_EXTENSION_NAME) == 0) hasRayQuery = true;
         if (std::strcmp(e.extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0) hasAccelStruct = true;
         if (std::strcmp(e.extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) == 0) hasDeferredOps = true;
+#ifdef Q_OS_WIN
+        if (std::strcmp(e.extensionName, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) == 0) hasExtMemWin32 = true;
+#endif
     }
 
     VkPhysicalDeviceRayQueryFeaturesKHR rqFeatures{};
@@ -213,6 +225,11 @@ bool VkContext::initialize(QString* error)
         enableBda.bufferDeviceAddress = VK_TRUE;
         enableBda.pNext = &enableAs;
     }
+#ifdef Q_OS_WIN
+    if (hasExtMemWin32) {
+        enabledExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+    }
+#endif
 
     const float queuePriority = 1.0f;
     VkDeviceQueueCreateInfo queueInfo{};
@@ -263,6 +280,12 @@ bool VkContext::initialize(QString* error)
     } else {
         m_supportsRayQuery = false;
     }
+#ifdef Q_OS_WIN
+    if (hasExtMemWin32 && m_device) {
+        m_pfnGetMemoryWin32Handle = reinterpret_cast<void*>(vkGetDeviceProcAddr(m_device, "vkGetMemoryWin32HandleKHR"));
+        m_supportsExternalMemoryWin32 = (m_pfnGetMemoryWin32Handle != nullptr);
+    }
+#endif
 
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -367,6 +390,74 @@ bool VkContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemo
         }
     }
     return true;
+}
+
+bool VkContext::createExportableBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                                       VkBufferHandle& out, void** outWin32Handle) const
+{
+    destroyBuffer(out);
+    if (outWin32Handle) *outWin32Handle = nullptr;
+#ifndef Q_OS_WIN
+    Q_UNUSED(size); Q_UNUSED(usage);
+    return false;
+#else
+    if (!m_ready || !m_supportsExternalMemoryWin32 || !m_pfnGetMemoryWin32Handle || size == 0 || !outWin32Handle)
+        return false;
+
+    VkExternalMemoryBufferCreateInfo extBufInfo{};
+    extBufInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    extBufInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+    VkBufferCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    info.pNext = &extBufInfo;
+    info.size = size;
+    info.usage = usage;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(m_device, &info, nullptr, &out.buffer) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(m_device, out.buffer, &req);
+    const uint32_t memType = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memType == UINT32_MAX) { destroyBuffer(out); return false; }
+
+    VkMemoryDedicatedAllocateInfo dedInfo{};
+    dedInfo.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    dedInfo.buffer = out.buffer;
+
+    VkExportMemoryAllocateInfo exportInfo{};
+    exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+    exportInfo.pNext = &dedInfo;
+    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.pNext = &exportInfo;
+    allocInfo.allocationSize = req.size;
+    allocInfo.memoryTypeIndex = memType;
+    if (vkAllocateMemory(m_device, &allocInfo, nullptr, &out.memory) != VK_SUCCESS) {
+        destroyBuffer(out);
+        return false;
+    }
+    if (vkBindBufferMemory(m_device, out.buffer, out.memory, 0) != VK_SUCCESS) {
+        destroyBuffer(out);
+        return false;
+    }
+
+    VkMemoryGetWin32HandleInfoKHR handleInfo{};
+    handleInfo.sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
+    handleInfo.memory = out.memory;
+    handleInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    HANDLE h = nullptr;
+    auto fnGetHandle = reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(m_pfnGetMemoryWin32Handle);
+    if (fnGetHandle(m_device, &handleInfo, &h) != VK_SUCCESS || !h) {
+        destroyBuffer(out);
+        return false;
+    }
+    out.size = req.size;
+    *outWin32Handle = static_cast<void*>(h);
+    return true;
+#endif
 }
 
 void VkContext::destroyBuffer(VkBufferHandle& buf) const

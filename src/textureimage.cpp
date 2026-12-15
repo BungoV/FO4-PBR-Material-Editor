@@ -300,6 +300,9 @@ QStringList searchRoots(const QString& textureRoot)
     QSettings settings;
     QStringList candidates = settings.value(QStringLiteral("TextureSources/modFolders")).toStringList();
     if (!textureRoot.trimmed().isEmpty()) candidates.prepend(textureRoot);
+    for (const QString& ws : settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList()) {
+        if (!ws.trimmed().isEmpty()) candidates.append(ws);
+    }
     const QString legacy = settings.value(QStringLiteral("textureRoot")).toString();
     if (!legacy.trimmed().isEmpty()) candidates.append(legacy);
     const QString game = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString();
@@ -321,12 +324,50 @@ QStringList archivePaths()
 {
     QStringList result;
     QSet<QString> seen;
-    for (const QString& archive : QSettings().value(QStringLiteral("TextureSources/archives")).toStringList()) {
+    const QSettings settings;
+    for (const QString& archive : settings.value(QStringLiteral("TextureSources/archives")).toStringList()) {
         const QString absolute = QFileInfo(archive).absoluteFilePath();
         const QString key = absolute.toLower();
         if (QFileInfo::exists(absolute) && !seen.contains(key)) {
             result.append(absolute);
             seen.insert(key);
+        }
+    }
+    if (result.isEmpty()) {
+        QString gameData = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString().trimmed();
+#ifdef Q_OS_WIN
+        if (gameData.isEmpty()) {
+            static bool checkedReg = false;
+            static QString regDataDir;
+            if (!checkedReg) {
+                checkedReg = true;
+                for (const QString& key : {
+                         QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Fallout4"),
+                         QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Bethesda Softworks\\Fallout4")}) {
+                    const QString p = QSettings(key, QSettings::NativeFormat).value(QStringLiteral("Installed Path")).toString().trimmed();
+                    if (!p.isEmpty()) {
+                        const QString d = QDir::cleanPath(QDir(p).filePath(QStringLiteral("Data")));
+                        if (QDir(d).exists()) { regDataDir = d; break; }
+                    }
+                }
+            }
+            gameData = regDataDir;
+        }
+#endif
+        if (!gameData.isEmpty() && QDir(gameData).exists()) {
+            QDir gd(gameData);
+            if (gd.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0
+                || gd.dirName().compare(QStringLiteral("Materials"), Qt::CaseInsensitive) == 0) {
+                gd.cdUp();
+            }
+            for (const QFileInfo& fi : gd.entryInfoList({QStringLiteral("*Textures*.ba2")}, QDir::Files, QDir::Name)) {
+                const QString absolute = QDir::cleanPath(fi.absoluteFilePath());
+                const QString key = absolute.toLower();
+                if (!seen.contains(key)) {
+                    result.append(absolute);
+                    seen.insert(key);
+                }
+            }
         }
     }
     return result;

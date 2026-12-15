@@ -24,8 +24,25 @@ QToolTip { background: #22252b; color: #e6e9ef; border: 1px solid #484e58; paddi
 QMainWindow { background: #141517; }
 QWidget#MainCanvas, QWidget#EditorPane, QStackedWidget#WorkspaceStack, QSplitter { background: #141517; }
 QMenuBar, QToolBar { background: #141517; color: #e6e8eb; }
-QMenuBar::item { padding: 4px 8px; border-radius: 3px; background: transparent; }
-QMenuBar::item:selected { background: #2c2f36; }
+QMenuBar::item {
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+}
+QMenuBar::item:selected {
+    background: #2c2f36;
+    border-color: transparent;
+}
+QMenuBar::item:pressed, QMenuBar::item:selected:pressed {
+    background: #26282d;
+    border: 1px solid #444850;
+    border-bottom: 1px solid #26282d;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
 QWidget#CustomTitleBar { background: #141517; }
 QMenuBar#TitleMenuBar { background: transparent; border: none; }
 QLabel#TitleBarText { color: #aeb3ba; font-size: 9pt; }
@@ -50,9 +67,15 @@ QMenu {
     border-radius: 6px;
     padding: 4px;
 }
+QMenu[barMenu="true"] {
+    border-top-left-radius: 0px;
+}
 QMenu::item {
-    padding: 5px 18px 5px 12px;
+    padding: 5px 30px 5px 12px;
     border-radius: 4px;
+}
+QMenu::right-arrow {
+    right: 8px;
 }
 QMenu::item:selected { background: #3d6f9f; }
 QMenu::item:disabled { color: #6f7580; background: transparent; }
@@ -65,7 +88,7 @@ QFrame#TopBar, QFrame#SidePanel, QFrame#PagesPanel, QFrame#PreviewViewportPanel,
 QFrame#TopBar:hover, QFrame#SidePanel:hover, QFrame#PagesPanel:hover, QFrame#PreviewViewportPanel:hover, QFrame#PreviewSettingsPanel:hover { border-color: #636976; }
 QFrame#PreviewPanel { background: transparent; border: none; }
 QFrame#Card { background: #282a2e; border: 1px solid #44474e; border-radius: 3px; }
-OpenPbrInputCard#Card:hover { border-color: #636976; }
+OpenPbrInputCard#Card:hover, QFrame#Card[hoverable="true"]:hover { border-color: #636976; }
 OpenPbrInputCard#Card[linked="true"] { border-color: #d98c36; }
 OpenPbrInputCard#Card[linked="true"]:hover { border-color: #f0a54a; }
 OpenPbrInputCard#Card[dragHover="link"] { border-color: #f0a54a; background: #332c24; }
@@ -93,7 +116,7 @@ QLabel#StateBadge { font-size: 10pt; font-weight: 600; padding: 0 2px; backgroun
 QLabel#StateBadge[stateKind="override"] { color:#68b7f0; }
 QLabel#StateBadge[stateKind="invalid"] { color:#ff8484; }
 QLabel#StateBadge[stateKind="runtime"] { color:#ffb54a; }
-QLabel#VersionBadge { color:#d6a355; padding:0 6px; }
+QLabel#VersionBadge { color:#d6a355; padding:0px 6px; margin:0px; }
 QLabel#PathBadge { font-size: 8pt; font-weight: 600; padding: 2px 5px; border-radius: 3px; background:#274b3a; color:#a9e4c5; }
 QLabel#PathBadge[pathKind="absolute"] { background:#5b4524; color:#ffc56a; }
 QLabel#PathBadge[pathKind="invalid"] { background:#6a2d31; color:#ffd4d6; }
@@ -348,7 +371,7 @@ QTabBar::tab:hover:!selected {
 }
 QTabBar#DocumentTabs::tab {
     border-radius: 3px;
-    padding: 4px 6px 4px 10px;
+    padding: 4px 3px 4px 10px;
     margin: 0px 3px 0px 0px;
     min-width: 96px;
     max-width: 260px;
@@ -363,8 +386,10 @@ QToolButton#TabCloseButton {
     color: #9da3ac;
     border: none;
     border-radius: 3px;
-    min-height: 0px;
-    max-height: 16px;
+    min-width: 18px;
+    max-width: 18px;
+    min-height: 18px;
+    max-height: 18px;
     padding: 0px;
     margin: 0px;
     font-size: 13px;
@@ -387,6 +412,18 @@ QToolButton#NewTabButton {
     font-weight: 600;
 }
 QToolButton#NewTabButton:hover { background: #434852; border-color: #7e8694; color: #ffffff; }
+QToolButton#TypeFilterButton[filterActive="true"] {
+    border-color: #4f79a6;
+    color: #b8d6f5;
+}
+QToolButton#NewTabButton[menuOpen="true"],
+QToolButton#TypeFilterButton[menuOpen="true"] {
+    background: #26282d;
+    border: 1px solid #444850;
+    border-bottom: 1px solid #26282d;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
 QFrame#NavBarStrip {
     background: transparent;
     border: none;
@@ -491,4 +528,5 @@ QComboBox QAbstractItemView::item:disabled {
     color: #7c828d;
     background: transparent;
 }
-QStatusBar { background: #141517; color: #aeb3ba; }
+QStatusBar { background: #141517; color: #aeb3ba; min-height: 24px; max-height: 24px; padding: 0px; }
+QStatusBar::item { border: none; }

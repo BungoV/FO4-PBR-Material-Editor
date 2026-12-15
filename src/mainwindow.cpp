@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "bgsmreader.h"
 #include "colorpicker.h"
 #include "colorrampwidget.h"
 #include "disclosureicon.h"
@@ -22,6 +23,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDirIterator>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QPlainTextEdit>
@@ -73,6 +75,7 @@
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <QLibrary>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -86,6 +89,185 @@
 #include <utility>
 
 namespace {
+
+class ConnectedButtonMenu final : public QMenu {
+public:
+    explicit ConnectedButtonMenu(QWidget* anchor) : QMenu(anchor), m_anchor(anchor) {
+        setProperty("barMenu", true);
+    }
+protected:
+    void showEvent(QShowEvent* e) override {
+        QMenu::showEvent(e);
+        m_joinLeft = -1;
+        m_joinRight = -1;
+        if (!m_anchor) return;
+        const QRect btnGlobal(m_anchor->mapToGlobal(QPoint(0, 0)), m_anchor->size());
+        if (pos().y() >= btnGlobal.bottom() - 2) {
+            move(btnGlobal.left(), btnGlobal.bottom());
+            m_joinLeft = 1;
+            m_joinRight = qMin(width() - 2, btnGlobal.width() - 2);
+        }
+        update();
+    }
+    void paintEvent(QPaintEvent* e) override {
+        QMenu::paintEvent(e);
+        if (m_joinLeft >= 0 && m_joinRight >= m_joinLeft) {
+            QPainter p(this);
+            p.fillRect(QRect(m_joinLeft, 0, m_joinRight - m_joinLeft + 1, 2), QColor(0x26, 0x28, 0x2d));
+        }
+    }
+private:
+    QWidget* m_anchor = nullptr;
+    int m_joinLeft = -1;
+    int m_joinRight = -1;
+};
+
+void paintFormatBadgeBox(QPainter& p) {
+    const QRectF box(0.75, 0.75, 14.5, 14.5);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(0x56, 0x5c, 0x68), 0.95));
+    p.drawRoundedRect(box, 3.0, 3.0);
+}
+
+QIcon makeFormatMatIcon(const QColor& accent) {
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    paintFormatBadgeBox(p);
+    const QRectF circle(3.4, 3.4, 9.2, 9.2);
+    p.setPen(Qt::NoPen);
+    p.setBrush(accent);
+    p.drawPie(circle, 0 * 16, 90 * 16);
+    p.drawPie(circle, 180 * 16, 90 * 16);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(accent, 1.15));
+    p.drawEllipse(circle);
+    return QIcon(pm);
+}
+
+QIcon makeFormatMeshIcon() {
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    paintFormatBadgeBox(p);
+    const QColor accent(0xe6, 0x91, 0x45);
+    const QPointF top(8.0, 3.4);
+    const QPointF ur(11.9, 5.7);
+    const QPointF lr(11.9, 10.3);
+    const QPointF bot(8.0, 12.6);
+    const QPointF ll(4.1, 10.3);
+    const QPointF ul(4.1, 5.7);
+    const QPointF ctr(8.0, 8.0);
+    // Subtle shaded top face for instant 3D cube legibility at 16px
+    QPolygonF topFace;
+    topFace << top << ur << ctr << ul;
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xe6, 0x91, 0x45, 70));
+    p.drawPolygon(topFace);
+    // Outer hexagon + 3 inner isometric edges
+    QPolygonF hex;
+    hex << top << ur << lr << bot << ll << ul;
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(accent, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPolygon(hex);
+    p.setPen(QPen(accent, 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawLine(ul, ctr);
+    p.drawLine(ur, ctr);
+    p.drawLine(ctr, bot);
+    return QIcon(pm);
+}
+
+class CheckableIconMenuRow final : public QWidget {
+public:
+    CheckableIconMenuRow(const QIcon& icon, const QString& text, bool checked,
+                         std::function<void(bool)> onToggle, QWidget* parent = nullptr)
+        : QWidget(parent), m_icon(icon), m_text(text), m_checked(checked), m_onToggle(std::move(onToggle))
+    {
+        setMouseTracking(true);
+        setFixedHeight(26);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    void setChecked(bool checked) {
+        if (m_checked == checked) return;
+        m_checked = checked;
+        update();
+    }
+    QSize sizeHint() const override {
+        const QFontMetrics fm(font());
+        return QSize(10 + 14 + 6 + 16 + 7 + fm.horizontalAdvance(m_text) + 18, 26);
+    }
+protected:
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; update(); }
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->pos())) {
+            m_checked = !m_checked;
+            update();
+            if (m_onToggle) m_onToggle(m_checked);
+        }
+        e->accept();
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_hovered) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0x3d, 0x6f, 0x9f));
+            p.drawRoundedRect(rect(), 4.0, 4.0);
+        }
+        const int cy = height() / 2;
+        if (m_checked) {
+            p.setPen(QPen(QColor(0xf0, 0xf2, 0xf5), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawLine(QPointF(10.5, cy + 0.2), QPointF(13.2, cy + 2.9));
+            p.drawLine(QPointF(13.2, cy + 2.9), QPointF(18.5, cy - 2.8));
+        }
+        m_icon.paint(&p, QRect(27, cy - 8, 16, 16));
+        p.setPen(m_hovered ? QColor(0xff, 0xff, 0xff) : QColor(0xe6, 0xe8, 0xeb));
+        p.drawText(QRect(50, 0, width() - 56, height()), Qt::AlignVCenter | Qt::AlignLeft, m_text);
+    }
+private:
+    QIcon m_icon;
+    QString m_text;
+    bool m_checked = true;
+    bool m_hovered = false;
+    std::function<void(bool)> m_onToggle;
+};
+
+class TabbedPaneHost final : public QWidget {
+public:
+    TabbedPaneHost(QWidget* tabBar, QWidget* pane, QWidget* parent)
+        : QWidget(parent), m_tabBar(tabBar), m_pane(pane)
+    {
+        m_tabBar->setParent(this);
+        m_pane->setParent(this);
+        m_tabBar->raise();
+    }
+protected:
+    void resizeEvent(QResizeEvent* e) override
+    {
+        QWidget::resizeEvent(e);
+        relayout();
+    }
+    void showEvent(QShowEvent* e) override
+    {
+        QWidget::showEvent(e);
+        relayout();
+    }
+private:
+    void relayout()
+    {
+        const int barH = qMax(26, m_tabBar->sizeHint().height());
+        m_tabBar->setGeometry(0, 0, width(), barH);
+        m_pane->setGeometry(0, barH - 1, width(), qMax(0, height() - barH + 1));
+        m_tabBar->raise();
+    }
+    QWidget* m_tabBar = nullptr;
+    QWidget* m_pane = nullptr;
+};
 
 class DocumentCommand final : public QUndoCommand {
 public:
@@ -284,8 +466,11 @@ QJsonObject MainWindow::handleLiveIpcCommand(const QString& cmd, const QJsonObje
         const QString path = args.value(QStringLiteral("path")).toString().trimmed();
         if (path.isEmpty() || !QDir(path).exists())
             return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Directory does not exist")}};
-        m_browserRoot = QDir::fromNativeSeparators(path);
-        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        m_browserRoot = QDir::cleanPath(QDir::fromNativeSeparators(path));
+        m_browserRoots = {m_browserRoot};
+        QSettings settings;
+        settings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        settings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
         rebuildMaterialBrowser();
         return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("workspaceFolder"), m_browserRoot}};
     }
@@ -633,7 +818,7 @@ void MainWindow::buildWindow()
     auto* central = new QWidget(this);
     central->setObjectName(QStringLiteral("MainCanvas"));
     auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(3, 3, 3, 3);
+    root->setContentsMargins(3, 0, 3, 0);
     root->setSpacing(3);
 
     auto* topRow = new QHBoxLayout();
@@ -674,6 +859,8 @@ void MainWindow::buildWindow()
                     setTabTextColor(i, QColor());
             }
         }
+        std::function<QString(int)> tabFilePathAt;
+        std::function<int()> activeTabIndexFn;
     protected:
         void tabInserted(int index) override {
             QTabBar::tabInserted(index);
@@ -688,6 +875,8 @@ void MainWindow::buildWindow()
         void mousePressEvent(QMouseEvent* e) override {
             if (e->button() == Qt::LeftButton) {
                 const int idx = tabAt(e->position().toPoint());
+                m_dragStartPos = e->position().toPoint();
+                m_dragTabIndex = idx;
                 if (idx >= 0) {
                     if (e->modifiers() & Qt::ControlModifier) {
                         if (currentIndex() >= 0) m_selected.insert(currentIndex());
@@ -717,6 +906,30 @@ void MainWindow::buildWindow()
             QTabBar::mousePressEvent(e);
             syncTabColors();
         }
+        void mouseMoveEvent(QMouseEvent* e) override {
+            if ((e->buttons() & Qt::LeftButton) && m_dragTabIndex >= 0
+                && std::abs(e->position().toPoint().y() - m_dragStartPos.y()) >= 18) {
+                const int tabIdx = m_dragTabIndex;
+                m_dragTabIndex = -1;
+                auto* drag = new QDrag(this);
+                auto* md = new QMimeData();
+                md->setData(QStringLiteral("application/x-fo4-pbrm-tab-index"), QByteArray::number(tabIdx));
+                const bool isActive = activeTabIndexFn ? (activeTabIndexFn() == tabIdx) : (tabIdx == currentIndex());
+                if (isActive)
+                    md->setData(QStringLiteral("application/x-fo4-pbrm-active-material"), QByteArrayLiteral("1"));
+                const QString fp = tabFilePathAt ? tabFilePathAt(tabIdx) : QString();
+                if (!fp.isEmpty() && QFileInfo::exists(fp))
+                    md->setUrls({QUrl::fromLocalFile(fp)});
+                drag->setMimeData(md);
+                drag->exec(Qt::CopyAction);
+                return;
+            }
+            QTabBar::mouseMoveEvent(e);
+        }
+        void mouseReleaseEvent(QMouseEvent* e) override {
+            m_dragTabIndex = -1;
+            QTabBar::mouseReleaseEvent(e);
+        }
         void paintEvent(QPaintEvent* e) override {
             QTabBar::paintEvent(e);
             QPainter p(this);
@@ -731,9 +944,17 @@ void MainWindow::buildWindow()
         }
     private:
         QSet<int> m_selected;
+        QPoint m_dragStartPos;
+        int m_dragTabIndex = -1;
     };
 
     auto* multiTabBar = new MultiSelectTabBar(topBar);
+    multiTabBar->tabFilePathAt = [this](int idx) -> QString {
+        if (idx == m_activeTab) return m_document.fileName();
+        if (idx >= 0 && idx < m_tabs.size()) return m_tabs[idx].document.fileName();
+        return {};
+    };
+    multiTabBar->activeTabIndexFn = [this]() { return m_activeTab; };
     m_documentTabs = multiTabBar;
     m_documentTabs->setObjectName(QStringLiteral("DocumentTabs"));
     m_documentTabs->setTabsClosable(false);
@@ -761,7 +982,7 @@ void MainWindow::buildWindow()
         m_newTabButton->setIcon(QIcon(plusPm));
         m_newTabButton->setIconSize(QSize(14, 14));
     }
-    m_newTabButton->setToolTip(tr("New OpenPBR material tab (Ctrl+N) — right-click for templates"));
+    m_newTabButton->setToolTip(tr("Create a new material tab (.pbrmsrc / .bgsmsrc / .bgemsrc)"));
     m_newTabButton->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_newTabButton, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         if (m_templateMenu)
@@ -783,6 +1004,15 @@ void MainWindow::buildWindow()
     m_compileButton->setText(tr("Compile"));
     m_compileButton->setToolTip(tr("Quick compile using saved target & packing defaults (Ctrl+B)."));
     connect(m_compileButton, &QPushButton::clicked, this, [this] {
+        if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm && m_activeLegacyMat) {
+            const bool isSrc = m_activeLegacyPath.startsWith(QStringLiteral("untitled:"))
+                || (!m_activeLegacyPath.startsWith(QStringLiteral("ba2://"))
+                    && (m_activeLegacyPath.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                        || m_activeLegacyPath.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)));
+            if (isSrc) compileLegacyMaterial(false);
+            else decompileLegacyMaterial();
+            return;
+        }
         if (isCompiledReadOnly()) decompileToSourceDialog();
         else quickRecompile();
     });
@@ -825,10 +1055,85 @@ void MainWindow::buildWindow()
     m_browserRootLabel->setWordWrap(false);
     browserLayout->addWidget(m_browserRootLabel);
 
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setContentsMargins(0, 0, 0, 0);
+    filterRow->setSpacing(4);
     m_browserFilter = new QLineEdit(browserPanel);
-    m_browserFilter->setPlaceholderText(tr("Filter .pbrm / .pbrmsrc…"));
+    m_browserFilter->setPlaceholderText(tr("Filter workspace…"));
     m_browserFilter->setClearButtonEnabled(true);
-    browserLayout->addWidget(m_browserFilter);
+    {
+        QSettings st;
+        m_filterPbrmSrc = st.value(QStringLiteral("Browser/filterPbrmSrc"), true).toBool();
+        m_filterPbrm = st.value(QStringLiteral("Browser/filterPbrm"), true).toBool();
+        m_filterBgsmSrc = st.value(QStringLiteral("Browser/filterBgsmSrc"), true).toBool();
+        m_filterBgsm = st.value(QStringLiteral("Browser/filterBgsm"), true).toBool();
+        m_filterNif = st.value(QStringLiteral("Browser/filterNif"), true).toBool();
+    }
+    m_browserTypeFilterBtn = new QToolButton(browserPanel);
+    m_browserTypeFilterBtn->setObjectName(QStringLiteral("TypeFilterButton"));
+    m_browserTypeFilterBtn->setFixedHeight(26);
+    m_browserTypeFilterBtn->setToolTip(tr("Filter workspace file types (.pbrmsrc, .pbrm, .bgsmsrc/.bgemsrc, .bgsm/.bgem, .nif)"));
+    auto updateTypeFilterBtnLabel = [this]() {
+        if (!m_browserTypeFilterBtn) return;
+        const int on = int(m_filterPbrmSrc) + int(m_filterPbrm) + int(m_filterBgsmSrc) + int(m_filterBgsm) + int(m_filterNif);
+        m_browserTypeFilterBtn->setText(on == 5 ? tr("Filter") : tr("%1/5").arg(on));
+        m_browserTypeFilterBtn->setProperty("filterActive", on < 5);
+        m_browserTypeFilterBtn->style()->unpolish(m_browserTypeFilterBtn);
+        m_browserTypeFilterBtn->style()->polish(m_browserTypeFilterBtn);
+    };
+    updateTypeFilterBtnLabel();
+    auto* typeFilterMenu = new ConnectedButtonMenu(m_browserTypeFilterBtn);
+    static const QIcon kTypeIconPbrmSrc = makeFormatMatIcon(QColor(0xd2, 0x65, 0x6f));
+    static const QIcon kTypeIconPbrm    = makeFormatMatIcon(QColor(0xe2, 0xb4, 0x6a));
+    static const QIcon kTypeIconBgsmSrc = makeFormatMatIcon(QColor(0x5b, 0xc0, 0xbe));
+    static const QIcon kTypeIconBgsm    = makeFormatMatIcon(QColor(0x7d, 0x9e, 0xc4));
+    static const QIcon kTypeIconNif     = makeFormatMeshIcon();
+    auto addTypeToggle = [&](const QIcon& icon, const QString& label, bool* member, const char* key) {
+        auto* wa = new QWidgetAction(typeFilterMenu);
+        auto* row = new CheckableIconMenuRow(icon, label, *member, [this, member, key, updateTypeFilterBtnLabel](bool checked) {
+            *member = checked;
+            QSettings().setValue(QString::fromLatin1(key), checked);
+            updateTypeFilterBtnLabel();
+            rebuildMaterialBrowser();
+        }, typeFilterMenu);
+        wa->setDefaultWidget(row);
+        typeFilterMenu->addAction(wa);
+        return row;
+    };
+    CheckableIconMenuRow* rPbrmSrc = addTypeToggle(kTypeIconPbrmSrc, QStringLiteral(".pbrmsrc"), &m_filterPbrmSrc, "Browser/filterPbrmSrc");
+    CheckableIconMenuRow* rPbrm    = addTypeToggle(kTypeIconPbrm,    QStringLiteral(".pbrm"), &m_filterPbrm, "Browser/filterPbrm");
+    CheckableIconMenuRow* rBgsmSrc = addTypeToggle(kTypeIconBgsmSrc, QStringLiteral(".bgsmsrc / .bgemsrc"), &m_filterBgsmSrc, "Browser/filterBgsmSrc");
+    CheckableIconMenuRow* rBgsm    = addTypeToggle(kTypeIconBgsm,    QStringLiteral(".bgsm / .bgem"), &m_filterBgsm, "Browser/filterBgsm");
+    CheckableIconMenuRow* rNif     = addTypeToggle(kTypeIconNif,     QStringLiteral(".nif"), &m_filterNif, "Browser/filterNif");
+    typeFilterMenu->addSeparator();
+    auto applyPreset = [this, rPbrmSrc, rPbrm, rBgsmSrc, rBgsm, rNif, updateTypeFilterBtnLabel](bool pSrc, bool pBin, bool bSrc, bool bBin, bool nif) {
+        m_filterPbrmSrc = pSrc; m_filterPbrm = pBin; m_filterBgsmSrc = bSrc; m_filterBgsm = bBin; m_filterNif = nif;
+        rPbrmSrc->setChecked(pSrc); rPbrm->setChecked(pBin); rBgsmSrc->setChecked(bSrc); rBgsm->setChecked(bBin); rNif->setChecked(nif);
+        QSettings st;
+        st.setValue(QStringLiteral("Browser/filterPbrmSrc"), pSrc);
+        st.setValue(QStringLiteral("Browser/filterPbrm"), pBin);
+        st.setValue(QStringLiteral("Browser/filterBgsmSrc"), bSrc);
+        st.setValue(QStringLiteral("Browser/filterBgsm"), bBin);
+        st.setValue(QStringLiteral("Browser/filterNif"), nif);
+        updateTypeFilterBtnLabel();
+        rebuildMaterialBrowser();
+    };
+    connect(typeFilterMenu->addAction(tr("Show All")), &QAction::triggered, this, [=] { applyPreset(true, true, true, true, true); });
+    connect(typeFilterMenu->addAction(tr("Only PBR (.pbrmsrc / .pbrm)")), &QAction::triggered, this, [=] { applyPreset(true, true, false, false, false); });
+    connect(typeFilterMenu->addAction(tr("Only Legacy (.bgsm / .bgem / src)")), &QAction::triggered, this, [=] { applyPreset(false, false, true, true, false); });
+    connect(typeFilterMenu->addAction(tr("Only Meshes (.nif)")), &QAction::triggered, this, [=] { applyPreset(false, false, false, false, true); });
+    connect(m_browserTypeFilterBtn, &QToolButton::clicked, m_browserTypeFilterBtn, [this, typeFilterMenu] {
+        m_browserTypeFilterBtn->setProperty("menuOpen", true);
+        m_browserTypeFilterBtn->style()->unpolish(m_browserTypeFilterBtn);
+        m_browserTypeFilterBtn->style()->polish(m_browserTypeFilterBtn);
+        typeFilterMenu->exec(m_browserTypeFilterBtn->mapToGlobal(QPoint(0, m_browserTypeFilterBtn->height() - 1)));
+        m_browserTypeFilterBtn->setProperty("menuOpen", false);
+        m_browserTypeFilterBtn->style()->unpolish(m_browserTypeFilterBtn);
+        m_browserTypeFilterBtn->style()->polish(m_browserTypeFilterBtn);
+    });
+    filterRow->addWidget(m_browserFilter, 1);
+    filterRow->addWidget(m_browserTypeFilterBtn);
+    browserLayout->addLayout(filterRow);
 
     class MaterialBrowserTree final : public QTreeWidget {
     public:
@@ -939,12 +1244,28 @@ void MainWindow::buildWindow()
         QTreeWidget* m_tree = nullptr;
     };
 
+    auto addWorkspaceRoot = [this](const QString& rawDir) {
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(rawDir.trimmed()));
+        if (clean.isEmpty() || !QDir(clean).exists()) return;
+        bool exists = false;
+        for (const QString& cur : m_browserRoots) {
+            if (QDir::cleanPath(cur).compare(clean, Qt::CaseInsensitive) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) m_browserRoots.append(clean);
+        m_browserRoot = m_browserRoots.value(0);
+        QSettings settings;
+        settings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
+        settings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        rebuildMaterialBrowser();
+    };
+
     auto* browserTree = new MaterialBrowserTree(browserPanel);
     browserTree->setAcceptDrops(true);
-    browserTree->onFolderDropped = [this](const QString& dir) {
-        m_browserRoot = dir;
-        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
-        rebuildMaterialBrowser();
+    browserTree->onFolderDropped = [addWorkspaceRoot](const QString& dir) {
+        addWorkspaceRoot(dir);
     };
     m_materialBrowser = browserTree;
     m_materialBrowser->setHeaderHidden(true);
@@ -960,21 +1281,33 @@ void MainWindow::buildWindow()
     m_materialBrowser->setContextMenuPolicy(Qt::CustomContextMenu);
     browserLayout->addWidget(m_materialBrowser, 1);
 
-    const QString savedBrowserRoot = QSettings().value(QStringLiteral("Browser/rootFolder")).toString();
-    if (!savedBrowserRoot.isEmpty() && QDir(savedBrowserRoot).exists()) {
-        m_browserRoot = savedBrowserRoot;
-    } else if (!m_recentDirectory.isEmpty() && QDir(m_recentDirectory).exists()) {
-        m_browserRoot = m_recentDirectory;
+    {
+        QSettings settings;
+        const QStringList savedList = settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList();
+        for (const QString& entry : savedList) {
+            const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(entry.trimmed()));
+            if (!clean.isEmpty() && QDir(clean).exists() && !m_browserRoots.contains(clean, Qt::CaseInsensitive))
+                m_browserRoots.append(clean);
+        }
+        if (m_browserRoots.isEmpty()) {
+            const QString savedBrowserRoot = settings.value(QStringLiteral("Browser/rootFolder")).toString();
+            if (!savedBrowserRoot.isEmpty() && QDir(savedBrowserRoot).exists())
+                m_browserRoots.append(QDir::cleanPath(QDir::fromNativeSeparators(savedBrowserRoot)));
+            else if (!m_recentDirectory.isEmpty() && QDir(m_recentDirectory).exists())
+                m_browserRoots.append(QDir::cleanPath(QDir::fromNativeSeparators(m_recentDirectory)));
+        }
+        m_browserRoot = m_browserRoots.value(0);
     }
     browserTree->hasRootSelected = [this] {
-        return !m_browserRoot.isEmpty() && QDir(m_browserRoot).exists();
+        for (const QString& r : m_browserRoots) {
+            if (!r.isEmpty() && QDir(r).exists()) return true;
+        }
+        return false;
     };
-    connect(browserFolderBtn, &QToolButton::clicked, this, [this] {
-        const QString dir = QFileDialog::getExistingDirectory(this, tr("Select Workspace Folder (Source Mod Folders)"), m_browserRoot);
-        if (dir.isEmpty()) return;
-        m_browserRoot = QDir::fromNativeSeparators(dir);
-        QSettings().setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
-        rebuildMaterialBrowser();
+    browserFolderBtn->setToolTip(tr("Add a workspace folder containing your source mod folders (.pbrmsrc + textures).\nManage or reorder multiple workspace folders in Settings → Sources…"));
+    connect(browserFolderBtn, &QToolButton::clicked, this, [this, addWorkspaceRoot] {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Add Workspace Folder (Source Mod Folders)"), m_browserRoot);
+        if (!dir.isEmpty()) addWorkspaceRoot(dir);
     });
     m_browserWatcher = new QFileSystemWatcher(this);
     m_browserReloadTimer = new QTimer(this);
@@ -1106,17 +1439,21 @@ void MainWindow::buildWindow()
     });
 
     connect(m_browserFilter, &QLineEdit::textChanged, this, [this] { rebuildMaterialBrowser(); });
-    connect(m_materialBrowser, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
-        if (!item) return;
-        const QString path = item->data(0, Qt::UserRole).toString();
-        if (!path.isEmpty() && QFileInfo(path).isFile())
+    auto openBrowserFile = [this](const QString& path) {
+        if (path.isEmpty() || !QFileInfo(path).isFile()) return;
+        if (path.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+            if (m_preview) m_preview->importMeshFile(path, true);
+        } else {
             openFile(path);
+        }
+    };
+    connect(m_materialBrowser, &QTreeWidget::itemDoubleClicked, this, [openBrowserFile](QTreeWidgetItem* item, int) {
+        if (!item) return;
+        openBrowserFile(item->data(0, Qt::UserRole).toString());
     });
-    connect(m_materialBrowser, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item, int) {
+    connect(m_materialBrowser, &QTreeWidget::itemActivated, this, [openBrowserFile](QTreeWidgetItem* item, int) {
         if (!item) return;
-        const QString path = item->data(0, Qt::UserRole).toString();
-        if (!path.isEmpty() && QFileInfo(path).isFile())
-            openFile(path);
+        openBrowserFile(item->data(0, Qt::UserRole).toString());
     });
     connect(m_materialBrowser, &QWidget::customContextMenuRequested, this, [this, renameBrowserItem, deleteBrowserItems](const QPoint& pos) {
         QTreeWidgetItem* clicked = m_materialBrowser->itemAt(pos);
@@ -1251,6 +1588,21 @@ void MainWindow::buildWindow()
             menu.addSeparator();
             menu.addAction(tr("Rename…\tF2"), this, [clicked, renameBrowserItem] { renameBrowserItem(clicked); });
             menu.addAction(tr("Delete…\tDel"), this, [selectedAll, deleteBrowserItems] { deleteBrowserItems(selectedAll); });
+            if (clicked->data(0, Qt::UserRole + 1).toBool()) {
+                menu.addSeparator();
+                menu.addAction(tr("Remove from Workspace"), this, [this, path] {
+                    const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(path));
+                    for (int i = m_browserRoots.size() - 1; i >= 0; --i) {
+                        if (QDir::cleanPath(m_browserRoots.at(i)).compare(clean, Qt::CaseInsensitive) == 0)
+                            m_browserRoots.removeAt(i);
+                    }
+                    m_browserRoot = m_browserRoots.value(0);
+                    QSettings settings;
+                    settings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
+                    settings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+                    rebuildMaterialBrowser();
+                });
+            }
             menu.addSeparator();
             menu.addAction(tr("Copy Path"), this, [path] {
                 if (QClipboard* cb = QApplication::clipboard()) cb->setText(QDir::toNativeSeparators(path));
@@ -1287,38 +1639,6 @@ void MainWindow::buildWindow()
 
     m_navigation = new QListWidget(editorPane);
     m_navigation->hide();
-
-    class TabbedPaneHost final : public QWidget {
-    public:
-        TabbedPaneHost(QWidget* tabBar, QWidget* pane, QWidget* parent)
-            : QWidget(parent), m_tabBar(tabBar), m_pane(pane)
-        {
-            m_tabBar->setParent(this);
-            m_pane->setParent(this);
-            m_tabBar->raise();
-        }
-    protected:
-        void resizeEvent(QResizeEvent* e) override
-        {
-            QWidget::resizeEvent(e);
-            relayout();
-        }
-        void showEvent(QShowEvent* e) override
-        {
-            QWidget::showEvent(e);
-            relayout();
-        }
-    private:
-        void relayout()
-        {
-            const int barH = qMax(26, m_tabBar->sizeHint().height());
-            m_tabBar->setGeometry(0, 0, width(), barH);
-            m_pane->setGeometry(0, barH - 1, width(), qMax(0, height() - barH + 1));
-            m_tabBar->raise();
-        }
-        QWidget* m_tabBar = nullptr;
-        QWidget* m_pane = nullptr;
-    };
 
     auto* pagesPanel = new QFrame(editorPane);
     pagesPanel->setObjectName(QStringLiteral("PagesPanel"));
@@ -1357,10 +1677,30 @@ void MainWindow::buildWindow()
 
     m_pages = new QStackedWidget(pagesTabPane);
     pagesLayout->addWidget(m_pages, 1);
-    pagesOuter->addWidget(new TabbedPaneHost(m_navBar, pagesTabPane, pagesPanel), 1);
+    m_pbrTabbedHost = new TabbedPaneHost(m_navBar, pagesTabPane, pagesPanel);
+    pagesOuter->addWidget(m_pbrTabbedHost, 1);
+    m_legacyBgsmView = new QWidget(pagesPanel);
+    auto* legacyOuter = new QVBoxLayout(m_legacyBgsmView);
+    legacyOuter->setContentsMargins(4, 4, 4, 4);
+    legacyOuter->setSpacing(6);
+    m_legacyBgsmView->hide();
+    pagesOuter->addWidget(m_legacyBgsmView, 1);
     editorLayout->addWidget(pagesPanel, 1);
 
     m_preview = new MaterialPreviewWidget(m_splitter, false, m_textureRoot);
+    connect(m_preview, &MaterialPreviewWidget::materialActivated, this, [this](const QString& path) {
+        if (path.isEmpty()) return;
+        const bool fromBa2 = path.startsWith(QStringLiteral("ba2://"));
+        const QString dp = fromBa2 ? path.section(QLatin1Char('|'), 1) : path;
+        if (dp.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+            || dp.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+            || dp.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+            || dp.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) {
+            openLegacyBgsmTab(path);
+        } else if (QFileInfo::exists(path)) {
+            openFile(path);
+        }
+    });
     m_splitter->addWidget(browserPanel);
     m_splitter->addWidget(editorPane);
     m_splitter->addWidget(m_preview);
@@ -1523,7 +1863,28 @@ void MainWindow::buildWindow()
         });
         menu.exec(m_documentTabs->mapToGlobal(pos));
     });
-    connect(m_newTabButton, &QToolButton::clicked, this, &MainWindow::newDocument);
+    connect(m_newTabButton, &QToolButton::clicked, this, [this] {
+        ConnectedButtonMenu menu(m_newTabButton);
+        menu.addAction(tr("OpenPBR Material (.pbrmsrc)"), this, &MainWindow::newDocument);
+        menu.addAction(tr("Legacy Material (.bgsmsrc)"), this, [this] {
+            openLegacyBgsmTab(QStringLiteral("untitled:bgsm"));
+        });
+        menu.addAction(tr("Legacy Effect (.bgemsrc)"), this, [this] {
+            openLegacyBgsmTab(QStringLiteral("untitled:bgem"));
+        });
+        if (m_templateMenu && !m_templateMenu->actions().isEmpty()) {
+            menu.addSeparator();
+            QMenu* tmplSub = menu.addMenu(tr("From Template"));
+            for (QAction* a : m_templateMenu->actions()) tmplSub->addAction(a);
+        }
+        m_newTabButton->setProperty("menuOpen", true);
+        m_newTabButton->style()->unpolish(m_newTabButton);
+        m_newTabButton->style()->polish(m_newTabButton);
+        menu.exec(m_newTabButton->mapToGlobal(QPoint(0, m_newTabButton->height() - 1)));
+        m_newTabButton->setProperty("menuOpen", false);
+        m_newTabButton->style()->unpolish(m_newTabButton);
+        m_newTabButton->style()->polish(m_newTabButton);
+    });
     connect(m_navigation, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item->data(Qt::UserRole + 3).toBool()) { toggleNavigationSection(item); return; }
         if (!item->data(Qt::UserRole).toBool()) return;
@@ -1551,8 +1912,59 @@ void MainWindow::ensureWorkspaceBuilt()
 
 void MainWindow::buildMenus()
 {
+    class ConnectedBarMenu final : public QMenu {
+    public:
+        ConnectedBarMenu(const QString& title, QMenuBar* bar)
+            : QMenu(title, bar), m_bar(bar)
+        {
+            setProperty("barMenu", true);
+        }
+
+    protected:
+        void showEvent(QShowEvent* e) override
+        {
+            QMenu::showEvent(e);
+            m_joinLeft = -1;
+            m_joinRight = -1;
+            if (!m_bar || !menuAction()) return;
+            const QRect local = m_bar->actionGeometry(menuAction());
+            if (!local.isValid()) return;
+            const QRect barGlobal(m_bar->mapToGlobal(local.topLeft()), local.size());
+            if (pos().y() >= barGlobal.bottom() - 2) {
+                move(pos().x(), barGlobal.bottom());
+                const int left = barGlobal.left() - pos().x() + 1;
+                const int right = barGlobal.right() - pos().x() - 1;
+                if (right >= left) {
+                    m_joinLeft = qMax(1, left);
+                    m_joinRight = qMin(width() - 2, right);
+                }
+            }
+            update();
+        }
+
+        void paintEvent(QPaintEvent* e) override
+        {
+            QMenu::paintEvent(e);
+            if (m_joinLeft >= 0 && m_joinRight >= m_joinLeft) {
+                QPainter p(this);
+                p.setPen(Qt::NoPen);
+                p.fillRect(QRect(m_joinLeft, 0, m_joinRight - m_joinLeft + 1, 2), QColor(0x26, 0x28, 0x2d));
+            }
+        }
+
+    private:
+        QMenuBar* m_bar = nullptr;
+        int m_joinLeft = -1;
+        int m_joinRight = -1;
+    };
+
     QMenuBar* mb = m_menuBar ? m_menuBar : menuBar();
-    auto* file = mb->addMenu(tr("&File"));
+    auto addBarMenu = [mb](const QString& title) -> QMenu* {
+        auto* menu = new ConnectedBarMenu(title, mb);
+        mb->addMenu(menu);
+        return menu;
+    };
+    auto* file = addBarMenu(tr("&File"));
     auto* newAction = file->addAction(tr("&New"), QKeySequence::New, this, &MainWindow::newDocument);
     newAction->setStatusTip(tr("Create a new PBRM material."));
     auto* openAction = file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::openDocument);
@@ -1583,12 +1995,12 @@ void MainWindow::buildMenus()
     file->addSeparator();
     file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
-    auto* edit = mb->addMenu(tr("&Edit"));
+    auto* edit = addBarMenu(tr("&Edit"));
     edit->addAction(m_undoStack->createUndoAction(this, tr("&Undo")));
     edit->addAction(m_undoStack->createRedoAction(this, tr("&Redo")));
 
-    auto* settings = mb->addMenu(tr("&Settings"));
-    settings->addAction(tr("Texture Sources…"), this, &MainWindow::showTextureSourceSettings);
+    auto* settings = addBarMenu(tr("&Settings"));
+    settings->addAction(tr("Sources…"), this, &MainWindow::showTextureSourceSettings);
     settings->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
     settings->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
     settings->addAction(tr("Preview Cubemaps…"), this, &MainWindow::showEditorSettings);
@@ -1666,7 +2078,7 @@ void MainWindow::buildMenus()
     });
     addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
-    auto* view = mb->addMenu(tr("&View"));
+    auto* view = addBarMenu(tr("&View"));
     m_previewAction = view->addAction(tr("Material Preview"));
     m_previewAction->setCheckable(true); m_previewAction->setChecked(QSettings().value(QStringLiteral("Interface/showPreview"), true).toBool());
     m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
@@ -1676,7 +2088,7 @@ void MainWindow::buildMenus()
     view->addAction(tr("Expand Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(true); });
     view->addAction(tr("Collapse Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(false); });
 
-    auto* help = mb->addMenu(tr("&Help"));
+    auto* help = addBarMenu(tr("&Help"));
     help->addAction(tr("About PBRM Editor"), this, [this] {
         QMessageBox::about(this, tr("About PBRM Editor"),
             tr("PBRM Editor\n\nAn editor for .pbrm materials, used by Fusion Shaders.\nIndependent C++20/Qt 6 implementation.\n\nDeveloped by Bungo"));
@@ -1689,18 +2101,21 @@ void MainWindow::buildMenus()
     const QDateTime linkTime = QFileInfo(QCoreApplication::applicationFilePath()).lastModified();
     auto* version = new QLabel(tr("Vulkan 1.2 - OpenPBR / PBRM v7 - build %1").arg(linkTime.toString(QStringLiteral("MMM d yyyy HH:mm:ss"))), this);
     version->setObjectName(QStringLiteral("VersionBadge"));
+    version->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
     version->setToolTip(tr("Independent C++20/Qt 6 PBRM v7 editor. The build stamp identifies the running binary."));
+    statusBar()->setFixedHeight(24);
+    statusBar()->setContentsMargins(0, 0, 0, 0);
     statusBar()->addPermanentWidget(version);
 }
 
 void MainWindow::showTextureSourceSettings()
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Texture Sources"));
-    dialog.resize(820, 650);
+    dialog.setWindowTitle(tr("Sources"));
+    dialog.resize(820, 720);
     auto* outer = new QVBoxLayout(&dialog);
     outer->setSpacing(6);
-    auto* intro = new QLabel(tr("Texture paths are saved relative to these sources. Loose mod folders have priority in list order, followed by the Fallout 4 base directory. Loose files override matching BA2 entries; archives use their own list order."), &dialog);
+    auto* intro = new QLabel(tr("Material and texture paths are resolved and saved relative to these sources. Workspace folders appear in the left Workspace pane and are searched for material links and compile safety. Loose mod folders have priority in list order, followed by the Fallout 4 Data directory; loose files override matching BA2 entries."), &dialog);
     intro->setWordWrap(true);
     outer->addWidget(intro);
 
@@ -1710,19 +2125,20 @@ void MainWindow::showTextureSourceSettings()
     gameRowLayout->setContentsMargins(0, 0, 0, 0);
     gameRowLayout->setSpacing(6);
     auto* gamePath = new QLineEdit(settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString(), gameRow);
-    gamePath->setPlaceholderText(tr("Fallout 4 Data or Data\\Textures directory"));
+    gamePath->setPlaceholderText(tr("Fallout 4 Data directory (Materials & Textures)"));
     auto* autoDetectGame = new QPushButton(tr("Auto-Detect"), gameRow);
-    autoDetectGame->setToolTip(tr("Locate Fallout 4 Data folder and vanilla texture BA2 archives from the Windows registry."));
+    autoDetectGame->setToolTip(tr("Locate Fallout 4 Data folder and vanilla texture/material BA2 archives from the Windows registry."));
     auto* browseGame = new QPushButton(tr("Browse…"), gameRow);
     gameRowLayout->addWidget(gamePath, 1);
     gameRowLayout->addWidget(autoDetectGame);
     gameRowLayout->addWidget(browseGame);
     auto* form = new QFormLayout();
     form->setHorizontalSpacing(6);
-    form->addRow(tr("Fallout 4 textures"), gameRow);
+    form->addRow(tr("Fallout 4 Data folder"), gameRow);
     outer->addLayout(form);
 
-    const auto addPathList = [&](const QString& title, const QStringList& initial, bool archives) {
+    enum class SourceListKind { Workspace, ModFolders, Archives };
+    const auto addPathList = [&](const QString& title, const QStringList& initial, SourceListKind kind) {
         auto* heading = new QLabel(title, &dialog);
         heading->setObjectName(QStringLiteral("SectionTitle"));
         outer->addWidget(heading);
@@ -1730,22 +2146,30 @@ void MainWindow::showTextureSourceSettings()
         for (const QString& path : initial) list->addItem(QDir::toNativeSeparators(path));
         outer->addWidget(list, 1);
         auto* controls = new QHBoxLayout();
-        auto* add = new QPushButton(archives ? tr("Add BA2…") : tr("Add Mod Folder…"), &dialog);
+        const QString addLabel = (kind == SourceListKind::Archives) ? tr("Add BA2…")
+            : (kind == SourceListKind::Workspace ? tr("Add Workspace Folder…") : tr("Add Mod Folder…"));
+        auto* add = new QPushButton(addLabel, &dialog);
         auto* remove = new QPushButton(tr("Remove"), &dialog);
         auto* up = new QPushButton(tr("Move Up"), &dialog);
         auto* down = new QPushButton(tr("Move Down"), &dialog);
         controls->addWidget(add); controls->addWidget(remove); controls->addWidget(up); controls->addWidget(down); controls->addStretch();
         outer->addLayout(controls);
-        connect(add, &QPushButton::clicked, &dialog, [&, list, archives] {
-            if (archives) {
-                const QStringList paths = QFileDialog::getOpenFileNames(&dialog, tr("Add Fallout 4 texture archives"),
+        connect(add, &QPushButton::clicked, &dialog, [&, list, kind] {
+            if (kind == SourceListKind::Archives) {
+                const QStringList paths = QFileDialog::getOpenFileNames(&dialog, tr("Add Fallout 4 BA2 archives"),
                     gamePath->text(), tr("Fallout 4 BA2 archives (*.ba2)"));
                 for (const QString& path : paths) {
                     const QString native = QDir::toNativeSeparators(path);
                     if (list->findItems(native, Qt::MatchFixedString).isEmpty()) list->addItem(native);
                 }
+            } else if (kind == SourceListKind::Workspace) {
+                const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Add workspace folder (source materials & projects)"), m_browserRoot);
+                if (!path.isEmpty()) {
+                    const QString native = QDir::toNativeSeparators(path);
+                    if (list->findItems(native, Qt::MatchFixedString).isEmpty()) list->addItem(native);
+                }
             } else {
-                const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Add mod or Textures folder"), m_textureRoot);
+                const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Add mod folder (Textures / Materials)"), m_textureRoot);
                 if (!path.isEmpty()) {
                     const QString native = QDir::toNativeSeparators(path);
                     if (list->findItems(native, Qt::MatchFixedString).isEmpty()) list->addItem(native);
@@ -1766,12 +2190,20 @@ void MainWindow::showTextureSourceSettings()
         return list;
     };
 
+    QStringList workspaces = m_browserRoots;
+    if (workspaces.isEmpty()) {
+        workspaces = settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList();
+        const QString singleWs = settings.value(QStringLiteral("Browser/rootFolder")).toString();
+        if (workspaces.isEmpty() && !singleWs.isEmpty()) workspaces.append(singleWs);
+    }
     QStringList mods = settings.value(QStringLiteral("TextureSources/modFolders")).toStringList();
     const QString legacy = settings.value(QStringLiteral("textureRoot")).toString();
     if (mods.isEmpty() && !legacy.isEmpty()) mods.append(legacy);
-    auto* modList = addPathList(tr("Loose mod texture folders — highest priority first"), mods, false);
-    auto* archiveList = addPathList(tr("Fallout 4 BA2 texture archives — highest priority first"),
-        settings.value(QStringLiteral("TextureSources/archives")).toStringList(), true);
+
+    auto* workspaceList = addPathList(tr("Workspace folders (source materials & projects)"), workspaces, SourceListKind::Workspace);
+    auto* modList = addPathList(tr("Loose mod folders (textures & materials) — highest priority first"), mods, SourceListKind::ModFolders);
+    auto* archiveList = addPathList(tr("Fallout 4 BA2 archives (textures & materials) — highest priority first"),
+        settings.value(QStringLiteral("TextureSources/archives")).toStringList(), SourceListKind::Archives);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     outer->addWidget(buttons);
@@ -1802,7 +2234,9 @@ void MainWindow::showTextureSourceSettings()
         gamePath->setText(QDir::toNativeSeparators(resolvedData));
         int addedBa2 = 0;
         if (dataDir.exists()) {
-            const QStringList ba2s = dataDir.entryList({QStringLiteral("*Textures*.ba2")}, QDir::Files, QDir::Name);
+            const QStringList ba2s = dataDir.entryList(
+                {QStringLiteral("*Textures*.ba2"), QStringLiteral("*Materials*.ba2")},
+                QDir::Files, QDir::Name);
             for (const QString& f : ba2s) {
                 const QString native = QDir::toNativeSeparators(dataDir.filePath(f));
                 if (archiveList->findItems(native, Qt::MatchFixedString).isEmpty()) {
@@ -1812,11 +2246,11 @@ void MainWindow::showTextureSourceSettings()
             }
         }
         QMessageBox::information(&dialog, tr("Auto-Detect Fallout 4"),
-            tr("Detected Fallout 4 Data folder:\n%1\n\nAdded %2 texture BA2 archive(s).")
+            tr("Detected Fallout 4 Data folder:\n%1\n\nAdded %2 texture/material BA2 archive(s).")
                 .arg(QDir::toNativeSeparators(resolvedData)).arg(addedBa2));
     });
     connect(browseGame, &QPushButton::clicked, &dialog, [&] {
-        const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Select Fallout 4 Data or Textures directory"), gamePath->text());
+        const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Select Fallout 4 Data directory"), gamePath->text());
         if (!path.isEmpty()) gamePath->setText(QDir::toNativeSeparators(path));
     });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1828,7 +2262,17 @@ void MainWindow::showTextureSourceSettings()
         for (int i = 0; i < list->count(); ++i) result.append(list->item(i)->text());
         return result;
     };
+    QStringList wsPaths;
+    for (const QString& p : values(workspaceList)) {
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(p.trimmed()));
+        if (!clean.isEmpty() && !wsPaths.contains(clean, Qt::CaseInsensitive))
+            wsPaths.append(clean);
+    }
     const QStringList modPaths = values(modList);
+    m_browserRoots = wsPaths;
+    m_browserRoot = m_browserRoots.value(0);
+    settings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
+    settings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
     settings.setValue(QStringLiteral("TextureSources/fallout4Textures"), gamePath->text().trimmed());
     settings.setValue(QStringLiteral("TextureSources/modFolders"), modPaths);
     settings.setValue(QStringLiteral("TextureSources/archives"), values(archiveList));
@@ -1836,8 +2280,10 @@ void MainWindow::showTextureSourceSettings()
     TextureArchive::clearCache();
     m_textureRoot = modPaths.value(0, gamePath->text().trimmed());
     m_preview->setTextureRoot(m_textureRoot);
+    m_preview->reloadSubmeshMaterials();
+    rebuildMaterialBrowser();
     rebuildWorkspace(m_currentPage);
-    statusBar()->showMessage(tr("Texture sources updated"), 2500);
+    statusBar()->showMessage(tr("Sources updated"), 2500);
 }
 
 void MainWindow::showEditorSettings()
@@ -2258,7 +2704,7 @@ void MainWindow::setAdvancedInterface(bool enabled)
 
 void MainWindow::setCurrentTextureCardsExpanded(bool expanded)
 {
-    QWidget* page = m_pages->currentWidget();
+    QWidget* page = (m_legacyBgsmView && m_legacyBgsmView->isVisible()) ? m_legacyBgsmView : m_pages->currentWidget();
     if (!page) return;
     for (TextureSlotWidget* card : page->findChildren<TextureSlotWidget*>())
         card->setExpanded(expanded);
@@ -2412,15 +2858,18 @@ void MainWindow::updateBrowserWatcher()
     if (!m_browserWatcher) return;
     const QStringList existing = m_browserWatcher->directories();
     if (!existing.isEmpty()) m_browserWatcher->removePaths(existing);
-    if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) return;
 
-    QStringList dirs{QDir::cleanPath(m_browserRoot)};
+    QStringList dirs;
     constexpr int kMaxWatchedDirs = 512;
-    QDirIterator it(m_browserRoot, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext() && dirs.size() < kMaxWatchedDirs)
-        dirs.append(QDir::cleanPath(it.next()));
-    m_browserWatcher->addPaths(dirs);
+    for (const QString& root : m_browserRoots) {
+        if (root.isEmpty() || !QDir(root).exists() || dirs.size() >= kMaxWatchedDirs) continue;
+        dirs.append(QDir::cleanPath(root));
+        QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext() && dirs.size() < kMaxWatchedDirs)
+            dirs.append(QDir::cleanPath(it.next()));
+    }
+    if (!dirs.isEmpty()) m_browserWatcher->addPaths(dirs);
 }
 
 void MainWindow::rebuildMaterialBrowser()
@@ -2453,67 +2902,133 @@ void MainWindow::rebuildMaterialBrowser()
     }
 
     m_materialBrowser->clear();
-    if (m_browserRoot.isEmpty() || !QDir(m_browserRoot).exists()) {
-        if (m_browserRootLabel) m_browserRootLabel->setText(tr("No workspace folder selected"));
+    QStringList validRoots;
+    for (const QString& r : m_browserRoots) {
+        if (!r.isEmpty() && QDir(r).exists() && !validRoots.contains(r, Qt::CaseInsensitive))
+            validRoots.append(r);
+    }
+    if (validRoots.isEmpty()) {
+        if (m_browserRootLabel) {
+            m_browserRootLabel->setText(tr("No workspace folder selected"));
+            m_browserRootLabel->setToolTip(QString());
+        }
         updateBrowserWatcher();
         return;
     }
+    m_browserRoot = validRoots.first();
     if (m_browserRootLabel) {
-        m_browserRootLabel->setText(QDir::toNativeSeparators(m_browserRoot));
-        m_browserRootLabel->setToolTip(QDir::toNativeSeparators(m_browserRoot));
+        if (validRoots.size() == 1) {
+            const QString native = QDir::toNativeSeparators(validRoots.first());
+            m_browserRootLabel->setText(native);
+            m_browserRootLabel->setToolTip(native);
+        } else {
+            QStringList nativeList;
+            for (const QString& r : validRoots) nativeList.append(QDir::toNativeSeparators(r));
+            m_browserRootLabel->setText(tr("%1 workspace folders").arg(validRoots.size()));
+            m_browserRootLabel->setToolTip(nativeList.join(QLatin1Char('\n')));
+        }
     }
     const QString filter = m_browserFilter ? m_browserFilter->text().trimmed() : QString();
-    const QDir rootDir(m_browserRoot);
+    const bool multiRoot = validRoots.size() > 1;
 
     QHash<QString, QTreeWidgetItem*> folderNodes;
-    auto ensureFolderNode = [&](const QString& relDir) -> QTreeWidgetItem* {
-        if (relDir.isEmpty() || relDir == QLatin1String(".")) return nullptr;
-        if (auto* existing = folderNodes.value(relDir, nullptr)) return existing;
-        const QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-        QString accum;
-        QTreeWidgetItem* parent = nullptr;
-        for (const QString& part : parts) {
-            accum = accum.isEmpty() ? part : (accum + QLatin1Char('/') + part);
-            if (auto* found = folderNodes.value(accum, nullptr)) {
-                parent = found;
-                continue;
-            }
-            auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
-            node->setText(0, part);
-            node->setData(0, Qt::UserRole, rootDir.filePath(accum));
-            node->setForeground(0, QColor(0xa6, 0xae, 0xbc));
-            folderNodes.insert(accum, node);
-            parent = node;
-        }
-        return parent;
-    };
-
-    QDirIterator it(m_browserRoot, {QStringLiteral("*.pbrmsrc"), QStringLiteral("*.pbrm")},
-                    QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-    QStringList files;
-    while (it.hasNext()) {
-        const QString f = it.next();
-        if (!filter.isEmpty() && !QFileInfo(f).fileName().contains(filter, Qt::CaseInsensitive)
-            && !rootDir.relativeFilePath(f).contains(filter, Qt::CaseInsensitive))
-            continue;
-        files.append(f);
-    }
-    files.sort(Qt::CaseInsensitive);
-
     QTreeWidgetItem* restoredCurrent = nullptr;
-    for (const QString& full : files) {
-        const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(full));
-        const QString relDir = QFileInfo(rel).path();
-        QTreeWidgetItem* parent = ensureFolderNode(relDir);
-        auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
-        const QString name = QFileInfo(full).fileName();
-        leaf->setText(0, name);
-        leaf->setToolTip(0, QDir::toNativeSeparators(full));
-        leaf->setData(0, Qt::UserRole, full);
-        const bool isSrc = name.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
-        leaf->setForeground(0, isSrc ? QColor(0xe6, 0xe9, 0xef) : QColor(0xd4, 0xa8, 0x62));
-        if (selectedPaths.contains(full)) leaf->setSelected(true);
-        if (full == currentPath) restoredCurrent = leaf;
+
+    for (const QString& rootPath : validRoots) {
+        const QDir rootDir(rootPath);
+        QTreeWidgetItem* wsNode = nullptr;
+        if (multiRoot) {
+            wsNode = new QTreeWidgetItem(m_materialBrowser);
+            const QString wsLabel = QFileInfo(rootPath).fileName().isEmpty()
+                ? QDir::toNativeSeparators(rootPath) : QFileInfo(rootPath).fileName();
+            wsNode->setText(0, wsLabel);
+            wsNode->setToolTip(0, QDir::toNativeSeparators(rootPath));
+            wsNode->setData(0, Qt::UserRole, rootPath);
+            wsNode->setData(0, Qt::UserRole + 1, true);
+            wsNode->setForeground(0, QColor(0xd8, 0xde, 0xe8));
+            QFont wf = wsNode->font(0);
+            wf.setBold(true);
+            wsNode->setFont(0, wf);
+            folderNodes.insert(rootPath, wsNode);
+        }
+
+        auto ensureFolderNode = [&](const QString& relDir) -> QTreeWidgetItem* {
+            if (relDir.isEmpty() || relDir == QLatin1String(".")) return wsNode;
+            const QString fullKey = rootPath + QLatin1Char('/') + relDir;
+            if (auto* existing = folderNodes.value(fullKey, nullptr)) return existing;
+            const QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            QString accum;
+            QTreeWidgetItem* parent = wsNode;
+            for (const QString& part : parts) {
+                accum = accum.isEmpty() ? part : (accum + QLatin1Char('/') + part);
+                const QString nodeKey = rootPath + QLatin1Char('/') + accum;
+                if (auto* found = folderNodes.value(nodeKey, nullptr)) {
+                    parent = found;
+                    continue;
+                }
+                auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
+                node->setText(0, part);
+                node->setData(0, Qt::UserRole, rootDir.filePath(accum));
+                node->setForeground(0, QColor(0xa6, 0xae, 0xbc));
+                folderNodes.insert(nodeKey, node);
+                parent = node;
+            }
+            return parent;
+        };
+
+        QStringList nameFilters;
+        if (m_filterPbrmSrc) nameFilters << QStringLiteral("*.pbrmsrc");
+        if (m_filterPbrm) nameFilters << QStringLiteral("*.pbrm");
+        if (m_filterBgsmSrc) nameFilters << QStringLiteral("*.bgsmsrc") << QStringLiteral("*.bgemsrc");
+        if (m_filterBgsm) nameFilters << QStringLiteral("*.bgsm") << QStringLiteral("*.bgem");
+        if (m_filterNif) nameFilters << QStringLiteral("*.nif");
+        QStringList files;
+        if (!nameFilters.isEmpty()) {
+            QDirIterator it(rootPath, nameFilters, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString f = it.next();
+                if (!filter.isEmpty() && !QFileInfo(f).fileName().contains(filter, Qt::CaseInsensitive)
+                    && !rootDir.relativeFilePath(f).contains(filter, Qt::CaseInsensitive))
+                    continue;
+                files.append(f);
+            }
+            files.sort(Qt::CaseInsensitive);
+        }
+
+        for (const QString& full : files) {
+            const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(full));
+            const QString relDir = QFileInfo(rel).path();
+            QTreeWidgetItem* parent = ensureFolderNode(relDir);
+            auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
+            const QString name = QFileInfo(full).fileName();
+            leaf->setText(0, name);
+            leaf->setToolTip(0, QDir::toNativeSeparators(full));
+            leaf->setData(0, Qt::UserRole, full);
+            static const QIcon kBrowserIconPbrmSrc = makeFormatMatIcon(QColor(0xd2, 0x65, 0x6f));
+            static const QIcon kBrowserIconPbrm    = makeFormatMatIcon(QColor(0xe2, 0xb4, 0x6a));
+            static const QIcon kBrowserIconBgsmSrc = makeFormatMatIcon(QColor(0x5b, 0xc0, 0xbe));
+            static const QIcon kBrowserIconBgsm    = makeFormatMatIcon(QColor(0x7d, 0x9e, 0xc4));
+            static const QIcon kBrowserIconNif     = makeFormatMeshIcon();
+            QColor col(0xe6, 0xe9, 0xef);
+            QIcon icon = kBrowserIconPbrmSrc;
+            if (name.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
+                col = QColor(0xe2, 0xb4, 0x6a);
+                icon = kBrowserIconPbrm;
+            } else if (name.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) {
+                col = QColor(0x6e, 0xc8, 0xc4);
+                icon = kBrowserIconBgsmSrc;
+            } else if (name.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)) {
+                col = QColor(0x8e, 0xb2, 0xdb);
+                icon = kBrowserIconBgsm;
+            } else if (name.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+                col = QColor(0xe6, 0x91, 0x45);
+                icon = kBrowserIconNif;
+            }
+            leaf->setIcon(0, icon);
+            leaf->setForeground(0, col);
+            if (selectedPaths.contains(full)) leaf->setSelected(true);
+            if (full == currentPath) restoredCurrent = leaf;
+        }
     }
 
     if (!filter.isEmpty()) {
@@ -2804,7 +3319,7 @@ void MainWindow::filterCurrentPage(const QString& text)
         refreshSearchIndex();
         m_searchIndexDirty = false;
     }
-    QWidget* page = m_pages->currentWidget();
+    QWidget* page = (m_legacyBgsmView && m_legacyBgsmView->isVisible()) ? m_legacyBgsmView : m_pages->currentWidget();
     if (!page) return;
     for (QFrame* card : page->findChildren<QFrame*>(QStringLiteral("Card"), Qt::FindChildrenRecursively)) {
         const QString searchable = card->property("searchText").toString() + QStringLiteral(" ") + card->toolTip();
@@ -2965,7 +3480,7 @@ void MainWindow::resetUvLayer(const QString& uvSet)
 
 void MainWindow::syncActiveTabToList()
 {
-    if (m_activeTab >= 0 && m_activeTab < m_tabs.size()) {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && !m_tabs[m_activeTab].isLegacyBgsm) {
         m_tabs[m_activeTab].document = m_document;
         if (!m_currentPage.isEmpty()) m_tabs[m_activeTab].currentPage = m_currentPage;
     }
@@ -2992,14 +3507,29 @@ void MainWindow::refreshTabBar()
     while (m_documentTabs->count() < m_tabs.size())
         m_documentTabs->addTab(QString());
     for (int i = 0; i < m_tabs.size(); ++i) {
-        const Pbr::MaterialDocument& doc = (i == m_activeTab) ? m_document : m_tabs[i].document;
-        const QString base = doc.fileName().isEmpty() ? tr("Untitled") : QFileInfo(doc.fileName()).fileName();
-        m_documentTabs->setTabText(i, doc.modified() ? (base + QStringLiteral(" •")) : base);
-        m_documentTabs->setTabToolTip(i, doc.fileName().isEmpty() ? tr("Untitled OpenPBR material") : QDir::toNativeSeparators(doc.fileName()));
+        if (m_tabs[i].isLegacyBgsm) {
+            const QString lp = m_tabs[i].legacyPath;
+            const bool isUntitled = lp.startsWith(QStringLiteral("untitled:"));
+            const bool fromBa2 = lp.startsWith(QStringLiteral("ba2://"));
+            const QString dp = isUntitled
+                ? (lp == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
+                : (fromBa2 ? lp.section(QLatin1Char('|'), 1) : lp);
+            m_documentTabs->setTabText(i, QFileInfo(dp).fileName());
+            m_documentTabs->setTabToolTip(i, isUntitled
+                ? tr("Unsaved legacy material source")
+                : (fromBa2
+                    ? tr("Fallout 4 archive material: %1 (%2)").arg(dp, QDir::toNativeSeparators(lp.mid(6).section(QLatin1Char('|'), 0, 0)))
+                    : QDir::toNativeSeparators(lp)));
+        } else {
+            const Pbr::MaterialDocument& doc = (i == m_activeTab) ? m_document : m_tabs[i].document;
+            const QString base = doc.fileName().isEmpty() ? tr("Untitled") : QFileInfo(doc.fileName()).fileName();
+            m_documentTabs->setTabText(i, doc.modified() ? (base + QStringLiteral(" *")) : base);
+            m_documentTabs->setTabToolTip(i, doc.fileName().isEmpty() ? tr("Untitled OpenPBR material") : QDir::toNativeSeparators(doc.fileName()));
+        }
         if (!m_documentTabs->tabButton(i, QTabBar::RightSide)) {
             auto* holder = new QWidget(m_documentTabs);
             auto* holderLayout = new QHBoxLayout(holder);
-            holderLayout->setContentsMargins(4, 0, 5, 0);
+            holderLayout->setContentsMargins(4, 0, 6, 0);
             holderLayout->setSpacing(0);
             auto* closeBtn = new QToolButton(holder);
             closeBtn->setObjectName(QStringLiteral("TabCloseButton"));
@@ -3021,7 +3551,7 @@ void MainWindow::refreshTabBar()
                 closeBtn->setIcon(icon);
                 closeBtn->setIconSize(QSize(10, 10));
             }
-            closeBtn->setFixedSize(16, 16);
+            closeBtn->setFixedSize(18, 18);
             closeBtn->setAutoRaise(true);
             closeBtn->setFocusPolicy(Qt::NoFocus);
             closeBtn->setToolTip(tr("Close tab (Ctrl+W)"));
@@ -3047,12 +3577,14 @@ void MainWindow::saveOpenTabsSession() const
 {
     QStringList paths;
     for (int i = 0; i < m_tabs.size(); ++i) {
+        if (m_tabs[i].isLegacyBgsm) continue;
         const QString p = (i == m_activeTab) ? m_document.fileName() : m_tabs[i].document.fileName();
         if (!p.isEmpty()) paths.append(p);
     }
     QSettings settings;
     settings.setValue(QStringLiteral("openTabs"), paths);
-    settings.setValue(QStringLiteral("activeTabFile"), m_document.fileName());
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && !m_tabs[m_activeTab].isLegacyBgsm)
+        settings.setValue(QStringLiteral("activeTabFile"), m_document.fileName());
 }
 
 static QString inferTextureRootForMaterial(const QString& materialPath)
@@ -3080,6 +3612,13 @@ void MainWindow::switchToTab(int index)
     if (index < 0 || index >= m_tabs.size() || index == m_activeTab) return;
     syncActiveTabToList();
     m_activeTab = index;
+    if (m_tabs[m_activeTab].isLegacyBgsm) {
+        showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
+        updateWindowTitle();
+        saveOpenTabsSession();
+        return;
+    }
+    hideLegacyBgsmView();
     m_document = m_tabs[m_activeTab].document;
     if (const QString inferred = inferTextureRootForMaterial(m_document.fileName()); !inferred.isEmpty()) {
         m_textureRoot = inferred;
@@ -3106,6 +3645,7 @@ void MainWindow::closeTab(int index)
     if (!closedPath.isEmpty()) QFile::remove(autosaveFileName(closedPath));
 
     if (m_tabs.size() == 1) {
+        hideLegacyBgsmView();
         m_document.reset();
         m_tabs[0] = OpenTab{m_document, QStringLiteral("Primary UV Textures")};
         m_activeTab = 0;
@@ -3127,6 +3667,13 @@ void MainWindow::closeTab(int index)
         return;
     }
     m_activeTab = std::min(m_activeTab, int(m_tabs.size()) - 1);
+    if (m_tabs[m_activeTab].isLegacyBgsm) {
+        showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
+        updateWindowTitle();
+        saveOpenTabsSession();
+        return;
+    }
+    hideLegacyBgsmView();
     m_document = m_tabs[m_activeTab].document;
     const bool wasModified = m_document.modified();
     {
@@ -3144,6 +3691,7 @@ void MainWindow::closeTab(int index)
 void MainWindow::newDocument()
 {
     syncActiveTabToList();
+    hideLegacyBgsmView();
     Pbr::MaterialDocument fresh;
     m_tabs.push_back(OpenTab{fresh, QStringLiteral("Primary UV Textures")});
     m_activeTab = int(m_tabs.size()) - 1;
@@ -3165,11 +3713,18 @@ void MainWindow::openDocument()
 
 bool MainWindow::openFile(const QString& fileName)
 {
+    if (fileName.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+        || fileName.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+        || fileName.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+        || fileName.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) {
+        return openLegacyBgsmTab(fileName);
+    }
     const int existing = findOpenTab(fileName);
     if (existing >= 0) {
         switchToTab(existing);
         return true;
     }
+    hideLegacyBgsmView();
 
     const QString sidecar = autosaveFileName(fileName);
     bool restoredFromAutosave = false;
@@ -3307,6 +3862,7 @@ bool MainWindow::saveDocumentAs()
 bool MainWindow::maybeSaveTab(int index)
 {
     if (index < 0 || index >= m_tabs.size()) return true;
+    if (m_tabs[index].isLegacyBgsm) return true;
     const bool mod = (index == m_activeTab) ? m_document.modified() : m_tabs[index].document.modified();
     if (!mod) return true;
     if (index != m_activeTab) switchToTab(index);
@@ -3326,11 +3882,924 @@ bool MainWindow::maybeSave()
 
 void MainWindow::updateWindowTitle()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm) {
+        const QString lp = m_tabs[m_activeTab].legacyPath;
+        const bool isUntitled = lp.startsWith(QStringLiteral("untitled:"));
+        const QString dp = isUntitled
+            ? (lp == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
+            : (lp.startsWith(QStringLiteral("ba2://")) ? lp.section(QLatin1Char('|'), 1) : lp);
+        const QString title = tr("%1 - PBRM Editor").arg(QFileInfo(dp).fileName());
+        setWindowTitle(title);
+        if (m_titleLabel) m_titleLabel->setText(title);
+        refreshTabBar();
+        return;
+    }
     const QString name = m_document.fileName().isEmpty() ? tr("Untitled") : QFileInfo(m_document.fileName()).fileName();
     const QString title = tr("%1%2 - PBRM Editor").arg(name, m_document.modified() ? QStringLiteral(" *") : QString());
     setWindowTitle(title);
     if (m_titleLabel) m_titleLabel->setText(title);
     refreshTabBar();
+}
+
+void MainWindow::hideLegacyBgsmView()
+{
+    m_activeLegacyMat.reset();
+    m_activeLegacyPath.clear();
+    m_activeLegacyTexRoot.clear();
+    if (m_legacyBgsmView) m_legacyBgsmView->hide();
+    if (m_pbrTabbedHost) m_pbrTabbedHost->show();
+    if (m_compileButton) {
+        m_compileButton->setEnabled(true);
+        const bool ro = isCompiledReadOnly();
+        m_compileButton->setObjectName(ro ? QStringLiteral("DecompileButton") : QStringLiteral("CompileButton"));
+        m_compileButton->style()->unpolish(m_compileButton);
+        m_compileButton->style()->polish(m_compileButton);
+        m_compileButton->setText(ro ? tr("Decompile…") : tr("Compile"));
+    }
+    if (m_compileDropButton) m_compileDropButton->setEnabled(!isCompiledReadOnly());
+}
+
+bool MainWindow::openLegacyBgsmTab(const QString& pathSpec)
+{
+    if (pathSpec.trimmed().isEmpty()) return false;
+    if (!pathSpec.startsWith(QStringLiteral("untitled:"))) {
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs[i].isLegacyBgsm && m_tabs[i].legacyPath.compare(pathSpec, Qt::CaseInsensitive) == 0) {
+                switchToTab(i);
+                return true;
+            }
+        }
+    }
+    syncActiveTabToList();
+    OpenTab tab;
+    tab.isLegacyBgsm = true;
+    tab.legacyPath = pathSpec;
+    m_tabs.append(tab);
+    m_activeTab = m_tabs.size() - 1;
+    showLegacyBgsmView(pathSpec);
+    updateWindowTitle();
+    saveOpenTabsSession();
+    return true;
+}
+
+void MainWindow::showLegacyBgsmView(const QString& pathSpec)
+{
+    if (!m_legacyBgsmView) return;
+    if (m_pbrTabbedHost) m_pbrTabbedHost->hide();
+    if (m_compileButton) m_compileButton->setEnabled(false);
+    if (m_compileDropButton) m_compileDropButton->setEnabled(false);
+    m_legacyBgsmView->show();
+
+    auto* outer = qobject_cast<QVBoxLayout*>(m_legacyBgsmView->layout());
+    if (!outer) return;
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    while (QLayoutItem* item = outer->takeAt(0)) {
+        if (item->widget()) item->widget()->deleteLater();
+        delete item;
+    }
+
+    auto readBgsmBytes = [](const QString& spec, QByteArray* out) -> bool {
+        if (!out) return false;
+        if (spec.startsWith(QStringLiteral("ba2://"))) {
+            const QString body = spec.mid(6);
+            const int sep = body.indexOf(QLatin1Char('|'));
+            if (sep <= 0) return false;
+            *out = TextureArchive::extract(body.left(sep), body.mid(sep + 1));
+            return !out->isEmpty();
+        }
+        QFile f(spec);
+        if (f.open(QIODevice::ReadOnly)) { *out = f.readAll(); return !out->isEmpty(); }
+        return false;
+    };
+
+    const bool isUntitled = pathSpec.startsWith(QStringLiteral("untitled:"));
+    const bool fromBa2 = pathSpec.startsWith(QStringLiteral("ba2://"));
+    const QString displayPath = isUntitled
+        ? (pathSpec == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
+        : (fromBa2 ? pathSpec.section(QLatin1Char('|'), 1) : pathSpec);
+    const QString ba2File = fromBa2 ? pathSpec.mid(6).section(QLatin1Char('|'), 0, 0) : QString();
+    QString texRoot = m_textureRoot;
+    if (!fromBa2 && !isUntitled) {
+        QDir dir = QFileInfo(pathSpec).absoluteDir();
+        for (int up = 0; up < 6 && dir.exists(); ++up) {
+            if (dir.dirName().compare(QLatin1String("Materials"), Qt::CaseInsensitive) == 0) {
+                QDir parent = dir;
+                if (parent.cdUp() && parent.exists(QStringLiteral("Textures"))) {
+                    texRoot = QDir::cleanPath(parent.filePath(QStringLiteral("Textures")));
+                    break;
+                }
+            }
+            if (!dir.cdUp()) break;
+        }
+    }
+
+    QByteArray raw;
+    Bgsm::Material mat;
+    QString parseErr;
+    bool ok = false;
+    if (isUntitled) {
+        mat.kind = (pathSpec == QLatin1String("untitled:bgem")) ? Bgsm::Kind::Bgem : Bgsm::Kind::Bgsm;
+        mat.version = 2;
+        ok = true;
+    } else {
+        ok = readBgsmBytes(pathSpec, &raw) && Bgsm::read(raw, &mat, &parseErr);
+    }
+    if (ok && !mat.rootMaterialPath.isEmpty()) {
+        Bgsm::resolveRootChain(&mat, [&](const QString& rel, QByteArray* out) -> bool {
+            QString r = QDir::fromNativeSeparators(rel.trimmed());
+            if (!r.startsWith(QStringLiteral("materials/"), Qt::CaseInsensitive))
+                r.prepend(QStringLiteral("materials/"));
+            if (fromBa2 && TextureArchive::contains(ba2File, r)) {
+                *out = TextureArchive::extract(ba2File, r);
+                return !out->isEmpty();
+            }
+            return false;
+        });
+    }
+
+    // Shared mutable state for live viewport editing of this .bgsm / .bgem tab
+    auto liveMat = std::make_shared<Bgsm::Material>(mat);
+    m_activeLegacyMat = liveMat;
+    m_activeLegacyPath = pathSpec;
+    m_activeLegacyTexRoot = texRoot;
+    const bool isSourceFormat = isUntitled
+        || (!fromBa2 && (pathSpec.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                         || pathSpec.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)));
+    if (m_compileButton) {
+        m_compileButton->setEnabled(ok);
+        m_compileButton->setObjectName(isSourceFormat ? QStringLiteral("CompileButton") : QStringLiteral("DecompileButton"));
+        m_compileButton->style()->unpolish(m_compileButton);
+        m_compileButton->style()->polish(m_compileButton);
+        m_compileButton->setText(isSourceFormat ? tr("Compile") : tr("Decompile…"));
+        m_compileButton->setToolTip(isSourceFormat
+            ? tr("Pack textures & compile binary FO4 %1 (Ctrl+B).")
+                  .arg((mat.kind == Bgsm::Kind::Bgem) ? QStringLiteral(".bgem") : QStringLiteral(".bgsm"))
+            : tr("Decompile & unpack textures to editable %1.")
+                  .arg((mat.kind == Bgsm::Kind::Bgem) ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc")));
+    }
+    if (m_compileDropButton) {
+        m_compileDropButton->setEnabled(ok && isSourceFormat);
+    }
+    auto pushLive = [this, pathSpec, liveMat]() {
+        if (m_preview) m_preview->updateLiveLegacyMaterial(pathSpec, *liveMat);
+    };
+
+    // Native NavBarStrip + PagesTabPane matching the .pbrmsrc editor
+    auto* navStrip = new QFrame(m_legacyBgsmView);
+    navStrip->setObjectName(QStringLiteral("NavBarStrip"));
+    auto* navLay = new QHBoxLayout(navStrip);
+    navLay->setContentsMargins(0, 0, 0, 0);
+    navLay->setSpacing(0);
+
+    auto* tabPane = new QFrame(m_legacyBgsmView);
+    tabPane->setObjectName(QStringLiteral("PagesTabPane"));
+    auto* paneLay = new QVBoxLayout(tabPane);
+    paneLay->setContentsMargins(4, 4, 4, 4);
+    paneLay->setSpacing(6);
+
+    if (!ok) {
+        auto* errLbl = new QLabel(parseErr.isEmpty() ? tr("Could not read material file.") : parseErr, tabPane);
+        errLbl->setWordWrap(true);
+        paneLay->addWidget(errLbl);
+        paneLay->addStretch(1);
+        outer->addWidget(new TabbedPaneHost(navStrip, tabPane, m_legacyBgsmView), 1);
+        return;
+    }
+
+    auto* stack = new QStackedWidget(tabPane);
+    paneLay->addWidget(stack, 1);
+
+    auto foldButtons = std::make_shared<QVector<QToolButton*>>();
+    auto inactiveWidgets = std::make_shared<QVector<QWidget*>>();
+
+    const QString sourceSummary = [&]() {
+        if (isUntitled) return tr("Unsaved new %1 - click Save to write to disk").arg((mat.kind == Bgsm::Kind::Bgem) ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc"));
+        QString s = fromBa2
+            ? tr("%1 - %2").arg(displayPath, QFileInfo(ba2File).fileName())
+            : QDir::toNativeSeparators(pathSpec);
+        if (!mat.rootMaterialPath.isEmpty())
+            s += tr(" - Root: %1").arg(mat.rootMaterialPath);
+        if (!mat.compiledOutputPath.isEmpty())
+            s += tr(" - Compiled: %1").arg(QFileInfo(mat.compiledOutputPath).fileName());
+        return s;
+    }();
+
+    auto addHeaderBarsToPage = [&](QVBoxLayout* pageLay, QWidget* pageHost, const QString& pageHeading, bool showBulkControls) {
+        auto* bulkCard = new QFrame(pageHost);
+        bulkCard->setObjectName(QStringLiteral("Card"));
+        bulkCard->setProperty("searchText", pageHeading + QLatin1Char(' ') + displayPath);
+        auto* bulkRow = new QHBoxLayout(bulkCard);
+        bulkRow->setContentsMargins(8, 5, 5, 5);
+        bulkRow->setSpacing(6);
+        auto* titleLbl = new QLabel(pageHeading, bulkCard);
+        titleLbl->setObjectName(QStringLiteral("SectionTitle"));
+        auto* kindBadge = new QLabel((mat.kind == Bgsm::Kind::Bgem) ? QStringLiteral("BGEM") : QStringLiteral("BGSM"), bulkCard);
+        kindBadge->setStyleSheet(QStringLiteral("font-size:8pt;font-weight:600;padding:2px 5px;border-radius:3px;background:#263c58;color:#9fc6f0;"));
+        auto* eraBadge = new QLabel(mat.isFallout76() ? tr("FO76 v%1").arg(mat.version) : tr("FO4 v%1").arg(mat.version), bulkCard);
+        eraBadge->setObjectName(QStringLiteral("PathBadge"));
+        bulkRow->addWidget(titleLbl);
+        bulkRow->addWidget(kindBadge);
+        bulkRow->addWidget(eraBadge);
+        bulkRow->addStretch(1);
+        const bool isSrcExt = !fromBa2
+            && (pathSpec.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
+                || pathSpec.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive));
+        const QString srcExt = (liveMat->kind == Bgsm::Kind::Bgem) ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
+        auto* saveSrcBtn = new QPushButton(isSrcExt ? tr("Save") : tr("Save %1…").arg(srcExt), bulkCard);
+        saveSrcBtn->setToolTip(isSrcExt
+            ? tr("Save edits to %1").arg(QDir::toNativeSeparators(pathSpec))
+            : tr("Save editable source copy as %1").arg(srcExt));
+        connect(saveSrcBtn, &QPushButton::clicked, bulkCard, [this, isSrcExt, pathSpec, displayPath, srcExt, liveMat] {
+            QString outPath = isSrcExt ? pathSpec : QString();
+            if (outPath.isEmpty()) {
+                const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory;
+                const QString defName = QFileInfo(displayPath).completeBaseName() + srcExt;
+                outPath = QFileDialog::getSaveFileName(this, tr("Save Legacy Material Source"),
+                    QDir(startDir).filePath(defName),
+                    (liveMat->kind == Bgsm::Kind::Bgem)
+                        ? tr("BGEM Source (*.bgemsrc);;All Files (*.*)")
+                        : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
+                if (outPath.isEmpty()) return;
+            }
+            QFile f(outPath);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1").arg(QDir::toNativeSeparators(outPath)));
+                return;
+            }
+            f.write(Bgsm::writeJson(*liveMat));
+            f.close();
+            if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm) {
+                m_tabs[m_activeTab].legacyPath = QDir::cleanPath(outPath);
+                updateWindowTitle();
+            }
+            statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(outPath).fileName()), 2500);
+            rebuildMaterialBrowser();
+            if (m_preview) m_preview->reloadSubmeshMaterials();
+        });
+        bulkRow->addWidget(saveSrcBtn);
+        if (!isSourceFormat) {
+            auto* decompBtn = new QPushButton(tr("Decompile to %1…").arg(srcExt), bulkCard);
+            decompBtn->setObjectName(QStringLiteral("DecompileButton"));
+            decompBtn->setToolTip(tr("Unpack DDS maps to lossless PNGs and create an editable %1 source file.").arg(srcExt));
+            connect(decompBtn, &QPushButton::clicked, this, &MainWindow::decompileLegacyMaterial);
+            bulkRow->addWidget(decompBtn);
+        }
+        if (showBulkControls) {
+            auto* enabledOnlyCb = new QCheckBox(tr("Enabled only"), bulkCard);
+            enabledOnlyCb->setToolTip(tr("Hide unused texture slots without clearing their settings."));
+            auto* bulkMenuBtn = new QToolButton(bulkCard);
+            bulkMenuBtn->setObjectName(QStringLiteral("CardMenuButton"));
+            bulkMenuBtn->setFixedSize(26, 26);
+            bulkMenuBtn->setText(QStringLiteral("…"));
+            bulkMenuBtn->setToolTip(tr("Expand or collapse all texture cards"));
+            auto* bulkMenu = new QMenu(bulkMenuBtn);
+            QAction* actExpandAll = bulkMenu->addAction(tr("Expand All"));
+            QAction* actCollapseAll = bulkMenu->addAction(tr("Collapse All"));
+            connect(bulkMenuBtn, &QToolButton::clicked, bulkMenuBtn, [bulkMenuBtn, bulkMenu] {
+                bulkMenu->exec(bulkMenuBtn->mapToGlobal(QPoint(0, bulkMenuBtn->height())));
+            });
+            connect(enabledOnlyCb, &QCheckBox::toggled, bulkCard, [inactiveWidgets](bool hideUnused) {
+                for (QWidget* w : *inactiveWidgets) if (w) w->setVisible(!hideUnused);
+            });
+            connect(actExpandAll, &QAction::triggered, bulkCard, [foldButtons] {
+                for (QToolButton* b : *foldButtons) if (b && !b->isChecked()) b->setChecked(true);
+            });
+            connect(actCollapseAll, &QAction::triggered, bulkCard, [foldButtons] {
+                for (QToolButton* b : *foldButtons) if (b && b->isChecked()) b->setChecked(false);
+            });
+            bulkRow->addWidget(enabledOnlyCb);
+            bulkRow->addWidget(bulkMenuBtn);
+        }
+        pageLay->addWidget(bulkCard);
+
+        auto* infoCard = new QFrame(pageHost);
+        infoCard->setObjectName(QStringLiteral("Card"));
+        infoCard->setProperty("searchText", sourceSummary);
+        auto* infoLay = new QHBoxLayout(infoCard);
+        infoLay->setContentsMargins(8, 4, 5, 4);
+        infoLay->setSpacing(6);
+        auto* subLbl = new QLabel(sourceSummary, infoCard);
+        subLbl->setObjectName(QStringLiteral("Muted"));
+        subLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        subLbl->setWordWrap(true);
+        infoLay->addWidget(subLbl, 1);
+        pageLay->addWidget(infoCard);
+    };
+
+    auto makePage = [&](const QString& tabTitle, QVBoxLayout*& outLay, QWidget*& outContent) {
+        auto* scroll = new QScrollArea(stack);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        outContent = new QWidget(scroll);
+        outLay = new QVBoxLayout(outContent);
+        outLay->setContentsMargins(5, 5, 5, 9);
+        outLay->setSpacing(6);
+        scroll->setWidget(outContent);
+        const int idx = stack->addWidget(scroll);
+        auto* btn = new QToolButton(navStrip);
+        btn->setObjectName(QStringLiteral("NavBarButton"));
+        btn->setText(tabTitle);
+        btn->setCheckable(true);
+        btn->setAutoExclusive(true);
+        connect(btn, &QToolButton::clicked, stack, [stack, idx] { stack->setCurrentIndex(idx); });
+        navLay->addWidget(btn);
+        return btn;
+    };
+
+    auto makeSectionHeader = [](QVBoxLayout* lay, QWidget* parent, const QString& text) -> QLabel* {
+        auto* lbl = new QLabel(text, parent);
+        lbl->setObjectName(QStringLiteral("GroupTitle"));
+        lay->addWidget(lbl);
+        return lbl;
+    };
+
+    auto makeCard = [](QVBoxLayout* lay, QWidget* parent, const QString& title, const QString& subtitle = QString(), const QString& searchKeys = QString()) -> QVBoxLayout* {
+        auto* card = new QFrame(parent);
+        card->setObjectName(QStringLiteral("Card"));
+        card->setProperty("hoverable", true);
+        card->setProperty("searchText", title + QLatin1Char(' ') + subtitle + QLatin1Char(' ') + searchKeys);
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(8, 6, 8, 6);
+        cl->setSpacing(6);
+        auto* t = new QLabel(title, card);
+        t->setObjectName(QStringLiteral("SectionTitle"));
+        cl->addWidget(t);
+        if (!subtitle.isEmpty()) {
+            auto* s = new QLabel(subtitle, card);
+            s->setObjectName(QStringLiteral("Muted"));
+            cl->addWidget(s);
+        }
+        auto* rows = new QVBoxLayout();
+        rows->setContentsMargins(0, 2, 0, 0);
+        rows->setSpacing(6);
+        cl->addLayout(rows);
+        lay->addWidget(card);
+        return rows;
+    };
+
+    auto addRowWithLabel = [](QVBoxLayout* rows, QWidget* parent, const QString& label, QWidget* field) {
+        auto* row = new QHBoxLayout();
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(6);
+        auto* lbl = new QLabel(label, parent);
+        lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+        row->addWidget(lbl);
+        row->addWidget(field, 1);
+        rows->addLayout(row);
+    };
+
+    auto installLocalReset = [](QWidget* target, const std::function<void()>& fn) {
+        auto* act = new QAction(QObject::tr("Reset to Default\tCtrl+Backspace"), target);
+        act->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backspace));
+        act->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        target->addAction(act);
+        QObject::connect(act, &QAction::triggered, target, [fn] { fn(); });
+        auto bindMenu = [act](QWidget* w) {
+            if (!w) return;
+            w->setContextMenuPolicy(Qt::CustomContextMenu);
+            QObject::connect(w, &QWidget::customContextMenuRequested, w, [w, act](const QPoint& pos) {
+                QMenu menu(w);
+                menu.addAction(act);
+                menu.exec(w->mapToGlobal(pos));
+            });
+        };
+        bindMenu(target);
+        for (QWidget* ch : target->findChildren<QWidget*>()) bindMenu(ch);
+    };
+
+    auto addReadOnlyField = [&](QVBoxLayout* rows, QWidget* parent, const QString& label, const QString& val) {
+        auto* le = new QLineEdit(val, parent);
+        le->setReadOnly(true);
+        addRowWithLabel(rows, parent, label, le);
+    };
+
+    auto addDragNum = [&](QVBoxLayout* rows, QWidget* parent, const QString& label, double val,
+                          double minV, double maxV, double stepV, int decimals,
+                          std::function<void(double)> onChange) {
+        auto* ed = new DragNumericEdit(parent);
+        ed->setRange(minV, maxV);
+        ed->setSingleStep(stepV);
+        ed->setDragSensitivity(stepV);
+        ed->setDecimals(decimals);
+        ed->setValue(val);
+        connect(ed, QOverload<double>::of(&QDoubleSpinBox::valueChanged), parent, [onChange = std::move(onChange), pushLive](double v) {
+            if (onChange) onChange(v);
+            pushLive();
+        });
+        installLocalReset(ed, [ed, val] { ed->setValue(val); });
+        addRowWithLabel(rows, parent, label, ed);
+    };
+
+    auto addColorPicker = [&](QVBoxLayout* rows, QWidget* parent, const QString& label, const QVector3D& rgb,
+                              std::function<void(const QVector3D&)> onChange) {
+        const QColor col = QColor::fromRgbF(
+            std::clamp(rgb.x(), 0.0f, 1.0f),
+            std::clamp(rgb.y(), 0.0f, 1.0f),
+            std::clamp(rgb.z(), 0.0f, 1.0f));
+        auto* ed = new ColorEdit(col, false, parent);
+        connect(ed, &ColorEdit::colorChanged, parent, [onChange = std::move(onChange), pushLive](const QColor& c) {
+            if (onChange) onChange(QVector3D(float(c.redF()), float(c.greenF()), float(c.blueF())));
+            pushLive();
+        });
+        installLocalReset(ed, [ed, col] { ed->setColor(col); });
+        addRowWithLabel(rows, parent, label, ed);
+    };
+
+    auto addCombo = [&](QVBoxLayout* rows, QWidget* parent, const QString& label, const QStringList& items, int curIdx,
+                        std::function<void(int)> onChange) {
+        auto* cb = new QComboBox(parent);
+        cb->addItems(items);
+        cb->setCurrentIndex(std::clamp(curIdx, 0, int(items.size()) - 1));
+        connect(cb, QOverload<int>::of(&QComboBox::currentIndexChanged), parent, [onChange = std::move(onChange), pushLive](int idx) {
+            if (onChange) onChange(idx);
+            pushLive();
+        });
+        addRowWithLabel(rows, parent, label, cb);
+    };
+
+    struct FlagSpec { QString label; bool value; std::function<void(bool)> onChange; };
+    auto addFlagsGrid = [&](QVBoxLayout* lay, QWidget* parent, const QString& title, const QVector<FlagSpec>& flags) {
+        auto* card = new QFrame(parent);
+        card->setObjectName(QStringLiteral("Card"));
+        card->setProperty("hoverable", true);
+        QString keys = title;
+        for (const auto& f : flags) keys += QLatin1Char(' ') + f.label;
+        card->setProperty("searchText", keys);
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(8, 6, 8, 6);
+        cl->setSpacing(6);
+        auto* t = new QLabel(title, card);
+        t->setObjectName(QStringLiteral("SectionTitle"));
+        cl->addWidget(t);
+        auto* grid = new QGridLayout();
+        grid->setContentsMargins(0, 2, 0, 0);
+        grid->setHorizontalSpacing(16);
+        grid->setVerticalSpacing(4);
+        for (int i = 0; i < flags.size(); ++i) {
+            auto* cb = new QCheckBox(flags[i].label, card);
+            cb->setChecked(flags[i].value);
+            if (!flags[i].value) cb->setStyleSheet(QStringLiteral("color:#9aa0aa;"));
+            auto onChg = flags[i].onChange;
+            connect(cb, &QCheckBox::toggled, card, [cb, onChg = std::move(onChg), pushLive](bool on) {
+                cb->setStyleSheet(on ? QString() : QStringLiteral("color:#9aa0aa;"));
+                if (onChg) onChg(on);
+                pushLive();
+            });
+            grid->addWidget(cb, i / 2, i % 2);
+        }
+        cl->addLayout(grid);
+        lay->addWidget(card);
+    };
+
+    auto openTexViewer = [this, texRoot](const QString& title, const QString& path, bool isCubemap) {
+        if (path.trimmed().isEmpty()) return;
+        QImage img;
+        if (isCubemap) {
+            const QVector<QImage> faces = TextureImage::loadCubemapFaces(path, texRoot);
+            if (!faces.isEmpty()) img = faces.front();
+        } else {
+            img = TextureImage::load(path, texRoot);
+        }
+        if (img.isNull()) return;
+        QDialog dlg(this);
+        dlg.setWindowTitle(tr("%1 - %2 (%3×%4)").arg(title, QFileInfo(path).fileName()).arg(img.width()).arg(img.height()));
+        dlg.resize(560, 580);
+        auto* vl = new QVBoxLayout(&dlg);
+        auto* lbl = new QLabel(&dlg);
+        lbl->setAlignment(Qt::AlignCenter);
+        lbl->setPixmap(QPixmap::fromImage(img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        vl->addWidget(lbl, 1);
+        auto* info = new QLabel(QDir::toNativeSeparators(path), &dlg);
+        info->setObjectName(QStringLiteral("Muted"));
+        info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        info->setWordWrap(true);
+        vl->addWidget(info);
+        dlg.exec();
+    };
+
+    // Texture input card matching OpenPbrInputCard: exact margins, VCenter controls, colored empty badge, 135px label column
+    auto addTextureCard = [&](QVBoxLayout* lay, QWidget* parent, const QString& title, const QString& subtitle,
+                              const QString& badgeText, const QColor& badgeColor,
+                              QString* texMember, bool isCubemap, bool startExpanded,
+                              const std::function<void(QVBoxLayout*, QWidget*)>& extraParams = {}) {
+        const QString initialPath = texMember ? *texMember : QString();
+        auto* card = new QFrame(parent);
+        card->setObjectName(QStringLiteral("Card"));
+        card->setProperty("hoverable", true);
+        card->setProperty("searchText", title + QLatin1Char(' ') + subtitle + QLatin1Char(' ') + initialPath);
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(6, 4, 6, 4);
+        cl->setSpacing(6);
+
+        auto* topRow = new QHBoxLayout();
+        topRow->setSpacing(6);
+        auto* cb = new QToolButton(card);
+        cb->setObjectName(QStringLiteral("InputToggle"));
+        cb->setCheckable(true);
+        cb->setChecked(!initialPath.isEmpty());
+        cb->setFixedSize(26, 26);
+        cb->setIcon(!initialPath.isEmpty() ? QIcon(QStringLiteral(":/check.xpm")) : QIcon());
+        cb->setIconSize(QSize(14, 14));
+        cb->setToolTip(tr("Enable or disable %1.").arg(title));
+        topRow->addWidget(cb);
+
+        auto* foldBtn = new QToolButton(card);
+        foldBtn->setObjectName(QStringLiteral("DisclosureButton"));
+        foldBtn->setCheckable(true);
+        foldBtn->setChecked(startExpanded);
+        foldBtn->setFixedSize(26, 26);
+        foldBtn->setIcon(disclosureArrowIcon(startExpanded, 14, QColor(0xc8, 0xcd, 0xd4)));
+        foldBtn->setIconSize(QSize(14, 14));
+        foldBtn->setCursor(Qt::PointingHandCursor);
+        foldButtons->append(foldBtn);
+        topRow->addWidget(foldBtn);
+
+        // Clickable 46x26 thumbnail preview button (exact OpenPbrInputCard dimensions + colored badge)
+        auto* thumb = new QToolButton(card);
+        thumb->setObjectName(QStringLiteral("InputPreviewButton"));
+        thumb->setFixedSize(46, 26);
+        thumb->setIconSize(QSize(44, 24));
+        thumb->setCursor(Qt::PointingHandCursor);
+        thumb->setToolTip(tr("Click to inspect texture"));
+        topRow->addWidget(thumb);
+
+        auto* titleCol = new QVBoxLayout();
+        titleCol->setContentsMargins(2, 0, 0, 0);
+        titleCol->setSpacing(0);
+        auto* tLbl = new QLabel(title, card);
+        tLbl->setObjectName(QStringLiteral("SectionTitle"));
+        tLbl->setEnabled(!initialPath.isEmpty());
+        auto* sLbl = new QLabel(subtitle, card);
+        sLbl->setObjectName(QStringLiteral("Muted"));
+        titleCol->addWidget(tLbl);
+        titleCol->addWidget(sLbl);
+        topRow->addLayout(titleCol, 1);
+
+        auto* cardMenuBtn = new QToolButton(card);
+        cardMenuBtn->setObjectName(QStringLiteral("CardMenuButton"));
+        cardMenuBtn->setFixedSize(26, 26);
+        cardMenuBtn->setText(QStringLiteral("…"));
+        auto* cardMenu = new QMenu(cardMenuBtn);
+        QAction* actInspect = cardMenu->addAction(tr("Inspect Texture…"));
+        QAction* actCopyPath = cardMenu->addAction(tr("Copy Texture Path"));
+        QAction* actReveal = cardMenu->addAction(tr("Show in Explorer"));
+        connect(cardMenuBtn, &QToolButton::clicked, cardMenuBtn, [cardMenuBtn, cardMenu] {
+            cardMenu->exec(cardMenuBtn->mapToGlobal(QPoint(0, cardMenuBtn->height())));
+        });
+        topRow->addWidget(cardMenuBtn, 0, Qt::AlignVCenter);
+        cl->addLayout(topRow);
+
+        auto* body = new QWidget(card);
+        auto* bodyLay = new QVBoxLayout(body);
+        bodyLay->setContentsMargins(64, 2, 0, 2);
+        bodyLay->setSpacing(6);
+
+        auto* pathRow = new QHBoxLayout();
+        pathRow->setContentsMargins(0, 0, 0, 0);
+        pathRow->setSpacing(6);
+        auto* pathEdit = new QLineEdit(body);
+        pathEdit->setPlaceholderText(QStringLiteral("<no texture>"));
+        pathEdit->setText(initialPath);
+        auto* browseBtn = new QPushButton(tr("Browse…"), body);
+        auto* clearBtn = new QPushButton(tr("Clear"), body);
+        pathRow->addWidget(pathEdit, 1);
+        pathRow->addWidget(browseBtn);
+        pathRow->addWidget(clearBtn);
+        bodyLay->addLayout(pathRow);
+
+        auto* metaLbl = new QLabel(body);
+        metaLbl->setObjectName(QStringLiteral("Muted"));
+        bodyLay->addWidget(metaLbl);
+
+        auto savedPath = std::make_shared<QString>(initialPath);
+        const QString badgeStyle = QStringLiteral(
+            "QToolButton { background: %1; color: white; font-weight: 600; border: 1px solid rgba(255, 255, 255, 28); border-radius: 3px; padding: 0px; }"
+            "QToolButton:hover { border: 1px solid #a8b2c2; }"
+            "QToolButton:pressed { border: 1px solid #d0d8e4; }").arg(badgeColor.name());
+        auto refreshThumbAndMeta = [thumb, metaLbl, tLbl, texRoot, isCubemap, badgeText, badgeStyle, actInspect, actCopyPath, actReveal](const QString& p) {
+            actInspect->setEnabled(!p.trimmed().isEmpty());
+            actCopyPath->setEnabled(!p.trimmed().isEmpty());
+            actReveal->setEnabled(!p.trimmed().isEmpty() && QFileInfo::exists(p));
+            tLbl->setEnabled(!p.trimmed().isEmpty());
+            if (p.trimmed().isEmpty()) {
+                thumb->setIcon(QIcon());
+                thumb->setText(badgeText);
+                thumb->setStyleSheet(badgeStyle);
+                metaLbl->setText(QString());
+                metaLbl->hide();
+                return;
+            }
+            QImage img;
+            if (isCubemap) {
+                const QVector<QImage> faces = TextureImage::loadCubemapFaces(p, texRoot);
+                if (!faces.isEmpty()) img = faces.front();
+            } else {
+                img = TextureImage::load(p, texRoot);
+            }
+            if (!img.isNull()) {
+                thumb->setText(QString());
+                thumb->setIcon(QIcon(QPixmap::fromImage(img.scaled(44, 24, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation))));
+                thumb->setStyleSheet(badgeStyle);
+                metaLbl->setStyleSheet(QString());
+                metaLbl->setText(isCubemap
+                    ? tr("%1×%2 × 6 faces - Cubemap DDS").arg(img.width()).arg(img.height())
+                    : tr("%1×%2 - %3").arg(img.width()).arg(img.height()).arg(QFileInfo(p).suffix().toUpper()));
+                metaLbl->show();
+            } else {
+                thumb->setIcon(QIcon());
+                thumb->setText(QStringLiteral("!"));
+                thumb->setStyleSheet(QStringLiteral(
+                    "QToolButton { background:#3d1f24; color:#ff8484; border:1px solid #8a3a3e; border-radius:3px; font-weight:700; }"
+                    "QToolButton:hover { border-color:#ff8484; }"));
+                metaLbl->setStyleSheet(QStringLiteral("color:#ff8484;"));
+                metaLbl->setText(tr("Missing texture (not found in Sources or Fallout 4 BA2s)"));
+                metaLbl->show();
+            }
+        };
+        refreshThumbAndMeta(initialPath);
+
+        auto applyPath = [texMember, savedPath, pathEdit, cb, refreshThumbAndMeta, pushLive](const QString& newPath) {
+            if (texMember) *texMember = newPath;
+            if (!newPath.trimmed().isEmpty()) *savedPath = newPath;
+            {
+                QSignalBlocker b1(pathEdit), b2(cb);
+                pathEdit->setText(newPath);
+                const bool on = !newPath.trimmed().isEmpty();
+                cb->setChecked(on);
+                cb->setIcon(on ? QIcon(QStringLiteral(":/check.xpm")) : QIcon());
+            }
+            refreshThumbAndMeta(newPath);
+            pushLive();
+        };
+
+        connect(thumb, &QToolButton::clicked, card, [openTexViewer, title, pathEdit, isCubemap] {
+            openTexViewer(title, pathEdit->text().trimmed(), isCubemap);
+        });
+        connect(actInspect, &QAction::triggered, card, [openTexViewer, title, pathEdit, isCubemap] {
+            openTexViewer(title, pathEdit->text().trimmed(), isCubemap);
+        });
+        connect(actCopyPath, &QAction::triggered, card, [pathEdit] {
+            QApplication::clipboard()->setText(pathEdit->text().trimmed());
+        });
+        connect(actReveal, &QAction::triggered, card, [pathEdit] {
+            const QString p = pathEdit->text().trimmed();
+            if (QFileInfo::exists(p)) {
+#ifdef Q_OS_WIN
+                QProcess::startDetached(QStringLiteral("explorer.exe"), {QStringLiteral("/select,") + QDir::toNativeSeparators(p)});
+#endif
+            }
+        });
+        connect(pathEdit, &QLineEdit::editingFinished, card, [pathEdit, applyPath] {
+            applyPath(pathEdit->text().trimmed());
+        });
+        connect(browseBtn, &QPushButton::clicked, card, [this, title, texRoot, applyPath] {
+            const QString chosen = QFileDialog::getOpenFileName(this, tr("Select %1 Texture").arg(title),
+                texRoot.isEmpty() ? m_recentDirectory : texRoot,
+                tr("Textures (*.dds *.png *.tga *.jpg *.jpeg *.tif *.tiff);;All Files (*.*)"));
+            if (!chosen.isEmpty()) applyPath(QDir::cleanPath(chosen));
+        });
+        connect(clearBtn, &QPushButton::clicked, card, [applyPath] { applyPath(QString()); });
+        connect(cb, &QToolButton::toggled, card, [savedPath, applyPath](bool on) {
+            applyPath(on ? *savedPath : QString());
+        });
+
+        if (extraParams) {
+            extraParams(bodyLay, body);
+        }
+        body->setVisible(startExpanded);
+        connect(foldBtn, &QToolButton::toggled, body, [body, foldBtn](bool open) {
+            body->setVisible(open);
+            foldBtn->setIcon(disclosureArrowIcon(open, 14, QColor(0xc8, 0xcd, 0xd4)));
+        });
+        cl->addWidget(body);
+        lay->addWidget(card);
+        if (initialPath.isEmpty()) inactiveWidgets->append(card);
+    };
+
+    // ---- Tab 1: General ----
+    QVBoxLayout* genLay = nullptr; QWidget* genContent = nullptr;
+    QToolButton* genBtn = makePage(tr("General"), genLay, genContent);
+    {
+        addHeaderBarsToPage(genLay, genContent, QFileInfo(displayPath).fileName(), false);
+        auto* uvForm = makeCard(genLay, genContent, tr("UV Transform"), tr("Texture tiling, scale, and offset"), tr("uScale vScale uOffset vOffset"));
+        addDragNum(uvForm, genContent, tr("U Scale"), liveMat->uScale, -100.0, 100.0, 0.01, 4, [liveMat](double v) { liveMat->uScale = float(v); });
+        addDragNum(uvForm, genContent, tr("V Scale"), liveMat->vScale, -100.0, 100.0, 0.01, 4, [liveMat](double v) { liveMat->vScale = float(v); });
+        addDragNum(uvForm, genContent, tr("U Offset"), liveMat->uOffset, -100.0, 100.0, 0.01, 4, [liveMat](double v) { liveMat->uOffset = float(v); });
+        addDragNum(uvForm, genContent, tr("V Offset"), liveMat->vOffset, -100.0, 100.0, 0.01, 4, [liveMat](double v) { liveMat->vOffset = float(v); });
+
+        auto* alphaForm = makeCard(genLay, genContent, tr("Alpha & Blending"), tr("Transparency, alpha test, and depth behavior"), tr("alpha blend opacity threshold"));
+        const int blendIdx = (liveMat->blendMode == Bgsm::AlphaBlendMode::Standard) ? 1
+            : (liveMat->blendMode == Bgsm::AlphaBlendMode::Additive) ? 2
+            : (liveMat->blendMode == Bgsm::AlphaBlendMode::Multiplicative) ? 3 : 0;
+        addCombo(alphaForm, genContent, tr("Blend Mode"), {tr("None (Opaque)"), tr("Standard"), tr("Additive"), tr("Multiplicative")}, blendIdx,
+            [liveMat](int idx) {
+                liveMat->blendMode = (idx == 1) ? Bgsm::AlphaBlendMode::Standard
+                    : (idx == 2) ? Bgsm::AlphaBlendMode::Additive
+                    : (idx == 3) ? Bgsm::AlphaBlendMode::Multiplicative : Bgsm::AlphaBlendMode::None;
+            });
+        addDragNum(alphaForm, genContent, tr("Alpha"), liveMat->alpha, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->alpha = float(v); });
+        addDragNum(alphaForm, genContent, tr("Alpha Test Ref"), liveMat->alphaTestRef, 0.0, 255.0, 1.0, 0, [liveMat](double v) { liveMat->alphaTestRef = quint8(std::clamp(int(std::lround(v)), 0, 255)); });
+        addReadOnlyField(alphaForm, genContent, tr("Mask Writes"), QString::number(liveMat->maskWrites));
+
+        addFlagsGrid(genLay, genContent, tr("Rendering Flags"), {
+            {tr("Tile U"), liveMat->tileU, [liveMat](bool b) { liveMat->tileU = b; }},
+            {tr("Tile V"), liveMat->tileV, [liveMat](bool b) { liveMat->tileV = b; }},
+            {tr("Alpha Test"), liveMat->alphaTest, [liveMat](bool b) { liveMat->alphaTest = b; }},
+            {tr("Two Sided"), liveMat->twoSided, [liveMat](bool b) { liveMat->twoSided = b; }},
+            {tr("Z-Buffer Write"), liveMat->zBufferWrite, [liveMat](bool b) { liveMat->zBufferWrite = b; }},
+            {tr("Z-Buffer Test"), liveMat->zBufferTest, [liveMat](bool b) { liveMat->zBufferTest = b; }},
+            {tr("Environment Mapping"), liveMat->environmentMapping, [liveMat](bool b) { liveMat->environmentMapping = b; }},
+            {tr("Screen Space Reflections"), liveMat->screenSpaceReflections, [liveMat](bool b) { liveMat->screenSpaceReflections = b; }},
+            {tr("Wetness Control SSR"), liveMat->wetnessControlScreenSpaceReflections, [liveMat](bool b) { liveMat->wetnessControlScreenSpaceReflections = b; }},
+            {tr("Decal"), liveMat->decal, [liveMat](bool b) { liveMat->decal = b; }},
+            {tr("Decal No Fade"), liveMat->decalNoFade, [liveMat](bool b) { liveMat->decalNoFade = b; }},
+            {tr("Non Occluder"), liveMat->nonOccluder, [liveMat](bool b) { liveMat->nonOccluder = b; }},
+            {tr("Refraction"), liveMat->refraction, [liveMat](bool b) { liveMat->refraction = b; }},
+            {tr("Refraction Falloff"), liveMat->refractionFalloff, [liveMat](bool b) { liveMat->refractionFalloff = b; }},
+            {tr("Depth Bias"), liveMat->depthBias, [liveMat](bool b) { liveMat->depthBias = b; }},
+            {tr("Grayscale to Palette"), liveMat->grayscaleToPaletteColor, [liveMat](bool b) { liveMat->grayscaleToPaletteColor = b; }},
+        });
+        auto* refForm = makeCard(genLay, genContent, tr("Refraction"), QString(), tr("refractionPower"));
+        addDragNum(refForm, genContent, tr("Refraction Power"), liveMat->refractionPower, 0.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->refractionPower = float(v); });
+        genLay->addStretch(1);
+    }
+
+    // ---- Tab 2: Material / Effect ----
+    QVBoxLayout* matLay = nullptr; QWidget* matContent = nullptr;
+    QToolButton* matBtn = makePage((liveMat->kind == Bgsm::Kind::Bgsm) ? tr("Material") : tr("Effect"), matLay, matContent);
+    addHeaderBarsToPage(matLay, matContent, QFileInfo(displayPath).fileName(), true);
+    if (liveMat->kind == Bgsm::Kind::Bgsm) {
+        struct TexSpec { QString title, sub, badge; QColor badgeCol; QString* ptr; bool cube; std::function<void(QVBoxLayout*, QWidget*)> extra; };
+        QVector<TexSpec> specs;
+        specs.push_back({tr("Diffuse"), tr("sRGB albedo & opacity - sDiffuseTexture"), QStringLiteral("D"), QColor(74, 126, 179), &liveMat->diffuseTexture, false, {}});
+        if (isSourceFormat) {
+            specs.push_back({tr("Opacity (Source)"), tr("Unpacked alpha mask - packs into _d.dds A"), QStringLiteral("A"), QColor(120, 128, 140), &liveMat->opacitySource, false, {}});
+        }
+        specs.push_back({tr("Normal"), tr("Tangent-space normal map - sNormalTexture"), QStringLiteral("N"), QColor(110, 118, 198), &liveMat->normalTexture, false,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addCombo(f, p, tr("Normal Space"), {tr("Tangent Space"), tr("Model Space")}, liveMat->modelSpaceNormals ? 1 : 0,
+                    [liveMat](int idx) { liveMat->modelSpaceNormals = (idx == 1); });
+            }});
+        if (isSourceFormat) {
+            specs.push_back({tr("Smoothness (Source)"), tr("Unpacked smoothness [0..1] - packs into _s.dds R"), QStringLiteral("SM"), QColor(110, 152, 124), &liveMat->smoothnessSource, false, {}});
+            specs.push_back({tr("Specular Mask (Source)"), tr("Unpacked specular mask [0..1] - packs into _s.dds G"), QStringLiteral("SP"), QColor(142, 146, 108), &liveMat->specularMaskSource, false, {}});
+        }
+        specs.push_back({tr("Smooth Spec"), tr("R = Smoothness, G = Specular Mask - sSmoothSpecTexture"), QStringLiteral("S"), QColor(126, 148, 112), &liveMat->smoothSpecTexture, false,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addColorPicker(f, p, tr("Specular Color"), liveMat->specularColor, [liveMat](const QVector3D& c) { liveMat->specularColor = c; });
+                addDragNum(f, p, tr("Specular Multiplier"), liveMat->specularMult, 0.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->specularMult = float(v); });
+                addDragNum(f, p, tr("Smoothness"), liveMat->smoothness, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->smoothness = float(v); });
+                addDragNum(f, p, tr("Fresnel Power"), liveMat->fresnelPower, 0.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->fresnelPower = float(v); });
+            }});
+        specs.push_back({tr("Environment"), tr("Reflection cubemap - sEnvmapTexture"), QStringLiteral("ENV"), QColor(92, 134, 166), &liveMat->envmapTexture, true,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addDragNum(f, p, tr("Envmap Mask Scale"), liveMat->environmentMappingMaskScale, 0.0, 10.0, 0.05, 4, [liveMat](double v) { liveMat->environmentMappingMaskScale = float(v); });
+            }});
+        specs.push_back({tr("Glow"), tr("Emissive color map - sGlowTexture"), QStringLiteral("G"), QColor(176, 118, 72), &liveMat->glowTexture, false,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addColorPicker(f, p, tr("Emittance Color"), liveMat->emittanceColor, [liveMat](const QVector3D& c) { liveMat->emittanceColor = c; });
+                addDragNum(f, p, tr("Emittance Multiplier"), liveMat->emittanceMult, 0.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->emittanceMult = float(v); });
+            }});
+        specs.push_back({tr("Greyscale"), tr("Palette lookup texture - sGreyscaleTexture"), QStringLiteral("GS"), QColor(112, 118, 128), &liveMat->greyscaleTexture, false,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addDragNum(f, p, tr("Grayscale Palette Scale"), liveMat->grayscaleToPaletteScale, 0.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->grayscaleToPaletteScale = float(v); });
+            }});
+        specs.push_back({tr("Inner Layer"), tr("Subsurface / inner layer - sInnerLayerTexture"), QStringLiteral("IL"), QColor(156, 98, 112), &liveMat->innerLayerTexture, false, {}});
+        specs.push_back({tr("Wrinkles"), tr("Wrinkle normal map - sWrinklesTexture"), QStringLiteral("W"), QColor(122, 112, 172), &liveMat->wrinklesTexture, false, {}});
+        specs.push_back({tr("Displacement"), tr("Tessellation height map - sDisplacementTexture"), QStringLiteral("H"), QColor(118, 134, 148), &liveMat->displacementTexture, false,
+            [&](QVBoxLayout* f, QWidget* p) {
+                addDragNum(f, p, tr("Displacement Bias"), liveMat->displacementTextureBias, -10.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->displacementTextureBias = float(v); });
+                addDragNum(f, p, tr("Displacement Scale"), liveMat->displacementTextureScale, 0.0, 100.0, 0.1, 4, [liveMat](double v) { liveMat->displacementTextureScale = float(v); });
+                addDragNum(f, p, tr("Tessellation PN Scale"), liveMat->tessellationPnScale, 0.0, 10.0, 0.05, 4, [liveMat](double v) { liveMat->tessellationPnScale = float(v); });
+                addDragNum(f, p, tr("Tessellation Base Factor"), liveMat->tessellationBaseFactor, 0.0, 64.0, 0.1, 4, [liveMat](double v) { liveMat->tessellationBaseFactor = float(v); });
+                addDragNum(f, p, tr("Tessellation Fade Distance"), liveMat->tessellationFadeDistance, 0.0, 10000.0, 1.0, 2, [liveMat](double v) { liveMat->tessellationFadeDistance = float(v); });
+            }});
+
+        makeSectionHeader(matLay, matContent, tr("ACTIVE TEXTURES"));
+        int activeCount = 0;
+        for (const auto& s : specs) {
+            if (!s.ptr->isEmpty()) {
+                addTextureCard(matLay, matContent, s.title, s.sub, s.badge, s.badgeCol, s.ptr, s.cube, true, s.extra);
+                ++activeCount;
+            }
+        }
+        if (activeCount == 0) {
+            auto* noneLbl = new QLabel(tr("No texture maps referenced."), matContent);
+            noneLbl->setObjectName(QStringLiteral("Muted"));
+            matLay->addWidget(noneLbl);
+        }
+
+        bool anyInactive = false;
+        for (const auto& s : specs) if (s.ptr->isEmpty()) { anyInactive = true; break; }
+        if (anyInactive) {
+            QLabel* inactHdr = makeSectionHeader(matLay, matContent, tr("INACTIVE TEXTURES"));
+            inactiveWidgets->append(inactHdr);
+            for (const auto& s : specs) {
+                if (s.ptr->isEmpty())
+                    addTextureCard(matLay, matContent, s.title, s.sub, s.badge, s.badgeCol, s.ptr, s.cube, false, s.extra);
+            }
+        }
+
+        makeSectionHeader(matLay, matContent, tr("SHADING & SURFACE FLAGS"));
+        addFlagsGrid(matLay, matContent, tr("Material Flags"), {
+            {tr("Specular Enabled"), liveMat->specularEnabled, [liveMat](bool b) { liveMat->specularEnabled = b; }},
+            {tr("Emit Enabled"), liveMat->emitEnabled, [liveMat](bool b) { liveMat->emitEnabled = b; }},
+            {tr("Glowmap"), liveMat->glowmap, [liveMat](bool b) { liveMat->glowmap = b; }},
+            {tr("External Emittance"), liveMat->externalEmittance, [liveMat](bool b) { liveMat->externalEmittance = b; }},
+            {tr("Rim Lighting"), liveMat->rimLighting, [liveMat](bool b) { liveMat->rimLighting = b; }},
+            {tr("Subsurface Lighting"), liveMat->subsurfaceLighting, [liveMat](bool b) { liveMat->subsurfaceLighting = b; }},
+            {tr("Aniso Lighting"), liveMat->anisoLighting, [liveMat](bool b) { liveMat->anisoLighting = b; }},
+            {tr("Back Lighting"), liveMat->backLighting, [liveMat](bool b) { liveMat->backLighting = b; }},
+            {tr("Model Space Normals"), liveMat->modelSpaceNormals, [liveMat](bool b) { liveMat->modelSpaceNormals = b; }},
+            {tr("Enable Editor Alpha Ref"), liveMat->enableEditorAlphaRef, [liveMat](bool b) { liveMat->enableEditorAlphaRef = b; }},
+            {tr("Skew Specular Alpha"), liveMat->skewSpecularAlpha, [liveMat](bool b) { liveMat->skewSpecularAlpha = b; }},
+            {tr("Receive Shadows"), liveMat->receiveShadows, [liveMat](bool b) { liveMat->receiveShadows = b; }},
+            {tr("Cast Shadows"), liveMat->castShadows, [liveMat](bool b) { liveMat->castShadows = b; }},
+            {tr("Dissolve Fade"), liveMat->dissolveFade, [liveMat](bool b) { liveMat->dissolveFade = b; }},
+            {tr("Assume Shadowmask"), liveMat->assumeShadowmask, [liveMat](bool b) { liveMat->assumeShadowmask = b; }},
+            {tr("Envmap Window"), liveMat->environmentMappingWindow, [liveMat](bool b) { liveMat->environmentMappingWindow = b; }},
+            {tr("Envmap Eye"), liveMat->environmentMappingEye, [liveMat](bool b) { liveMat->environmentMappingEye = b; }},
+            {tr("Hair"), liveMat->hair, [liveMat](bool b) { liveMat->hair = b; }},
+            {tr("Tree"), liveMat->tree, [liveMat](bool b) { liveMat->tree = b; }},
+            {tr("Facegen"), liveMat->facegen, [liveMat](bool b) { liveMat->facegen = b; }},
+            {tr("Skin Tint"), liveMat->skinTint, [liveMat](bool b) { liveMat->skinTint = b; }},
+            {tr("Tessellate"), liveMat->tessellate, [liveMat](bool b) { liveMat->tessellate = b; }},
+            {tr("Hide Secret"), liveMat->hideSecret, [liveMat](bool b) { liveMat->hideSecret = b; }},
+        });
+
+        auto* lightForm = makeCard(matLay, matContent, tr("Lighting & Wetness"), tr("Rim, subsurface, and wetness overrides"), tr("rim backlight subsurface wetness root"));
+        if (!liveMat->rootMaterialPath.isEmpty())
+            addReadOnlyField(lightForm, matContent, tr("Root Material"), liveMat->rootMaterialPath);
+        addDragNum(lightForm, matContent, tr("Rim Power"), liveMat->rimPower, 0.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->rimPower = float(v); });
+        addDragNum(lightForm, matContent, tr("Backlight Power"), liveMat->backLightPower, 0.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->backLightPower = float(v); });
+        addDragNum(lightForm, matContent, tr("Subsurface Rolloff"), liveMat->subsurfaceLightingRolloff, 0.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->subsurfaceLightingRolloff = float(v); });
+        if (liveMat->hair)
+            addColorPicker(lightForm, matContent, tr("Hair Tint"), liveMat->hairTintColor, [liveMat](const QVector3D& c) { liveMat->hairTintColor = c; });
+        addDragNum(lightForm, matContent, tr("Wetness Spec Scale"), liveMat->wetnessSpecScale, -1.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->wetnessSpecScale = float(v); });
+        addDragNum(lightForm, matContent, tr("Wetness Spec Power Scale"), liveMat->wetnessSpecPowerScale, -1.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->wetnessSpecPowerScale = float(v); });
+        addDragNum(lightForm, matContent, tr("Wetness Spec Minvar"), liveMat->wetnessSpecMinvar, -1.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->wetnessSpecMinvar = float(v); });
+        addDragNum(lightForm, matContent, tr("Wetness Envmap Scale"), liveMat->wetnessEnvMapScale, -1.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->wetnessEnvMapScale = float(v); });
+        addDragNum(lightForm, matContent, tr("Wetness Fresnel Power"), liveMat->wetnessFresnelPower, -1.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->wetnessFresnelPower = float(v); });
+        addDragNum(lightForm, matContent, tr("Wetness Metalness"), liveMat->wetnessMetalness, -1.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->wetnessMetalness = float(v); });
+        matLay->addStretch(1);
+    } else {
+        makeSectionHeader(matLay, matContent, tr("ACTIVE TEXTURES"));
+        struct TexSpec { QString title, sub, badge; QColor badgeCol; QString* ptr; bool cube; };
+        QVector<TexSpec> specs{
+            {tr("Base"), tr("Effect base texture - sBaseTexture"), QStringLiteral("B"), QColor(74, 126, 179), &liveMat->baseTexture, false},
+        };
+        if (isSourceFormat) {
+            specs.push_back({tr("Opacity (Source)"), tr("Unpacked alpha mask - packs into Base _d.dds A"), QStringLiteral("A"), QColor(120, 128, 140), &liveMat->opacitySource, false});
+        }
+        specs.push_back({tr("Normal"), tr("Normal map - sNormalTexture"), QStringLiteral("N"), QColor(110, 118, 198), &liveMat->normalTexture, false});
+        specs.push_back({tr("Environment"), tr("Reflection cubemap - sEnvmapTexture"), QStringLiteral("ENV"), QColor(92, 134, 166), &liveMat->envmapTexture, true});
+        specs.push_back({tr("Envmap Mask"), tr("Environment reflection mask - sEnvmapMaskTexture"), QStringLiteral("EM"), QColor(115, 130, 148), &liveMat->envmapMaskTexture, false});
+        specs.push_back({tr("Grayscale"), tr("Palette lookup - sGreyscaleTexture"), QStringLiteral("GS"), QColor(112, 118, 128), &liveMat->greyscaleTexture, false});
+        for (const auto& s : specs) {
+            if (!s.ptr->isEmpty()) addTextureCard(matLay, matContent, s.title, s.sub, s.badge, s.badgeCol, s.ptr, s.cube, true);
+        }
+        bool anyInactive = false;
+        for (const auto& s : specs) if (s.ptr->isEmpty()) { anyInactive = true; break; }
+        if (anyInactive) {
+            QLabel* inactHdr = makeSectionHeader(matLay, matContent, tr("INACTIVE TEXTURES"));
+            inactiveWidgets->append(inactHdr);
+            for (const auto& s : specs) {
+                if (s.ptr->isEmpty()) addTextureCard(matLay, matContent, s.title, s.sub, s.badge, s.badgeCol, s.ptr, s.cube, false);
+            }
+        }
+        makeSectionHeader(matLay, matContent, tr("EFFECT PARAMETERS"));
+        auto* efForm = makeCard(matLay, matContent, tr("Color & Falloff"), QString(), tr("baseColor falloff soft lighting"));
+        addColorPicker(efForm, matContent, tr("Base Color"), liveMat->baseColor, [liveMat](const QVector3D& c) { liveMat->baseColor = c; });
+        addDragNum(efForm, matContent, tr("Base Color Scale"), liveMat->baseColorScale, 0.0, 20.0, 0.05, 4, [liveMat](double v) { liveMat->baseColorScale = float(v); });
+        addDragNum(efForm, matContent, tr("Falloff Start Angle"), liveMat->falloffStartAngle, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->falloffStartAngle = float(v); });
+        addDragNum(efForm, matContent, tr("Falloff Stop Angle"), liveMat->falloffStopAngle, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->falloffStopAngle = float(v); });
+        addDragNum(efForm, matContent, tr("Falloff Start Opacity"), liveMat->falloffStartOpacity, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->falloffStartOpacity = float(v); });
+        addDragNum(efForm, matContent, tr("Falloff Stop Opacity"), liveMat->falloffStopOpacity, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->falloffStopOpacity = float(v); });
+        addDragNum(efForm, matContent, tr("Soft Depth"), liveMat->softDepth, 0.0, 1000.0, 1.0, 2, [liveMat](double v) { liveMat->softDepth = float(v); });
+        addDragNum(efForm, matContent, tr("Lighting Influence"), liveMat->lightingInfluence, 0.0, 1.0, 0.01, 4, [liveMat](double v) { liveMat->lightingInfluence = float(v); });
+        addDragNum(efForm, matContent, tr("Envmap Min LOD"), liveMat->envmapMinLOD, 0.0, 16.0, 1.0, 0, [liveMat](double v) { liveMat->envmapMinLOD = quint8(std::clamp(int(std::lround(v)), 0, 16)); });
+        addFlagsGrid(matLay, matContent, tr("Effect Flags"), {
+            {tr("Blood Enabled"), liveMat->bloodEnabled, [liveMat](bool b) { liveMat->bloodEnabled = b; }},
+            {tr("Effect Lighting Enabled"), liveMat->effectLightingEnabled, [liveMat](bool b) { liveMat->effectLightingEnabled = b; }},
+            {tr("Falloff Enabled"), liveMat->falloffEnabled, [liveMat](bool b) { liveMat->falloffEnabled = b; }},
+            {tr("Falloff Color Enabled"), liveMat->falloffColorEnabled, [liveMat](bool b) { liveMat->falloffColorEnabled = b; }},
+            {tr("Grayscale to Palette Alpha"), liveMat->grayscaleToPaletteAlpha, [liveMat](bool b) { liveMat->grayscaleToPaletteAlpha = b; }},
+            {tr("Soft Enabled"), liveMat->softEnabled, [liveMat](bool b) { liveMat->softEnabled = b; }},
+        });
+        matLay->addStretch(1);
+    }
+
+    navLay->addStretch(1);
+    matBtn->setChecked(true);
+    stack->setCurrentIndex(1);
+    Q_UNUSED(genBtn);
+
+    outer->addWidget(new TabbedPaneHost(navStrip, tabPane, m_legacyBgsmView), 1);
+    if (m_search && !m_search->text().trimmed().isEmpty())
+        filterCurrentPage(m_search->text());
 }
 
 void MainWindow::updateRecentDirectory(const QString& fileName)
@@ -3646,6 +5115,8 @@ bool confirmCompileSafetyWarnings(QWidget* parent,
     if (!currentSrcPath.isEmpty()) addRoot(QFileInfo(currentSrcPath).absolutePath());
     addRoot(browserRoot);
     QSettings settings;
+    for (const QString& ws : settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList())
+        addRoot(ws);
     for (const QString& mf : settings.value(QStringLiteral("Compile/modFolders")).toStringList())
         addRoot(mf);
     for (const QString& tf : settings.value(QStringLiteral("TextureSources/modFolders")).toStringList()) {
@@ -3653,6 +5124,15 @@ bool confirmCompileSafetyWarnings(QWidget* parent,
         if (d.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0)
             d.cdUp();
         addRoot(d.absolutePath());
+    }
+    {
+        const QString gameData = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString();
+        if (!gameData.trimmed().isEmpty()) {
+            QDir d(gameData);
+            if (d.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0)
+                d.cdUp();
+            addRoot(d.absolutePath());
+        }
     }
 
     QSet<QString> visitedSrc;
@@ -3793,6 +5273,10 @@ bool confirmCompileSafetyWarnings(QWidget* parent,
 
 void MainWindow::showCompileDialog()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm && m_activeLegacyMat) {
+        compileLegacyMaterial(true);
+        return;
+    }
     if (isCompiledReadOnly()) {
         decompileToSourceDialog();
         return;
@@ -4282,6 +5766,10 @@ void MainWindow::showCompileDialog()
 
 void MainWindow::quickRecompile()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm && m_activeLegacyMat) {
+        compileLegacyMaterial(false);
+        return;
+    }
     if (isCompiledReadOnly()) {
         decompileToSourceDialog();
         return;
@@ -4361,6 +5849,10 @@ void MainWindow::quickRecompile()
 
 void MainWindow::decompileToSourceDialog()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm && m_activeLegacyMat) {
+        decompileLegacyMaterial();
+        return;
+    }
     const QString outDir = QFileDialog::getExistingDirectory(this,
         tr("Choose working folder for unpacked PNGs & .pbrmsrc"), m_recentDirectory);
     if (outDir.isEmpty())
@@ -4385,5 +5877,112 @@ void MainWindow::decompileToSourceDialog()
             tr("Unpacked %1 lossless PNG map(s) and created:\n%2\n\nOpen this .pbrmsrc in a new tab now?").arg(extracted).arg(srcPath),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
         openFile(srcPath);
+    }
+}
+
+void MainWindow::compileLegacyMaterial(bool askOutputPath)
+{
+    if (!m_activeLegacyMat) return;
+    const bool isBgem = (m_activeLegacyMat->kind == Bgsm::Kind::Bgem);
+    const QString binExt = isBgem ? QStringLiteral(".bgem") : QStringLiteral(".bgsm");
+    const QString srcExt = isBgem ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
+
+    QString outPath = askOutputPath ? QString() : m_activeLegacyMat->compiledOutputPath;
+    if (outPath.isEmpty()) {
+        QString startDir = m_recentDirectory;
+        QString baseName = QStringLiteral("Material");
+        if (!m_activeLegacyPath.isEmpty()
+            && !m_activeLegacyPath.startsWith(QStringLiteral("untitled:"))
+            && !m_activeLegacyPath.startsWith(QStringLiteral("ba2://"))) {
+            const QFileInfo fi(m_activeLegacyPath);
+            startDir = fi.absolutePath();
+            if (!fi.completeBaseName().isEmpty()) baseName = fi.completeBaseName();
+        } else if (!m_browserRoot.isEmpty()) {
+            startDir = m_browserRoot;
+        }
+        outPath = QFileDialog::getSaveFileName(this,
+            tr("Compile Fallout 4 %1 Material").arg(binExt),
+            QDir(startDir).filePath(baseName + binExt),
+            isBgem ? tr("Fallout 4 Effect Material (*.bgem);;All Files (*.*)")
+                   : tr("Fallout 4 Material (*.bgsm);;All Files (*.*)"));
+        if (outPath.isEmpty()) return;
+    }
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    int ddsCount = 0;
+    QString err;
+    const QString texRoot = m_activeLegacyTexRoot.isEmpty() ? m_textureRoot : m_activeLegacyTexRoot;
+    const bool ok = Bgsm::compileToBinary(*m_activeLegacyMat, m_activeLegacyPath, outPath, texRoot, &ddsCount, &err);
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        QMessageBox::critical(this, tr("Compile %1 failed").arg(binExt), err);
+        return;
+    }
+
+    m_activeLegacyMat->compiledOutputPath = QDir::cleanPath(outPath);
+    // Persist updated compiledOutputPath back into the .bgsmsrc / .bgemsrc file if saved on disk
+    if (!m_activeLegacyPath.isEmpty()
+        && !m_activeLegacyPath.startsWith(QStringLiteral("untitled:"))
+        && !m_activeLegacyPath.startsWith(QStringLiteral("ba2://"))
+        && m_activeLegacyPath.endsWith(srcExt, Qt::CaseInsensitive)) {
+        QFile f(m_activeLegacyPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(Bgsm::writeJson(*m_activeLegacyMat));
+            f.close();
+        }
+    }
+
+    statusBar()->showMessage(
+        tr("Compiled %1 DDS texture(s) -> %2").arg(ddsCount).arg(QFileInfo(outPath).fileName()), 6000);
+    rebuildMaterialBrowser();
+    if (m_preview) m_preview->reloadSubmeshMaterials();
+}
+
+void MainWindow::decompileLegacyMaterial()
+{
+    if (!m_activeLegacyMat) return;
+    const bool isBgem = (m_activeLegacyMat->kind == Bgsm::Kind::Bgem);
+    const QString srcExt = isBgem ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
+
+    const QString displayPath = m_activeLegacyPath.startsWith(QStringLiteral("ba2://"))
+        ? m_activeLegacyPath.section(QLatin1Char('|'), 1)
+        : m_activeLegacyPath;
+    QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory;
+    if (!m_activeLegacyPath.startsWith(QStringLiteral("ba2://")) && !m_activeLegacyPath.startsWith(QStringLiteral("untitled:"))) {
+        const QFileInfo fi(m_activeLegacyPath);
+        if (fi.absoluteDir().exists()) startDir = fi.absolutePath();
+    }
+    const QString defName = (QFileInfo(displayPath).completeBaseName().isEmpty()
+        ? QStringLiteral("Material")
+        : QFileInfo(displayPath).completeBaseName()) + srcExt;
+
+    const QString outSrcPath = QFileDialog::getSaveFileName(this,
+        tr("Decompile & Unpack to %1").arg(srcExt),
+        QDir(startDir).filePath(defName),
+        isBgem ? tr("BGEM Source (*.bgemsrc);;All Files (*.*)")
+               : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
+    if (outSrcPath.isEmpty()) return;
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    int extracted = 0;
+    QString err;
+    const QString texRoot = m_activeLegacyTexRoot.isEmpty() ? m_textureRoot : m_activeLegacyTexRoot;
+    const bool ok = Bgsm::decompileFromBinary(*m_activeLegacyMat, m_activeLegacyPath, outSrcPath, texRoot, &extracted, &err);
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        QMessageBox::critical(this, tr("Decompile failed"), err);
+        return;
+    }
+
+    statusBar()->showMessage(
+        tr("Decompiled %1 map(s) -> %2").arg(extracted).arg(QFileInfo(outSrcPath).fileName()), 6000);
+    rebuildMaterialBrowser();
+    if (QMessageBox::question(this, tr("Decompile complete"),
+            tr("Unpacked %1 lossless PNG map(s) and created:\n%2\n\nOpen this %3 in a new tab now?")
+                .arg(extracted).arg(QDir::toNativeSeparators(outSrcPath), srcExt),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
+        openLegacyBgsmTab(QDir::cleanPath(outSrcPath));
     }
 }

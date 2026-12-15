@@ -9,7 +9,7 @@
     uint maxBounces;
     float fireflyClamp;
     uint drawGround;
-    uint pad2;
+    uint groundColorRgba;
 } pc;
 
 [[vk::binding(0, 0)]] cbuffer FrameUniforms {
@@ -104,6 +104,8 @@ PtVertex fetchVertex(uint idx) {
 [[vk::binding(18, 0)]] Texture2D<float4> uDetailNormalTex;
 [[vk::binding(19, 0)]] Texture2D<float4> uBentNormalTex;
 [[vk::binding(20, 0)]] Texture2D<float4> uExtraMasksTex;
+[[vk::binding(21, 0)]] RWTexture2D<float4> uAlbedoImg;
+[[vk::binding(22, 0)]] RWTexture2D<float4> uNormalImg;
 
 static const float PI = 3.14159265359;
 
@@ -271,6 +273,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
 
     float3 radiance = float3(0.0, 0.0, 0.0);
     float3 throughput = float3(1.0, 1.0, 1.0);
+    float4 firstAlbedo = float4(1.0, 1.0, 1.0, 0.0);
+    float4 firstNormalDepth = float4(0.0, 0.0, 0.0, 0.0);
+    bool recordedFirst = false;
     float3x3 nMat = (float3x3)uModel;
     uint bounces = max(pc.maxBounces, 1u);
 
@@ -317,8 +322,18 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             } else if (bounce == 0u && pc.backgroundMode == 2u) {
                 radiance += throughput * float3(0.18, 0.18, 0.18);
             } else {
-                float envLod = (bounce == 0u) ? 0.0 : 1.0;
-                radiance += throughput * min(sampleEnv(rd, envLod), float3(12.0, 12.0, 12.0));
+                float envLod = (bounce == 0u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0);
+                float3 envSample = sampleEnv(rd, envLod);
+                if (bounce > 0u) {
+                    // When EXR Sun NEE is active (uPreviewExtra.z > 0), the excess sun energy above 6.0
+                    // is evaluated cleanly via direct NEE shadow rays, so cap indirect sky bounces at 6.0 * envIntensity
+                    // for exact energy conservation with ZERO sun fireflies from sample 1!
+                    float cap = (uPreviewExtra.z > 0.001)
+                        ? max(6.0 * uKeyColor.w, 1.0)
+                        : ((bounce == 1u) ? max(pc.fireflyClamp * 4.0, 32.0) : max(pc.fireflyClamp, 8.0));
+                    envSample = min(envSample, float3(cap, cap, cap));
+                }
+                radiance += throughput * envSample;
             }
             break;
         }
@@ -326,18 +341,30 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         if (hitGround) {
             float3 gPos = ro + rd * groundT;
             float3 gN = (rd.y < 0.0) ? float3(0.0, 1.0, 0.0) : float3(0.0, -1.0, 0.0);
-            float3 gAlbedo = srgbToLinear(float3(1.0, 1.0, 1.0));
-            float keyIntensity = uKeyDirIntensity.w;
-            if (keyIntensity > 0.001) {
-                float3 L = normalize(uKeyDirIntensity.xyz);
+            float3 gSrgb = float3(
+                float(pc.groundColorRgba & 255u) / 255.0,
+                float((pc.groundColorRgba >> 8u) & 255u) / 255.0,
+                float((pc.groundColorRgba >> 16u) & 255u) / 255.0);
+            float3 gAlbedo = srgbToLinear(gSrgb);
+            if (!recordedFirst) {
+                firstAlbedo = float4(max(gAlbedo, float3(0.03, 0.03, 0.03)), 1.0);
+                firstNormalDepth = float4(gN, groundT);
+                recordedFirst = true;
+            }
+            for (int gLi = 0; gLi < 3; ++gLi) {
+                float4 gLightDirInt = (gLi == 0) ? uKeyDirIntensity : ((gLi == 1) ? uFillDirIntensity : uRimDirIntensity);
+                float3 gLightCol = (gLi == 0) ? uKeyColor.rgb : ((gLi == 1) ? uFillColor.rgb : uRimColor.rgb);
+                float gInt = (gLi == 0 && gLightDirInt.w <= 0.001) ? uPreviewExtra.z : gLightDirInt.w;
+                if (gInt <= 0.001) continue;
+                float3 L = normalize(gLightDirInt.xyz);
                 float3 lt, lb;
                 buildOrthonormalBasis(L, lt, lb);
-                float rSun = 0.035 * sqrt(rand01(rng));
+                float rSun = (gLi == 0 ? 0.035 : 0.09) * sqrt(rand01(rng));
                 float phiSun = 2.0 * PI * rand01(rng);
                 float3 Ljit = normalize(L + (lt * cos(phiSun) + lb * sin(phiSun)) * rSun);
                 float nDotL = max(dot(gN, Ljit), 0.0);
                 if (nDotL > 0.0 && traceShadowRay(gPos + gN * 0.002, Ljit, id.xy)) {
-                    radiance += throughput * (gAlbedo / PI) * (uKeyColor.rgb * keyIntensity) * nDotL;
+                    radiance += throughput * (gAlbedo / PI) * (gLightCol * gInt) * nDotL;
                 }
             }
             throughput *= gAlbedo;
@@ -420,6 +447,11 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             throughput *= lerp(float3(1.0, 1.0, 1.0), baseColor, opVal);
             ro = hitPos + rd * 0.002;
             continue;
+        }
+        if (!recordedFirst) {
+            firstAlbedo = float4(max(baseColor, float3(0.03, 0.03, 0.03)), 1.0);
+            firstNormalDepth = float4(N, q.CommittedRayT());
+            recordedFirst = true;
         }
         // Tint Masks 1..4
         if (uTintColorR.w > 0.5 || uTintColorG.w > 0.5 || uTintColorB.w > 0.5 || uTintColorA.w > 0.5) {
@@ -540,7 +572,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         for (int ptLi = 0; ptLi < 3; ++ptLi) {
         float4 ptLightDirInt = (ptLi == 0) ? uKeyDirIntensity : ((ptLi == 1) ? uFillDirIntensity : uRimDirIntensity);
         float3 ptLightCol = (ptLi == 0) ? uKeyColor.rgb : ((ptLi == 1) ? uFillColor.rgb : uRimColor.rgb);
-        float keyIntensity = ptLightDirInt.w;
+        float keyIntensity = (ptLi == 0 && ptLightDirInt.w <= 0.001) ? uPreviewExtra.z : ptLightDirInt.w;
         if (keyIntensity > 0.001) {
             float3 L = normalize(ptLightDirInt.xyz);
             float3 lt, lb;
@@ -711,13 +743,23 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     float fc = max(pc.fireflyClamp, 1.0);
     radiance = min(max(radiance, float3(0.0, 0.0, 0.0)), float3(fc, fc, fc));
     float4 accum;
+    float4 outAlb;
+    float4 outNrm;
     if (pc.sampleIndex == 0u) {
         accum = float4(radiance, 1.0);
+        outAlb = firstAlbedo;
+        outNrm = firstNormalDepth;
     } else {
         float4 prev = uAccumImg[id.xy];
         float w = 1.0 / float(pc.sampleIndex + 1u);
         accum = lerp(prev, float4(radiance, 1.0), w);
+        outAlb = lerp(uAlbedoImg[id.xy], firstAlbedo, w);
+        outNrm = lerp(uNormalImg[id.xy], firstNormalDepth, w);
+        float nLen = length(outNrm.xyz);
+        if (nLen > 1e-4) outNrm.xyz /= nLen;
     }
     uAccumImg[id.xy] = accum;
+    uAlbedoImg[id.xy] = outAlb;
+    uNormalImg[id.xy] = outNrm;
     uOutImg[id.xy] = float4(tonemap(accum.rgb, uCameraPos.w, int(uFlags1.w + 0.5)), 1.0);
 }

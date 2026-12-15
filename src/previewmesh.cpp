@@ -1,7 +1,12 @@
 #include "previewmesh.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QQuaternion>
 #include <QtEndian>
 
 #include <algorithm>
@@ -150,6 +155,90 @@ PreviewMesh cube()
     return mesh;
 }
 
+PreviewMesh beveledCube(float bevel, int segments)
+{
+    const float r = std::clamp(bevel, 0.0f, 1.0f);
+    if (r <= 1e-4f) {
+        PreviewMesh m = cube();
+        if (!m.submeshes.isEmpty()) m.submeshes[0].name = QStringLiteral("Beveled Cube");
+        return m;
+    }
+    segments = std::clamp(segments, 2, 16);
+    const float inner = 1.0f - r;
+
+    // Build 1D sample coordinates in [-1, 1] with angular density along both bevel fillets.
+    QVector<float> coords;
+    coords.reserve(2 * segments + 2);
+    for (int i = 0; i <= segments; ++i) {
+        const float t = float(i) / float(segments); // 0 at outer edge (-1), 1 at fillet start (-inner)
+        const float angle = (1.0f - t) * (Pi * 0.25f);
+        const float c = -inner - r * std::tan(angle);
+        coords.push_back(std::clamp(c, -1.0f, -inner));
+    }
+    if (inner > 1e-4f) {
+        // Mirror for positive half (skip duplicate 0 when inner == 0)
+        for (int i = segments; i >= 0; --i) {
+            coords.push_back(-coords[i]);
+        }
+    } else {
+        for (int i = segments - 1; i >= 0; --i) {
+            coords.push_back(-coords[i]);
+        }
+    }
+
+    const int n = coords.size();
+    PreviewMesh mesh;
+    mesh.vertices.reserve(6 * n * n);
+    mesh.indices.reserve(6 * (n - 1) * (n - 1) * 6);
+
+    struct FaceBasis { QVector3D u, v, w; };
+    const FaceBasis faces[6] = {
+        { { 1, 0, 0}, { 0, 1, 0}, { 0, 0, 1} }, // +Z
+        { {-1, 0, 0}, { 0, 1, 0}, { 0, 0,-1} }, // -Z
+        { { 0, 0,-1}, { 0, 1, 0}, { 1, 0, 0} }, // +X
+        { { 0, 0, 1}, { 0, 1, 0}, {-1, 0, 0} }, // -X
+        { { 1, 0, 0}, { 0, 0,-1}, { 0, 1, 0} }, // +Y
+        { { 1, 0, 0}, { 0, 0, 1}, { 0,-1, 0} }, // -Y
+    };
+
+    for (const auto& f : faces) {
+        const quint32 base = quint32(mesh.vertices.size());
+        for (int iy = 0; iy < n; ++iy) {
+            const float sy = coords[iy];
+            for (int ix = 0; ix < n; ++ix) {
+                const float sx = coords[ix];
+                const QVector3D pCube = f.u * sx + f.v * sy + f.w;
+                const QVector3D core(
+                    std::clamp(pCube.x(), -inner, inner),
+                    std::clamp(pCube.y(), -inner, inner),
+                    std::clamp(pCube.z(), -inner, inner));
+                const QVector3D d = pCube - core;
+                QVector3D nrm = f.w;
+                QVector3D pos = pCube;
+                if (d.lengthSquared() > 1e-10f) {
+                    nrm = d.normalized();
+                    pos = core + nrm * r;
+                }
+                const QVector2D uv(sx * 0.5f + 0.5f, 1.0f - (sy * 0.5f + 0.5f));
+                mesh.vertices.push_back(vertex(pos, nrm, uv));
+            }
+        }
+        for (int iy = 0; iy < n - 1; ++iy) {
+            for (int ix = 0; ix < n - 1; ++ix) {
+                const quint32 a = base + quint32(iy * n + ix);
+                const quint32 b = a + 1;
+                const quint32 d = base + quint32((iy + 1) * n + ix);
+                const quint32 c = d + 1;
+                mesh.indices << a << b << c << a << c << d;
+            }
+        }
+    }
+    mesh.submeshes.push_back({QStringLiteral("Beveled Cube"), 0, int(mesh.indices.size())});
+    mesh.radius = std::sqrt(3.0f) * inner + r;
+    generateTangents(mesh);
+    return mesh;
+}
+
 PreviewMesh sphere(int segments, int rings)
 {
     PreviewMesh mesh;
@@ -200,6 +289,7 @@ void normalizeAndCenter(PreviewMesh& mesh)
     for (const auto& v : mesh.vertices) radius = std::max(radius, (v.position - center).length());
     const float scale = radius > 1.0e-6f ? 1.0f / radius : 1.0f;
     for (auto& v : mesh.vertices) v.position = (v.position - center) * scale;
+    for (auto& sm : mesh.submeshes) sm.origin = (sm.origin - center) * scale;
     mesh.radius = 1.0f;
     mesh.diagnostics << QStringLiteral("Centered and normalized to a unit-radius preview mesh.");
 }
@@ -286,6 +376,14 @@ PreviewMesh loadStaticFbx(const QString& path, QString* error)
         PreviewSubmesh submesh;
         submesh.name = QString::fromUtf8(node->name.data, int(node->name.length));
         if (submesh.name.isEmpty()) submesh.name = QStringLiteral("Mesh %1").arg(result.submeshes.size() + 1);
+        if (mesh->materials.count > 0 && mesh->materials.data[0]) {
+            const ufbx_material* mat = mesh->materials.data[0];
+            submesh.materialPath = QString::fromUtf8(mat->name.data, int(mat->name.length));
+        }
+        {
+            const ufbx_vec3 wo = ufbx_transform_position(&node->node_to_world, ufbx_vec3{0.0, 0.0, 0.0});
+            submesh.origin = QVector3D(float(wo.x), float(wo.y), float(wo.z));
+        }
         submesh.firstIndex = result.indices.size();
         QVector<quint32> triangle(mesh->max_face_triangles * 3);
         for (size_t faceIndex = 0; faceIndex < mesh->faces.count; ++faceIndex) {
@@ -413,6 +511,7 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
             ||triangleStart+qsizetype(triangleCount)*6>blockOffsets[int(block)]+blockSizes[int(block)])continue;
         PreviewSubmesh submesh;submesh.name=nameIndex<quint32(strings.size())?strings[int(nameIndex)]:QStringLiteral("NIF Shape %1").arg(block);
         if(submesh.name.isEmpty())submesh.name=QStringLiteral("NIF Shape %1").arg(block);
+        submesh.origin = gameToPreview(translation);
         readSurface(shaderRef,alphaRef,submesh);
         submesh.firstIndex=result.indices.size();
         const quint32 baseVertex=quint32(result.vertices.size());
@@ -442,6 +541,368 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
     generateMissingNormals(result);generateTangents(result);normalizeAndCenter(result);
     result.diagnostics<<QStringLiteral("Fallout 4 NIF static preview: %1 vertices, %2 triangles, %3 submeshes.").arg(result.vertices.size()).arg(result.indices.size()/3).arg(result.submeshes.size());
     return result;
+}
+
+PreviewMesh loadStaticObj(const QString& path, QString* error)
+{
+    if (error) error->clear();
+    PreviewMesh result;
+    result.sourcePath = path;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (error) *error = file.errorString();
+        return result;
+    }
+
+    QVector<QVector3D> positions;
+    QVector<QVector3D> normals;
+    QVector<QVector2D> uvs;
+    QString currentGroup = QFileInfo(path).completeBaseName();
+    QString currentMaterial;
+
+    auto startSubmesh = [&](const QString& name, const QString& mat) {
+        if (!result.submeshes.isEmpty()) {
+            auto& prev = result.submeshes.last();
+            prev.indexCount = result.indices.size() - prev.firstIndex;
+            if (prev.indexCount <= 0) result.submeshes.removeLast();
+        }
+        PreviewSubmesh sm;
+        sm.name = name.isEmpty() ? QStringLiteral("Mesh %1").arg(result.submeshes.size() + 1) : name;
+        sm.materialPath = mat;
+        sm.firstIndex = result.indices.size();
+        result.submeshes.push_back(sm);
+    };
+    startSubmesh(currentGroup, currentMaterial);
+
+    auto resolveIndex = [](int idx, int count) -> int {
+        if (idx > 0) return idx - 1;
+        if (idx < 0) return count + idx;
+        return -1;
+    };
+
+    while (!file.atEnd()) {
+        const QByteArray raw = file.readLine().trimmed();
+        if (raw.isEmpty() || raw.startsWith('#')) continue;
+        const QList<QByteArray> parts = raw.split(' ');
+        QList<QByteArray> tok;
+        tok.reserve(parts.size());
+        for (const QByteArray& p : parts) {
+            if (!p.isEmpty()) tok.append(p);
+        }
+        if (tok.isEmpty()) continue;
+        const QByteArray& cmd = tok[0];
+        if (cmd == "v" && tok.size() >= 4) {
+            positions.push_back(QVector3D(tok[1].toFloat(), tok[2].toFloat(), tok[3].toFloat()));
+        } else if (cmd == "vn" && tok.size() >= 4) {
+            normals.push_back(QVector3D(tok[1].toFloat(), tok[2].toFloat(), tok[3].toFloat()).normalized());
+        } else if (cmd == "vt" && tok.size() >= 3) {
+            uvs.push_back(QVector2D(tok[1].toFloat(), 1.0f - tok[2].toFloat()));
+        } else if ((cmd == "g" || cmd == "o") && tok.size() >= 2) {
+            currentGroup = QString::fromUtf8(raw.mid(cmd.size()).trimmed());
+            startSubmesh(currentGroup, currentMaterial);
+        } else if (cmd == "usemtl" && tok.size() >= 2) {
+            currentMaterial = QString::fromUtf8(raw.mid(6).trimmed());
+            if (!result.submeshes.isEmpty() && result.indices.size() == result.submeshes.last().firstIndex) {
+                result.submeshes.last().materialPath = currentMaterial;
+            } else {
+                const QString name = currentGroup.isEmpty() ? currentMaterial : (currentGroup + QStringLiteral(" (") + currentMaterial + QLatin1Char(')'));
+                startSubmesh(name, currentMaterial);
+            }
+        } else if (cmd == "f" && tok.size() >= 4) {
+            QVector<quint32> poly;
+            poly.reserve(tok.size() - 1);
+            for (int i = 1; i < tok.size(); ++i) {
+                const QList<QByteArray> c = tok[i].split('/');
+                const int vi = resolveIndex(c[0].toInt(), positions.size());
+                if (vi < 0 || vi >= positions.size()) continue;
+                const int ti = (c.size() >= 2 && !c[1].isEmpty()) ? resolveIndex(c[1].toInt(), uvs.size()) : -1;
+                const int ni = (c.size() >= 3 && !c[2].isEmpty()) ? resolveIndex(c[2].toInt(), normals.size()) : -1;
+                PreviewVertex v;
+                v.position = positions[vi];
+                if (ni >= 0 && ni < normals.size()) v.normal = normals[ni];
+                if (ti >= 0 && ti < uvs.size()) { v.uv0 = uvs[ti]; v.uv1 = uvs[ti]; }
+                poly.push_back(quint32(result.vertices.size()));
+                result.vertices.push_back(v);
+            }
+            for (int i = 1; i + 1 < poly.size(); ++i) {
+                result.indices.push_back(poly[0]);
+                result.indices.push_back(poly[i]);
+                result.indices.push_back(poly[i + 1]);
+            }
+        }
+    }
+    if (!result.submeshes.isEmpty()) {
+        auto& last = result.submeshes.last();
+        last.indexCount = result.indices.size() - last.firstIndex;
+        if (last.indexCount <= 0) result.submeshes.removeLast();
+    }
+    if (!result.isValid()) {
+        if (error) *error = QStringLiteral("No triangle geometry found in OBJ file.");
+        return {};
+    }
+    generateMissingNormals(result);
+    generateTangents(result);
+    normalizeAndCenter(result);
+    result.diagnostics << QStringLiteral("OBJ static preview: %1 vertices, %2 triangles, %3 submeshes.")
+        .arg(result.vertices.size()).arg(result.indices.size() / 3).arg(result.submeshes.size());
+    return result;
+}
+
+PreviewMesh loadStaticGltf(const QString& path, QString* error)
+{
+    if (error) error->clear();
+    PreviewMesh result;
+    result.sourcePath = path;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = file.errorString();
+        return result;
+    }
+    const QByteArray raw = file.readAll();
+    QJsonObject root;
+    QByteArray glbBin;
+    if (raw.size() >= 20 && raw.left(4) == "glTF") {
+        qsizetype pos = 12;
+        while (pos + 8 <= raw.size()) {
+            const quint32 chunkLen = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(raw.constData() + pos));
+            const quint32 chunkType = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(raw.constData() + pos + 4));
+            pos += 8;
+            if (pos + qsizetype(chunkLen) > raw.size()) break;
+            if (chunkType == 0x4E4F534Au) { // JSON
+                root = QJsonDocument::fromJson(raw.mid(pos, int(chunkLen))).object();
+            } else if (chunkType == 0x004E4942u) { // BIN
+                glbBin = raw.mid(pos, int(chunkLen));
+            }
+            pos += qsizetype(chunkLen);
+        }
+    } else {
+        root = QJsonDocument::fromJson(raw).object();
+    }
+    if (root.isEmpty()) {
+        if (error) *error = QStringLiteral("Invalid glTF / GLB JSON header.");
+        return {};
+    }
+
+    const QDir baseDir = QFileInfo(path).absoluteDir();
+    const QJsonArray buffersJson = root.value(QStringLiteral("buffers")).toArray();
+    QVector<QByteArray> buffers;
+    buffers.reserve(buffersJson.size());
+    for (int i = 0; i < buffersJson.size(); ++i) {
+        const QString uri = buffersJson[i].toObject().value(QStringLiteral("uri")).toString();
+        if (uri.isEmpty()) {
+            buffers.push_back(i == 0 ? glbBin : QByteArray());
+        } else if (uri.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)) {
+            const int comma = uri.indexOf(QLatin1Char(','));
+            buffers.push_back(comma > 0 ? QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()) : QByteArray());
+        } else {
+            QFile bf(baseDir.filePath(uri));
+            buffers.push_back(bf.open(QIODevice::ReadOnly) ? bf.readAll() : QByteArray());
+        }
+    }
+
+    const QJsonArray bufferViews = root.value(QStringLiteral("bufferViews")).toArray();
+    const QJsonArray accessors = root.value(QStringLiteral("accessors")).toArray();
+    const QJsonArray materials = root.value(QStringLiteral("materials")).toArray();
+    const QJsonArray meshes = root.value(QStringLiteral("meshes")).toArray();
+    const QJsonArray nodes = root.value(QStringLiteral("nodes")).toArray();
+
+    auto readAccessorData = [&](int accIdx, int& count, int& compType, int& numComps, int& stride) -> const char* {
+        count = compType = numComps = stride = 0;
+        if (accIdx < 0 || accIdx >= accessors.size()) return nullptr;
+        const QJsonObject acc = accessors[accIdx].toObject();
+        const int bvIdx = acc.value(QStringLiteral("bufferView")).toInt(-1);
+        if (bvIdx < 0 || bvIdx >= bufferViews.size()) return nullptr;
+        const QJsonObject bv = bufferViews[bvIdx].toObject();
+        const int bufIdx = bv.value(QStringLiteral("buffer")).toInt(-1);
+        if (bufIdx < 0 || bufIdx >= buffers.size()) return nullptr;
+        const QString typeStr = acc.value(QStringLiteral("type")).toString();
+        numComps = (typeStr == QLatin1String("SCALAR")) ? 1 : (typeStr == QLatin1String("VEC2")) ? 2
+            : (typeStr == QLatin1String("VEC3")) ? 3 : (typeStr == QLatin1String("VEC4")) ? 4 : 0;
+        if (numComps == 0) return nullptr;
+        compType = acc.value(QStringLiteral("componentType")).toInt(0);
+        const int compSize = (compType == 5126 || compType == 5125) ? 4 : (compType == 5123 || compType == 5122) ? 2 : 1;
+        count = acc.value(QStringLiteral("count")).toInt(0);
+        stride = bv.value(QStringLiteral("byteStride")).toInt(0);
+        if (stride <= 0) stride = numComps * compSize;
+        const qsizetype off = qsizetype(bv.value(QStringLiteral("byteOffset")).toDouble(0))
+            + qsizetype(acc.value(QStringLiteral("byteOffset")).toDouble(0));
+        if (count <= 0 || off < 0 || off + qsizetype(count - 1) * stride + numComps * compSize > buffers[bufIdx].size())
+            return nullptr;
+        return buffers[bufIdx].constData() + off;
+    };
+
+    auto readFloatN = [](const char* base, int idx, int stride, int compType, int n, float* out) {
+        const char* p = base + qsizetype(idx) * stride;
+        for (int c = 0; c < n; ++c) {
+            if (compType == 5126) out[c] = littleFloat(p + c * 4);
+            else if (compType == 5123) out[c] = float(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p + c * 2))) / 65535.0f;
+            else if (compType == 5121) out[c] = float(quint8(p[c])) / 255.0f;
+            else out[c] = 0.0f;
+        }
+    };
+
+    // Build node world transforms (supports TRS and matrix)
+    QVector<QMatrix4x4> localMat(nodes.size());
+    QVector<int> parentIdx(nodes.size(), -1);
+    for (int i = 0; i < nodes.size(); ++i) {
+        const QJsonObject n = nodes[i].toObject();
+        QMatrix4x4 m;
+        if (n.contains(QStringLiteral("matrix"))) {
+            const QJsonArray ma = n.value(QStringLiteral("matrix")).toArray();
+            if (ma.size() == 16) {
+                float vals[16];
+                for (int k = 0; k < 16; ++k) vals[k] = float(ma[k].toDouble());
+                m = QMatrix4x4(vals).transposed();
+            }
+        } else {
+            if (n.contains(QStringLiteral("translation"))) {
+                const QJsonArray t = n.value(QStringLiteral("translation")).toArray();
+                if (t.size() == 3) m.translate(float(t[0].toDouble()), float(t[1].toDouble()), float(t[2].toDouble()));
+            }
+            if (n.contains(QStringLiteral("rotation"))) {
+                const QJsonArray r = n.value(QStringLiteral("rotation")).toArray();
+                if (r.size() == 4) m.rotate(QQuaternion(float(r[3].toDouble()), float(r[0].toDouble()), float(r[1].toDouble()), float(r[2].toDouble())));
+            }
+            if (n.contains(QStringLiteral("scale"))) {
+                const QJsonArray s = n.value(QStringLiteral("scale")).toArray();
+                if (s.size() == 3) m.scale(float(s[0].toDouble()), float(s[1].toDouble()), float(s[2].toDouble()));
+            }
+        }
+        localMat[i] = m;
+        for (const QJsonValue& ch : n.value(QStringLiteral("children")).toArray()) {
+            const int ci = ch.toInt(-1);
+            if (ci >= 0 && ci < nodes.size()) parentIdx[ci] = i;
+        }
+    }
+    auto worldMatrix = [&](int nodeIdx) {
+        QMatrix4x4 w;
+        QVector<int> chain;
+        int cur = nodeIdx;
+        while (cur >= 0 && cur < nodes.size() && chain.size() < 64) {
+            chain.push_back(cur);
+            cur = parentIdx[cur];
+        }
+        for (int i = chain.size() - 1; i >= 0; --i) w = w * localMat[chain[i]];
+        return w;
+    };
+
+    auto appendMesh = [&](int meshIdx, const QString& nodeName, const QMatrix4x4& xform) {
+        if (meshIdx < 0 || meshIdx >= meshes.size()) return;
+        const QJsonObject meshObj = meshes[meshIdx].toObject();
+        const QString meshName = !nodeName.isEmpty() ? nodeName : meshObj.value(QStringLiteral("name")).toString();
+        const QJsonArray prims = meshObj.value(QStringLiteral("primitives")).toArray();
+        const QMatrix3x3 normMat = xform.normalMatrix();
+        for (int pi = 0; pi < prims.size(); ++pi) {
+            const QJsonObject prim = prims[pi].toObject();
+            if (prim.value(QStringLiteral("mode")).toInt(4) != 4) continue; // TRIANGLES
+            const QJsonObject attrs = prim.value(QStringLiteral("attributes")).toObject();
+            int posCount = 0, posType = 0, posComps = 0, posStride = 0;
+            const char* posData = readAccessorData(attrs.value(QStringLiteral("POSITION")).toInt(-1), posCount, posType, posComps, posStride);
+            if (!posData || posComps < 3) continue;
+            int nCount = 0, nType = 0, nComps = 0, nStride = 0;
+            const char* nData = readAccessorData(attrs.value(QStringLiteral("NORMAL")).toInt(-1), nCount, nType, nComps, nStride);
+            int uv0Count = 0, uv0Type = 0, uv0Comps = 0, uv0Stride = 0;
+            const char* uv0Data = readAccessorData(attrs.value(QStringLiteral("TEXCOORD_0")).toInt(-1), uv0Count, uv0Type, uv0Comps, uv0Stride);
+            int uv1Count = 0, uv1Type = 0, uv1Comps = 0, uv1Stride = 0;
+            const char* uv1Data = readAccessorData(attrs.value(QStringLiteral("TEXCOORD_1")).toInt(-1), uv1Count, uv1Type, uv1Comps, uv1Stride);
+
+            PreviewSubmesh sm;
+            sm.name = meshName.isEmpty() ? QStringLiteral("Mesh %1").arg(result.submeshes.size() + 1) : meshName;
+            if (prims.size() > 1) sm.name += QStringLiteral(":%1").arg(pi);
+            const int matIdx = prim.value(QStringLiteral("material")).toInt(-1);
+            if (matIdx >= 0 && matIdx < materials.size())
+                sm.materialPath = materials[matIdx].toObject().value(QStringLiteral("name")).toString();
+            sm.origin = xform.map(QVector3D(0.0f, 0.0f, 0.0f));
+            sm.firstIndex = result.indices.size();
+
+            const quint32 baseVert = quint32(result.vertices.size());
+            result.vertices.reserve(result.vertices.size() + posCount);
+            for (int v = 0; v < posCount; ++v) {
+                float p3[3]{}; readFloatN(posData, v, posStride, posType, 3, p3);
+                PreviewVertex pv;
+                pv.position = xform.map(QVector3D(p3[0], p3[1], p3[2]));
+                if (nData && v < nCount && nComps >= 3) {
+                    float n3[3]{}; readFloatN(nData, v, nStride, nType, 3, n3);
+                    const QVector3D wn(
+                        normMat(0, 0) * n3[0] + normMat(0, 1) * n3[1] + normMat(0, 2) * n3[2],
+                        normMat(1, 0) * n3[0] + normMat(1, 1) * n3[1] + normMat(1, 2) * n3[2],
+                        normMat(2, 0) * n3[0] + normMat(2, 1) * n3[1] + normMat(2, 2) * n3[2]);
+                    pv.normal = wn.normalized();
+                }
+                if (uv0Data && v < uv0Count && uv0Comps >= 2) {
+                    float t2[2]{}; readFloatN(uv0Data, v, uv0Stride, uv0Type, 2, t2);
+                    pv.uv0 = QVector2D(t2[0], t2[1]);
+                    pv.uv1 = pv.uv0;
+                }
+                if (uv1Data && v < uv1Count && uv1Comps >= 2) {
+                    float t2[2]{}; readFloatN(uv1Data, v, uv1Stride, uv1Type, 2, t2);
+                    pv.uv1 = QVector2D(t2[0], t2[1]);
+                    result.hasUv1 = true;
+                }
+                result.vertices.push_back(pv);
+            }
+
+            if (prim.contains(QStringLiteral("indices"))) {
+                int iCount = 0, iType = 0, iComps = 0, iStride = 0;
+                const char* iData = readAccessorData(prim.value(QStringLiteral("indices")).toInt(-1), iCount, iType, iComps, iStride);
+                if (iData) {
+                    result.indices.reserve(result.indices.size() + iCount);
+                    for (int k = 0; k < iCount; ++k) {
+                        const char* p = iData + qsizetype(k) * iStride;
+                        quint32 idx = 0;
+                        if (iType == 5125) idx = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(p));
+                        else if (iType == 5123) idx = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p));
+                        else if (iType == 5121) idx = quint8(p[0]);
+                        if (int(idx) < posCount) result.indices.push_back(baseVert + idx);
+                    }
+                }
+            } else {
+                for (int k = 0; k < posCount; ++k) result.indices.push_back(baseVert + quint32(k));
+            }
+            sm.indexCount = result.indices.size() - sm.firstIndex;
+            if (sm.indexCount >= 3) result.submeshes.push_back(sm);
+        }
+    };
+
+    bool anyNodeMesh = false;
+    for (int i = 0; i < nodes.size(); ++i) {
+        const QJsonObject n = nodes[i].toObject();
+        if (n.contains(QStringLiteral("mesh"))) {
+            anyNodeMesh = true;
+            appendMesh(n.value(QStringLiteral("mesh")).toInt(-1), n.value(QStringLiteral("name")).toString(), worldMatrix(i));
+        }
+    }
+    if (!anyNodeMesh) {
+        for (int i = 0; i < meshes.size(); ++i) appendMesh(i, QString(), QMatrix4x4());
+    }
+    if (!result.isValid()) {
+        if (error) *error = QStringLiteral("No triangle geometry found in glTF / GLB file.");
+        return {};
+    }
+    generateMissingNormals(result);
+    generateTangents(result);
+    normalizeAndCenter(result);
+    result.diagnostics << QStringLiteral("glTF static preview: %1 vertices, %2 triangles, %3 submeshes.")
+        .arg(result.vertices.size()).arg(result.indices.size() / 3).arg(result.submeshes.size());
+    return result;
+}
+
+bool isSupportedMeshExtension(const QString& path)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    return ext == QLatin1String("nif") || ext == QLatin1String("fbx")
+        || ext == QLatin1String("obj") || ext == QLatin1String("gltf") || ext == QLatin1String("glb");
+}
+
+PreviewMesh loadStaticMesh(const QString& path, QString* error)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == QLatin1String("nif")) return loadStaticNif(path, error);
+    if (ext == QLatin1String("fbx")) return loadStaticFbx(path, error);
+    if (ext == QLatin1String("obj")) return loadStaticObj(path, error);
+    if (ext == QLatin1String("gltf") || ext == QLatin1String("glb")) return loadStaticGltf(path, error);
+    if (error) *error = QStringLiteral("Unsupported mesh format: .%1 (supported: .nif, .fbx, .obj, .gltf, .glb)").arg(ext);
+    return {};
 }
 
 } // namespace PreviewMeshes

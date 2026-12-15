@@ -25,6 +25,7 @@ struct PreviewSubmesh {
     // (.bgsm/.bgem), its texture set slot 0, and the NiAlphaProperty test.
     QString materialPath;
     QString diffuseTexture;
+    QVector3D origin{0.0f, 0.0f, 0.0f};
     bool alphaTest = false;
     int alphaThreshold = 128;
     bool twoSided = false;
@@ -51,11 +52,16 @@ enum class PlaneOrientation { XY, XZ, YZ };
 PreviewMesh plane(PlaneOrientation orientation = PlaneOrientation::XY, bool twoSided = true, float aspectRatio = 1.0f);
 PreviewMesh planeGrid(PlaneOrientation orientation = PlaneOrientation::XY, int subdivisions = 64, float aspectRatio = 1.0f);
 PreviewMesh cube();
+PreviewMesh beveledCube(float bevel = 0.12f, int segments = 8);
 PreviewMesh sphere(int segments = 128, int rings = 64);
 void normalizeAndCenter(PreviewMesh& mesh);
 void generateMissingNormals(PreviewMesh& mesh);
 void generateTangents(PreviewMesh& mesh, int uvSet = 0);
 PreviewMesh loadStaticFbx(const QString& path, QString* error = nullptr);
 PreviewMesh loadStaticNif(const QString& path, QString* error = nullptr);
+PreviewMesh loadStaticObj(const QString& path, QString* error = nullptr);
+PreviewMesh loadStaticGltf(const QString& path, QString* error = nullptr);
+PreviewMesh loadStaticMesh(const QString& path, QString* error = nullptr);
+bool isSupportedMeshExtension(const QString& path);
 
 } // namespace PreviewMeshes

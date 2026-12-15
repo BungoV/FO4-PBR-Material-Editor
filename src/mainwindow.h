@@ -8,6 +8,9 @@
 #include <QSet>
 
 #include <functional>
+#include <memory>
+
+namespace Bgsm { struct Material; }
 
 class QAction;
 class QCloseEvent;
@@ -166,7 +169,17 @@ private:
     struct OpenTab {
         Pbr::MaterialDocument document;
         QString currentPage = QStringLiteral("Primary UV Textures");
+        bool isLegacyBgsm = false;
+        QString legacyPath;
     };
+    bool openLegacyBgsmTab(const QString& pathSpec);
+    void showLegacyBgsmView(const QString& pathSpec);
+    void hideLegacyBgsmView();
+    void compileLegacyMaterial(bool askOutputPath);
+    void decompileLegacyMaterial();
+    std::shared_ptr<Bgsm::Material> m_activeLegacyMat;
+    QString m_activeLegacyPath;
+    QString m_activeLegacyTexRoot;
     QVector<OpenTab> m_tabs;
     int m_activeTab = 0;
     Pbr::MaterialDocument m_document;
@@ -189,10 +202,19 @@ private:
     QHBoxLayout* m_navBarLayout = nullptr;
     QMap<QString, QToolButton*> m_navButtons;
     QStackedWidget* m_pages = nullptr;
+    QWidget* m_pbrTabbedHost = nullptr;
+    QWidget* m_legacyBgsmView = nullptr;
     QTreeWidget* m_materialBrowser = nullptr;
     QLineEdit* m_browserFilter = nullptr;
+    QToolButton* m_browserTypeFilterBtn = nullptr;
+    bool m_filterPbrmSrc = true;
+    bool m_filterPbrm = true;
+    bool m_filterBgsmSrc = true;
+    bool m_filterBgsm = true;
+    bool m_filterNif = true;
     QLabel* m_browserRootLabel = nullptr;
     QString m_browserRoot;
+    QStringList m_browserRoots;
     QFileSystemWatcher* m_browserWatcher = nullptr;
     QTimer* m_browserReloadTimer = nullptr;
     MaterialPreviewWidget* m_preview = nullptr;

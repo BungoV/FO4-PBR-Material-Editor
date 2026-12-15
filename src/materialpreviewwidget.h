@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bgsmreader.h"
 #include "materialdocument.h"
 #include "previewmesh.h"
 #include "vkpreviewrenderer.h"
@@ -10,6 +11,7 @@
 #include <QImage>
 #include <QElapsedTimer>
 #include <QMatrix4x4>
+#include <QSet>
 #include <QStringList>
 #include <QWidget>
 
@@ -23,11 +25,13 @@ class DragNumericEdit;
 class QGroupBox;
 class QHBoxLayout;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QSlider;
 class QStackedWidget;
 class QTabWidget;
 class QToolButton;
+class QTreeWidget;
 class QSplitter;
 class QTimer;
 class QVBoxLayout;
@@ -62,7 +66,7 @@ private:
 class PbrPreviewGL final : public QWidget {
     Q_OBJECT
 public:
-    enum class Shape { Plane, Cube, Sphere, Custom };
+    enum class Shape { Plane = 0, Cube = 1, Sphere = 2, Custom = 3, BeveledCube = 4 };
     enum class Projection { Perspective, Orthographic };
     enum class Background { Cubemap, Gray, Black, White, Checkerboard };
     enum class DebugView {
@@ -97,6 +101,7 @@ public:
         float yaw = 0;
         float pitch = 0;
         float intensity = 0;
+        float sunFlux = 0;
         QColor color = Qt::white;
     };
 
@@ -109,6 +114,7 @@ public:
     bool rendererReady() const;
     void setMaterial(const Pbr::MaterialDocument& document, const QString& textureRoot);
     void setShape(Shape shape);
+    void setCubeBevel(float bevel);
     void setSyncTextureLoading(bool sync) { m_syncTextureLoading = sync; }
     void setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, bool twoSided);
     bool loadCustomMesh(const QString& path, QString* error = nullptr);
@@ -125,6 +131,7 @@ public:
     double timeValue() const { return m_previewTime; }
     void setSubmesh(int index, bool applyAll);
     void setCompanionMaterials(const QVector<QPair<QString, QString>>& assignments);
+    void updateLiveLegacyMaterial(const QString& pathSpec, const Bgsm::Material& mat);
     void setProjection(Projection projection);
     Projection projection() const { return m_projection; }
     void setAxisView(AxisView view);
@@ -166,9 +173,11 @@ public:
     // Repeat count for the 2D view; 1 shows the single authored tile.
     void setFlatTiling(int repeats);
     int flatTiling() const { return m_flatTiling; }
-    void setTraceDenoise(bool enabled);
+    void setTraceDenoiserMode(int mode);
+    QString activeTraceDenoiserName() const;
     void setPathTraceSettings(int maxBounces, int maxSamples, float fireflyClamp);
     void setGroundEnabled(bool enabled);
+    void setGroundColor(const QColor& color);
     void setGridEnabled(bool enabled);
     void setFov(float degrees);
     void setUvTiling(float scale);
@@ -183,6 +192,13 @@ public:
     // the mesh and emits meshTrianglePicked instead of starting a drag.
     void setTrianglePickingEnabled(bool enabled);
     int pickTriangle(const QPointF& widgetPos) const;
+    int pickSubmeshAt(const QPointF& widgetPos) const;
+    void setSubmeshVisible(int index, bool visible);
+    bool isSubmeshVisible(int index) const;
+    void clearHiddenSubmeshes();
+    void setSelectedSubmeshes(int primarySubmesh, const QSet<int>& secondarySubmeshes);
+    int primarySelectedSubmesh() const { return m_primarySelectedSubmesh; }
+    const QSet<int>& secondarySelectedSubmeshes() const { return m_secondarySelectedSubmeshes; }
     // Barycentric weights of the hit come back through outU/outV when asked.
     int pickTriangle(const QPointF& widgetPos, float* outU, float* outV) const;
     // The UV0 coordinate under the cursor, or an invalid point on a miss. Same
@@ -226,6 +242,9 @@ signals:
     // One sample along a brush stroke, in UV0. Emitted on press and on every
     // drag move; the viewport does not own the mask, it only says where.
     void maskPainted(const QPointF& uv);
+    void meshFileDropped(const QString& path);
+    void materialDroppedOnSubmesh(int submeshIndex, const QString& materialPath, bool useEditedMaterial);
+    void submeshClicked(int submeshIndex, bool additive);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -237,6 +256,9 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     // Companion material: another .pbrm rendered on assigned submeshes through
@@ -244,8 +266,11 @@ private:
     // document keeps full fidelity on the remaining submeshes.
     struct CompanionMaterial {
         QString pbrmPath;
+        QString cacheKey;
         QVector<int> submeshes;
         QImage baseImage, normalImage, rmaosImage, emissiveImage;
+        QVector<QImage> envCubeFaces;
+        QVector3D specularColor{1, 1, 1};
         bool hasBase = false, hasNormal = false, hasRmaos = false, hasEmissive = false;
         bool overrideBaseColor = true, overrideOpacity = true, overrideNormal = true;
         bool overrideEmissiveColor = true, overrideEmissiveMask = true;
@@ -288,7 +313,7 @@ private:
     bool m_vulkanInitScheduled = false;
     bool m_vkMeshDirty = true;
     bool m_vkEnvDirty = true;
-    bool m_traceDenoise = true;
+    int m_traceDenoiserMode = 0; // 0=Auto, 1=OptiX, 2=VulkanAtrous, 3=Off
     int m_traceBounces = 4;
     int m_traceMaxSamples = 512;
     float m_traceFireflyClamp = 20.0f;
@@ -299,10 +324,22 @@ private:
     Shape m_shapeBeforeFlat = Shape::Sphere; // restored when leaving the flat view
     bool m_syncTextureLoading = false;
     int m_accumSamples = 0;
+    int m_traceBatchSize = 1;
+    QImage m_lastTraceFrame;
     int m_traceFrame = 0;
     int m_materialGeneration = 0;
     QByteArray m_traceStateHash;
     bool m_trianglePicking = false;
+    QSet<int> m_hiddenSubmeshes;
+    int m_primarySelectedSubmesh = -1;
+    QSet<int> m_secondarySelectedSubmeshes;
+    QPointF m_clickStartPos;
+    bool m_clickMoved = false;
+    QByteArray m_outlineCacheKey;
+    QImage m_outlineOverlay;
+    std::vector<uint8_t> m_outlineMask;
+    std::vector<float> m_outlineDepth;
+    void drawSelectionOutlines(QPainter& painter);
     bool m_maskPaint = false;
     bool m_painting = false;          // LMB held with the brush armed
     float m_maskBrushRadius = 0.04f;  // fraction of the UV square
@@ -332,6 +369,7 @@ private:
     QString m_textureRoot;
     PreviewMesh m_mesh;
     Shape m_shape = Shape::Plane;
+    float m_cubeBevel = 0.12f;
     PreviewMeshes::PlaneOrientation m_planeOrientation = PreviewMeshes::PlaneOrientation::XY;
     bool m_planeTwoSided = true;
     float m_planeAspect = 1.0f;
@@ -342,7 +380,7 @@ private:
     bool m_applyAllSubmeshes = true;
     std::vector<CompanionMaterial> m_companions;
     bool m_companionsDirty = false;
-    QColor m_baseColor = Qt::white, m_tint = Qt::white, m_normalColor = QColor(QStringLiteral("#8080FF")), m_emissiveColor = Qt::white, m_keyColor = Qt::white;
+    QColor m_baseColor = Qt::white, m_tint = Qt::white, m_normalColor = QColor(QStringLiteral("#8080FF")), m_emissiveColor = Qt::white, m_keyColor = Qt::white, m_groundColor = QColor(0x7f, 0x7f, 0x7f);
     float m_opacity = 1, m_colorScale = 1, m_normalStrength = 1, m_roughness = .5f, m_metallic = 0, m_ao = 1, m_specularWeight = 1, m_emissiveMask = 1, m_emissiveIntensity = 0;
     bool m_hasBase = false, m_hasNormal = false, m_hasRmaos = false, m_hasEmissive = false;
     bool m_overrideBaseColor = true, m_overrideOpacity = true, m_overrideNormal = true;
@@ -447,7 +485,7 @@ private:
     float m_bloomStrength = 0.4f;
     bool m_glareEnabled = false;
     float m_glareFNumber = 8.0f;
-    int m_tonemapOperator = 2; // 0 ACES, 1 AgX, 2 Reinhard (legacy default), 3 None
+    int m_tonemapOperator = 4; // 0 ACES, 1 AgX, 2 Reinhard, 3 Linear, 4 GT7 (Physical, default)
     QTimer* m_turntableTimer = nullptr;
     float m_turntableSpeed = 20.0f;
     qint64 m_turntableLastMs = 0;
@@ -543,6 +581,9 @@ public:
     explicit MaterialPreviewWidget(QWidget* parent = nullptr, bool converterMode = false, const QString& initialTextureRoot = QString());
     ~MaterialPreviewWidget() override;
     void setTextureRoot(const QString& textureRoot);
+    void reloadSubmeshMaterials();
+    bool importMeshFile(const QString& path, bool confirmReplace = false);
+    void updateLiveLegacyMaterial(const QString& pathSpec, const Bgsm::Material& mat);
     // Drives the render-mode combo from outside (the converter selects a graph
     // node and wants its output on the surface).
     void setRenderMode(PbrPreviewGL::DebugView view);
@@ -588,6 +629,7 @@ signals:
     // Emitted in map mode. Empty means the "Material" entry: shade the whole
     // thing rather than isolate one of its maps.
     void splitMapChanged(const QString& portId);
+    void materialActivated(const QString& materialPath);
 
 public:
 public slots:
@@ -616,6 +658,9 @@ private:
     QToolButton* m_overlayTile = nullptr;
     QComboBox* m_overlayChannel = nullptr;
     QComboBox* m_overlayChannelLeft = nullptr;
+    QToolButton* m_overlayMaterialMode = nullptr;
+    void togglePbrLegacyMode(bool legacy);
+    void updateVariantOverlayState();
     SplitPicker m_splitPickerMode = SplitPicker::Views;
     QVector<MapEntry> m_splitPickerMaps;
     void fillViewPicker(QComboBox* picker);
@@ -624,6 +669,8 @@ private:
     void loadSubmeshAssignments();
     void saveSubmeshAssignments() const;
     void applySubmeshAssignments();
+    void rebuildSceneOutliner();
+    void assignTemporarySubmeshMaterial(const QString& submeshName, const QString& materialPath, bool useEditedMaterial);
     void rebuildStateControls();
     void applyStateAmounts();
     void tickWeatherSimulation();
@@ -650,9 +697,14 @@ private:
     QWidget* m_buttonHost = nullptr;
     QHBoxLayout* m_buttons = nullptr;
     QSplitter* m_previewSplitter = nullptr; // viewport above, settings below — user-draggable height
+    QWidget* m_outlinerPanel = nullptr;
+    QLineEdit* m_outlinerFilter = nullptr;
+    QTreeWidget* m_sceneOutliner = nullptr;
     QWidget* m_settingsBottom = nullptr;
     QGroupBox* m_controls = nullptr;
     QComboBox* m_shape = nullptr;
+    QLabel* m_cubeBevelLabel = nullptr;
+    DragNumericEdit* m_cubeBevel = nullptr;
     QLabel* m_planeOptionsLabel = nullptr;
     QWidget* m_planeOptions = nullptr;
     QComboBox* m_planeOrientation = nullptr;
@@ -664,7 +716,11 @@ private:
     QLabel* m_submeshLabel = nullptr;
     QPushButton* m_submeshMaterials = nullptr;
     QHash<QString, QString> m_submeshAssignments;
+    QHash<QString, QString> m_autoSubmeshAssignments;
+    QHash<QString, QStringList> m_availableSubmeshMaterials;
+    QSet<QString> m_tempSubmeshOverrides;
     QString m_assignmentsMeshPath;
+    QString m_activeDocumentPath;
     QComboBox* m_uvSet = nullptr;
     QLabel* m_uvSetLabel = nullptr;
     QLabel* m_landscapeLayerLabel = nullptr;
@@ -711,6 +767,7 @@ private:
     QComboBox* m_antiAliasing = nullptr;
     QComboBox* m_debug = nullptr;
     QCheckBox* m_ground = nullptr;
+    ColorEdit* m_groundColor = nullptr;
     QCheckBox* m_grid = nullptr;
     DragNumericEdit* m_debugSplit = nullptr;
     QCheckBox* m_bloom = nullptr;
@@ -720,7 +777,7 @@ private:
     QCheckBox* m_ssao = nullptr;
     DragNumericEdit* m_ssaoStrength = nullptr;
     QCheckBox* m_pathTrace = nullptr;
-    QCheckBox* m_traceDenoise = nullptr;
+    QComboBox* m_traceDenoiser = nullptr;
     DragNumericEdit* m_traceBouncesEdit = nullptr;
     DragNumericEdit* m_traceMaxSamplesEdit = nullptr;
     DragNumericEdit* m_traceFireflyEdit = nullptr;

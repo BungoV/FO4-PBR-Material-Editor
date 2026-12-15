@@ -582,7 +582,7 @@ int main(int argc, char* argv[])
         if (pathTraced) {
             preview.setPathTraced(true);
             preview.setPathTraceSettings(4, 48, 20.0f);
-            preview.setTraceDenoise(true);
+            preview.setTraceDenoiserMode(0);
         }
         QStringList files;
         QDirIterator it(inDir, {QStringLiteral("*.pbrmsrc")}, QDir::Files);
@@ -619,6 +619,17 @@ int main(int argc, char* argv[])
                     if (!menu->testAttribute(Qt::WA_TranslucentBackground)) {
                         menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
                         menu->setAttribute(Qt::WA_TranslucentBackground, true);
+                    }
+                    if (event->type() == QEvent::Show) {
+                        if (auto* parentMenu = qobject_cast<QMenu*>(menu->parentWidget())) {
+                            const QRect pr = parentMenu->frameGeometry();
+                            constexpr int kSubmenuGap = 3;
+                            if (menu->x() > pr.left() && menu->x() <= pr.right() + kSubmenuGap) {
+                                menu->move(pr.right() + 1 + kSubmenuGap, menu->y());
+                            } else if (menu->x() < pr.left() && menu->x() + menu->width() >= pr.left() - kSubmenuGap) {
+                                menu->move(pr.left() - menu->width() - kSubmenuGap, menu->y());
+                            }
+                        }
                     }
                 }
             }

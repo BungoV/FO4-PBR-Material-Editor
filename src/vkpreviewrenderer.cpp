@@ -1,4 +1,11 @@
 #include "vkpreviewrenderer.h"
+#include "optixdenoiser.h"
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "previewenvironmentsettings.h"
 #include "glareweights.h"
 
@@ -139,8 +146,20 @@ struct PtPushConstants {
     uint32_t maxBounces;
     float fireflyClamp;
     uint32_t drawGround;
-    uint32_t pad2;
+    uint32_t groundColorRgba;
 };
+
+struct PtAtrousPushConstants {
+    uint32_t width;
+    uint32_t height;
+    uint32_t mode;
+    int32_t  stepSize;
+    float    blend;
+    float    exposure;
+    int32_t  tonemapOp;
+    float    sigmaL;
+};
+static_assert(sizeof(PtAtrousPushConstants) == 32, "PtAtrousPushConstants must match pt_atrous.hlsl");
 
 } // namespace
 
@@ -244,10 +263,10 @@ bool VkPreviewRenderer::initialize(QString* error)
 
     // Descriptor pool + layouts
     std::vector<VkDescriptorPoolSize> poolSizes{
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8},
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 96 + 2 * kGlareSetCount},
-        {VK_DESCRIPTOR_TYPE_SAMPLER, 32 + kGlareSetCount},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 24 + kGlareSetCount},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8 + kMaxCompanionSlots},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 128 + 2 * kGlareSetCount + 16 * kMaxCompanionSlots},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 32 + kGlareSetCount + 3 * kMaxCompanionSlots},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 40 + kGlareSetCount},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
     };
     if (ctx.supportsRayQuery()) {
@@ -255,7 +274,7 @@ bool VkPreviewRenderer::initialize(QString* error)
     }
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = 20 + kGlareSetCount;
+    poolInfo.maxSets = 32 + kGlareSetCount + kMaxCompanionSlots;
     poolInfo.poolSizeCount = uint32_t(poolSizes.size());
     poolInfo.pPoolSizes = poolSizes.data();
     if (vkCreateDescriptorPool(ctx.device(), &poolInfo, nullptr, &m_descriptorPool) != VK_SUCCESS) {
@@ -365,7 +384,7 @@ bool VkPreviewRenderer::initialize(QString* error)
 
     // Optional Ray Query Path Tracer descriptor set layout + set
     if (ctx.supportsRayQuery()) {
-        std::array<VkDescriptorSetLayoutBinding, 21> ptBindings{{
+        std::array<VkDescriptorSetLayoutBinding, 23> ptBindings{{
             {0,  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {1,  VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {2,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -387,6 +406,8 @@ bool VkPreviewRenderer::initialize(QString* error)
             {18, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {19, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {21, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {22, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         }};
         VkDescriptorSetLayoutCreateInfo ptLayoutInfo{};
         ptLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -395,6 +416,25 @@ bool VkPreviewRenderer::initialize(QString* error)
         if (vkCreateDescriptorSetLayout(ctx.device(), &ptLayoutInfo, nullptr, &m_ptDescLayout) == VK_SUCCESS) {
             VkDescriptorSetAllocateInfo ptAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_descriptorPool, 1, &m_ptDescLayout};
             vkAllocateDescriptorSets(ctx.device(), &ptAlloc, &m_ptDescSet);
+        }
+
+        // G-Buffer guided A-Trous wavelet denoiser layout (0=BeautyIn, 1=Albedo, 2=NormalDepth, 3=RawAccum, 4=DstImg)
+        std::array<VkDescriptorSetLayoutBinding, 5> atrousBindings{{
+            {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        }};
+        VkDescriptorSetLayoutCreateInfo atrousLayoutInfo{};
+        atrousLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        atrousLayoutInfo.bindingCount = uint32_t(atrousBindings.size());
+        atrousLayoutInfo.pBindings = atrousBindings.data();
+        if (vkCreateDescriptorSetLayout(ctx.device(), &atrousLayoutInfo, nullptr, &m_ptAtrousDescLayout) == VK_SUCCESS) {
+            std::array<VkDescriptorSetLayout, 5> aLayouts;
+            aLayouts.fill(m_ptAtrousDescLayout);
+            VkDescriptorSetAllocateInfo aAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_descriptorPool, 5, aLayouts.data()};
+            vkAllocateDescriptorSets(ctx.device(), &aAlloc, m_ptAtrousDescSets);
         }
     }
 
@@ -537,6 +577,16 @@ bool VkPreviewRenderer::initialize(QString* error)
         ptPlInfo.pPushConstantRanges = &ptPcRange;
         vkCreatePipelineLayout(ctx.device(), &ptPlInfo, nullptr, &m_ptPipelineLayout);
     }
+    if (m_ptAtrousDescLayout) {
+        VkPushConstantRange atPcRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PtAtrousPushConstants)};
+        VkPipelineLayoutCreateInfo atPlInfo{};
+        atPlInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        atPlInfo.setLayoutCount = 1;
+        atPlInfo.pSetLayouts = &m_ptAtrousDescLayout;
+        atPlInfo.pushConstantRangeCount = 1;
+        atPlInfo.pPushConstantRanges = &atPcRange;
+        vkCreatePipelineLayout(ctx.device(), &atPlInfo, nullptr, &m_ptAtrousPipelineLayout);
+    }
 
     // Create default render target (512x512, 4x MSAA) and pipelines
     const VkSampleCountFlagBits initSamples = clampSampleCount(4, ctx.maxMsaaSamples());
@@ -594,6 +644,9 @@ void VkPreviewRenderer::shutdown()
         if (m_bloomPipeline) { vkDestroyPipeline(dev, m_bloomPipeline, nullptr); m_bloomPipeline = VK_NULL_HANDLE; }
         if (m_glarePipeline) { vkDestroyPipeline(dev, m_glarePipeline, nullptr); m_glarePipeline = VK_NULL_HANDLE; }
         if (m_ptPipeline) { vkDestroyPipeline(dev, m_ptPipeline, nullptr); m_ptPipeline = VK_NULL_HANDLE; }
+        if (m_ptAtrousPipeline) { vkDestroyPipeline(dev, m_ptAtrousPipeline, nullptr); m_ptAtrousPipeline = VK_NULL_HANDLE; }
+        if (m_optixDenoiser) { m_optixDenoiser->shutdown(); m_optixDenoiser.reset(); }
+        m_optixChecked = false;
         if (m_pipelineCache) { vkDestroyPipelineCache(dev, m_pipelineCache, nullptr); m_pipelineCache = VK_NULL_HANDLE; }
         if (m_shadowFb) { vkDestroyFramebuffer(dev, m_shadowFb, nullptr); m_shadowFb = VK_NULL_HANDLE; }
         if (m_shadowRenderPass) { vkDestroyRenderPass(dev, m_shadowRenderPass, nullptr); m_shadowRenderPass = VK_NULL_HANDLE; }
@@ -605,10 +658,12 @@ void VkPreviewRenderer::shutdown()
         if (m_bloomPipelineLayout) { vkDestroyPipelineLayout(dev, m_bloomPipelineLayout, nullptr); m_bloomPipelineLayout = VK_NULL_HANDLE; }
         if (m_glarePipelineLayout) { vkDestroyPipelineLayout(dev, m_glarePipelineLayout, nullptr); m_glarePipelineLayout = VK_NULL_HANDLE; }
         if (m_ptPipelineLayout) { vkDestroyPipelineLayout(dev, m_ptPipelineLayout, nullptr); m_ptPipelineLayout = VK_NULL_HANDLE; }
+        if (m_ptAtrousPipelineLayout) { vkDestroyPipelineLayout(dev, m_ptAtrousPipelineLayout, nullptr); m_ptAtrousPipelineLayout = VK_NULL_HANDLE; }
         if (m_meshDescLayout) { vkDestroyDescriptorSetLayout(dev, m_meshDescLayout, nullptr); m_meshDescLayout = VK_NULL_HANDLE; }
         if (m_bgDescLayout) { vkDestroyDescriptorSetLayout(dev, m_bgDescLayout, nullptr); m_bgDescLayout = VK_NULL_HANDLE; }
         if (m_bloomDescLayout) { vkDestroyDescriptorSetLayout(dev, m_bloomDescLayout, nullptr); m_bloomDescLayout = VK_NULL_HANDLE; }
         if (m_ptDescLayout) { vkDestroyDescriptorSetLayout(dev, m_ptDescLayout, nullptr); m_ptDescLayout = VK_NULL_HANDLE; }
+        if (m_ptAtrousDescLayout) { vkDestroyDescriptorSetLayout(dev, m_ptAtrousDescLayout, nullptr); m_ptAtrousDescLayout = VK_NULL_HANDLE; }
         if (m_descriptorPool) { vkDestroyDescriptorPool(dev, m_descriptorPool, nullptr); m_descriptorPool = VK_NULL_HANDLE; }
         if (m_linearWrap) { vkDestroySampler(dev, m_linearWrap, nullptr); m_linearWrap = VK_NULL_HANDLE; }
         if (m_linearClamp) { vkDestroySampler(dev, m_linearClamp, nullptr); m_linearClamp = VK_NULL_HANDLE; }
@@ -618,6 +673,12 @@ void VkPreviewRenderer::shutdown()
         ctx.destroyImage(m_envSource);
         ctx.destroyImage(m_envPrefilter);
         for (int i = 0; i < 13; ++i) ctx.destroyImage(m_slotTextures[i]);
+        for (auto& cs : m_companionSlots) {
+            ctx.destroyBuffer(cs.ubo);
+            for (int t = 0; t < 4; ++t) ctx.destroyImage(cs.tex[t]);
+            ctx.destroyImage(cs.envCube);
+        }
+        m_companionSlots.clear();
         ctx.destroyBuffer(m_uniformBuffer);
         ctx.destroyBuffer(m_groundUbo);
         ctx.destroyBuffer(m_wireOverlayUbo);
@@ -946,10 +1007,29 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
     if (vkCreateFramebuffer(dev, &sdFbInfo, nullptr, &m_sceneDepthFb) != VK_SUCCESS)
         return false;
     if (ctx.supportsRayQuery()) {
+        const VkImageUsageFlags ptHdrUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (!ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
-                             VK_IMAGE_USAGE_STORAGE_BIT,
-                             0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptAccum))
+                             ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptAccum)
+            || !ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptAlbedo)
+            || !ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptNormal)
+            || !ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptDenoiseA)
+            || !ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptDenoiseB))
             return false;
+        const VkDeviceSize hdrPlaneBytes = VkDeviceSize(width) * VkDeviceSize(height) * 4u * sizeof(float);
+        if (!ctx.createBuffer(hdrPlaneBytes * 3u,
+                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                              m_ptHdrStaging, true))
+            return false;
+        if (ctx.supportsExternalMemoryWin32()) {
+            ctx.createExportableBuffer(hdrPlaneBytes * 4u,
+                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                       m_ptInteropBuf, &m_ptInteropHandle);
+        }
     }
     for (int k = 0; k < kGlareLevels; ++k) {
         const uint32_t gw = std::max(1u, width >> (k + 1));
@@ -1010,6 +1090,18 @@ void VkPreviewRenderer::destroyRenderTargets()
     ctx.destroyImage(m_postOut);
     ctx.destroyImage(m_sceneDepth);
     ctx.destroyImage(m_ptAccum);
+    ctx.destroyImage(m_ptAlbedo);
+    ctx.destroyImage(m_ptNormal);
+    ctx.destroyImage(m_ptDenoiseA);
+    ctx.destroyImage(m_ptDenoiseB);
+    if (m_optixDenoiser) m_optixDenoiser->releaseExternalMemory();
+    ctx.destroyBuffer(m_ptInteropBuf);
+#ifdef Q_OS_WIN
+    if (m_ptInteropHandle) { CloseHandle(static_cast<HANDLE>(m_ptInteropHandle)); m_ptInteropHandle = nullptr; }
+#else
+    m_ptInteropHandle = nullptr;
+#endif
+    ctx.destroyBuffer(m_ptHdrStaging);
     for (int k = 0; k < kGlareLevels; ++k) {
         ctx.destroyImage(m_glareA[k]);
         ctx.destroyImage(m_glareB[k]);
@@ -1267,6 +1359,20 @@ bool VkPreviewRenderer::createPipelines(QString* error)
             vkDestroyShaderModule(dev, ptCs, nullptr);
         }
     }
+    if (ctx.supportsRayQuery() && m_ptAtrousPipelineLayout) {
+        if (m_ptAtrousPipeline) { vkDestroyPipeline(dev, m_ptAtrousPipeline, nullptr); m_ptAtrousPipeline = VK_NULL_HANDLE; }
+        if (VkShaderModule atCs = ctx.loadShaderModule(QStringLiteral(":/shaders/vk/pt_atrous.comp.spv"), nullptr)) {
+            VkComputePipelineCreateInfo cpInfo{};
+            cpInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            cpInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            cpInfo.stage.module = atCs;
+            cpInfo.stage.pName = "CSMain";
+            cpInfo.layout = m_ptAtrousPipelineLayout;
+            vkCreateComputePipelines(dev, m_pipelineCache, 1, &cpInfo, nullptr, &m_ptAtrousPipeline);
+            vkDestroyShaderModule(dev, atCs, nullptr);
+        }
+    }
     m_pipelineSamples = m_mainRenderPassSamples;
     m_pipelineHdr = m_mainRenderPassHdr;
     return true;
@@ -1424,6 +1530,85 @@ void VkPreviewRenderer::setTextures(const QImage& base, const QColor& baseFallba
     updateTextureSlot(12, extraMasks, extraMasksFallback, false);
 }
 
+void VkPreviewRenderer::setCompanionMaterials(const QVector<CompanionMaterialData>& companions)
+{
+    if (!m_ready) return;
+    VkContext& ctx = VkContext::shared();
+    VkDevice dev = ctx.device();
+    const int count = std::min(int(companions.size()), kMaxCompanionSlots);
+    bool needsUpload = (m_companionSlots.size() < count);
+    if (!needsUpload) {
+        for (int i = 0; i < m_companionSlots.size(); ++i) {
+            const bool wantActive = (i < count);
+            if (m_companionSlots[i].active != wantActive) { needsUpload = true; break; }
+            if (wantActive) {
+                const QString& key = companions[i].cacheKey;
+                if (key.isEmpty() || m_companionSlots[i].uploadedKey != key) { needsUpload = true; break; }
+            }
+        }
+    }
+    if (!needsUpload) {
+        for (int i = 0; i < count && i < m_companionSlots.size(); ++i)
+            m_companionSlots[i].data = companions[i];
+        return;
+    }
+
+    vkDeviceWaitIdle(dev);
+
+    while (m_companionSlots.size() < count) {
+        CompanionSlot slot;
+        if (!ctx.createBuffer(sizeof(VkPbrFrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                              slot.ubo, true)) {
+            break;
+        }
+        VkDescriptorSetAllocateInfo dsAlloc{};
+        dsAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsAlloc.descriptorPool = m_descriptorPool;
+        dsAlloc.descriptorSetCount = 1;
+        dsAlloc.pSetLayouts = &m_meshDescLayout;
+        if (vkAllocateDescriptorSets(dev, &dsAlloc, &slot.descSet) != VK_SUCCESS) {
+            ctx.destroyBuffer(slot.ubo);
+            break;
+        }
+        m_companionSlots.push_back(std::move(slot));
+    }
+
+    const int activeCount = std::min(count, int(m_companionSlots.size()));
+    for (int i = 0; i < m_companionSlots.size(); ++i) {
+        auto& slot = m_companionSlots[i];
+        slot.active = (i < activeCount);
+        if (!slot.active) continue;
+        const QString& key = companions[i].cacheKey;
+        if (!key.isEmpty() && slot.uploadedKey == key) {
+            // Textures are already resident on the GPU in this slot; skip re-upload.
+            slot.data = companions[i];
+            continue;
+        }
+        slot.data = companions[i];
+        slot.uploadedKey = key;
+        const QImage* imgs[4] = { &slot.data.base, &slot.data.normal, &slot.data.rmaos, &slot.data.emissive };
+        const QColor fallbacks[4] = { slot.data.baseFallback, slot.data.normalFallback, QColor(128, 0, 255, 255), Qt::black };
+        for (int t = 0; t < 4; ++t) {
+            ctx.destroyImage(slot.tex[t]);
+            if (imgs[t] && !imgs[t]->isNull()) {
+                ctx.uploadTexture2D(*imgs[t], true, false, slot.tex[t]);
+            } else {
+                ctx.uploadSolid2D(fallbacks[t], slot.tex[t]);
+            }
+        }
+        ctx.destroyImage(slot.envCube);
+        slot.envCubeMaxMip = 0.0f;
+        if (slot.data.envCubeFaces.size() == 6 && !slot.data.envCubeFaces.front().isNull()) {
+            const bool hdr = slot.data.envCubeFaces.front().format() == QImage::Format_RGBA32FPx4;
+            if (ctx.uploadCubemap(slot.data.envCubeFaces, true, hdr, slot.envCube)) {
+                slot.envCubeMaxMip = float(std::max(1u, slot.envCube.mipLevels) - 1u);
+            }
+        }
+    }
+    m_companionsDescDirty = true;
+}
+
 QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
 {
     if (!m_ready) return {};
@@ -1504,6 +1689,48 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         wireWrites[0].pBufferInfo = &wireUboInfo;
         vkUpdateDescriptorSets(dev, uint32_t(wireWrites.size()), wireWrites.data(), 0, nullptr);
         m_meshDescDirty = false;
+        m_companionsDescDirty = true;
+    }
+    if (m_companionsDescDirty) {
+        std::array<VkDescriptorImageInfo, 3> sampInfos{{
+            {m_linearWrap,   VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+            {m_linearClamp,  VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+            {m_nearestClamp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+        }};
+        for (auto& cs : m_companionSlots) {
+            if (!cs.active || !cs.descSet || !cs.ubo.buffer) continue;
+            VkDescriptorBufferInfo cUboInfo{cs.ubo.buffer, 0, sizeof(VkPbrFrameUniforms)};
+            std::array<VkDescriptorImageInfo, 8> imgInfos{{
+                {VK_NULL_HANDLE, cs.tex[0].view ? cs.tex[0].view : m_slotTextures[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, cs.tex[1].view ? cs.tex[1].view : m_slotTextures[1].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, cs.tex[2].view ? cs.tex[2].view : m_slotTextures[2].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, cs.tex[3].view ? cs.tex[3].view : m_slotTextures[3].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[4].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_brdfLut.view,         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, cs.envCube.view ? cs.envCube.view : m_envPrefilter.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_shadowDepth.view,     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+            }};
+            std::array<VkDescriptorImageInfo, 8> extraInfos{{
+                {VK_NULL_HANDLE, m_slotTextures[5].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[6].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[7].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[8].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[9].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[10].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[11].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[12].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            }};
+            std::array<VkWriteDescriptorSet, 20> cw{};
+            cw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cUboInfo, nullptr};
+            for (uint32_t i = 0; i < 8; ++i)
+                cw[1 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 1 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &imgInfos[i], nullptr, nullptr};
+            for (uint32_t i = 0; i < 3; ++i)
+                cw[9 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 9 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampInfos[i], nullptr, nullptr};
+            for (uint32_t i = 0; i < 8; ++i)
+                cw[12 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 12 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &extraInfos[i], nullptr, nullptr};
+            vkUpdateDescriptorSets(dev, uint32_t(cw.size()), cw.data(), 0, nullptr);
+        }
+        m_companionsDescDirty = false;
     }
     if (m_bloomDescDirty && m_bloomA.view && m_bloomB.view && m_postOut.view && m_ssaoOut.view && m_sceneDepth.view) {
         const auto bindBloom = [&](VkDescriptorSet dstSet, VkImageView s0, VkImageView s1, VkImageLayout s1Layout, VkImageView dst) {
@@ -1578,7 +1805,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
     if (params.drawGround) {
         VkPbrFrameUniforms gUbo = ubo;
         copyMat4(gUbo.uModel, QMatrix4x4());
-        gUbo.uBaseColorWeight[0] = 1.0f; gUbo.uBaseColorWeight[1] = 1.0f; gUbo.uBaseColorWeight[2] = 1.0f; gUbo.uBaseColorWeight[3] = 1.0f;
+        gUbo.uBaseColorWeight[0] = float(params.groundColor.redF()); gUbo.uBaseColorWeight[1] = float(params.groundColor.greenF()); gUbo.uBaseColorWeight[2] = float(params.groundColor.blueF()); gUbo.uBaseColorWeight[3] = 1.0f;
         gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
         gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
         gUbo.uSpecColorIor[0] = 1.0f;     gUbo.uSpecColorIor[1] = 1.0f;     gUbo.uSpecColorIor[2] = 1.0f;      gUbo.uSpecColorIor[3] = 1.5f;
@@ -1602,6 +1829,57 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         std::memcpy(m_groundUbo.mapped, &gUbo, sizeof(gUbo));
     }
 
+    for (auto& cs : m_companionSlots) {
+        if (!cs.active || !cs.ubo.mapped) continue;
+        const auto& cd = cs.data;
+        VkPbrFrameUniforms cUbo = ubo;
+        cUbo.uBaseColorWeight[0] = float(cd.baseFallback.redF());
+        cUbo.uBaseColorWeight[1] = float(cd.baseFallback.greenF());
+        cUbo.uBaseColorWeight[2] = float(cd.baseFallback.blueF());
+        cUbo.uBaseColorWeight[3] = cd.colorScale;
+        cUbo.uBaseTintOpacity[0] = cd.tint.x();
+        cUbo.uBaseTintOpacity[1] = cd.tint.y();
+        cUbo.uBaseTintOpacity[2] = cd.tint.z();
+        cUbo.uBaseTintOpacity[3] = cd.opacity * cd.globalOpacity;
+        cUbo.uRmaosFallback[0] = cd.roughness;
+        cUbo.uRmaosFallback[1] = cd.metallic;
+        cUbo.uRmaosFallback[2] = cd.ao;
+        cUbo.uRmaosFallback[3] = cd.specularWeight;
+        cUbo.uSpecColorIor[0] = cd.specularColor.x(); cUbo.uSpecColorIor[1] = cd.specularColor.y(); cUbo.uSpecColorIor[2] = cd.specularColor.z(); cUbo.uSpecColorIor[3] = 1.5f;
+        if (cs.envCube.view) {
+            cUbo.uEnvParams[1] = cs.envCubeMaxMip;
+        }
+        cUbo.uKeyColor[3] *= cd.iblIntensity;
+        cUbo.uEmissiveColorLum[0] = float(cd.emissiveColor.redF());
+        cUbo.uEmissiveColorLum[1] = float(cd.emissiveColor.greenF());
+        cUbo.uEmissiveColorLum[2] = float(cd.emissiveColor.blueF());
+        cUbo.uEmissiveColorLum[3] = cd.emissiveIntensity;
+        cUbo.uCoatParams[0] = 0.0f; cUbo.uFilmFuzzWeights[0] = 0.0f; cUbo.uFilmFuzzWeights[1] = 0.0f; cUbo.uSubsurfaceColorW[3] = 0.0f;
+        cUbo.uFlags0[0] = (cd.hasBase && !cd.overrideBaseColor) ? 1.0f : 0.0f;
+        cUbo.uFlags0[1] = (cd.hasNormal && !cd.overrideNormal) ? 1.0f : 0.0f;
+        cUbo.uFlags0[2] = cd.hasRmaos ? 1.0f : 0.0f;
+        cUbo.uFlags0[3] = (cd.hasEmissive && !cd.overrideEmissiveColor) ? 1.0f : 0.0f;
+        cUbo.uSubsurfaceParams[3] = cd.normalStrength;
+        cUbo.uViewportSize[2] = cd.alphaThreshold;
+        cUbo.uViewportSize[3] = float(cd.compositionMode);
+        cUbo.uParallaxParams[0] = 0.0f; cUbo.uParallaxParams[3] = 0.0f;
+        cUbo.uRmaosMapMask[0] = cd.useRoughness ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[1] = cd.useMetallic ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[2] = cd.useAo ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[3] = cd.useSpecularWeight ? 1.0f : 0.0f;
+        cUbo.uStateTint[0] = 1.0f; cUbo.uStateTint[1] = 1.0f; cUbo.uStateTint[2] = 1.0f; cUbo.uStateTint[3] = 0.0f;
+        cUbo.uStateCoatColor[3] = 0.0f; cUbo.uStateParams[1] = 0.0f; cUbo.uStateParams[2] = 0.0f; cUbo.uStateParams[3] = 0.0f;
+        cUbo.uStateGlowColor[3] = 0.0f;
+        cUbo.uSubsurfaceBaseShape[0] = 0.0f;
+        cUbo.uSubsurfaceBaseShape[3] = (cd.hasBase && !cd.overrideOpacity) ? 4.0f : 0.0f;
+        cUbo.uCustomEffects0[0] = 0.0f; cUbo.uCustomEffects0[1] = 0.0f; cUbo.uCustomEffects0[3] = 0.0f;
+        cUbo.uCustomEffects1[0] = 0.0f; cUbo.uCustomEffects1[1] = 0.0f; cUbo.uCustomEffects1[3] = 0.0f;
+        cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
+        cUbo.uDetailBentParams[0] = 0.0f; cUbo.uDetailBentParams[2] = 0.0f; cUbo.uDetailBentParams[3] = 0.0f;
+        cUbo.uSubsurfaceExtra[0] = 1.0f; cUbo.uSubsurfaceExtra[1] = 0.0f; cUbo.uSubsurfaceExtra[2] = 0.0f; cUbo.uSubsurfaceExtra[3] = 0.0f;
+        std::memcpy(cs.ubo.mapped, &cUbo, sizeof(cUbo));
+    }
+
     const bool ok = ctx.executeImmediate([&](VkCommandBuffer cmd) {
         // 1. Shadow map pass
         if (m_meshIndexCount > 0 && ubo.uEnvParams[3] > 0.5f) {
@@ -1622,7 +1900,14 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_meshVbo.buffer, &off);
             vkCmdBindIndexBuffer(cmd, m_meshIbo.buffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            if (params.submeshDraws.isEmpty()) {
+                vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            } else {
+                for (const auto& sd : params.submeshDraws) {
+                    if (sd.indexCount > 0)
+                        vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                }
+            }
             vkCmdEndRenderPass(cmd);
         }
 
@@ -1647,7 +1932,14 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 vkCmdPushConstants(cmd, m_shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &m_meshVbo.buffer, &off);
                 vkCmdBindIndexBuffer(cmd, m_meshIbo.buffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+                if (params.submeshDraws.isEmpty()) {
+                    vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+                } else {
+                    for (const auto& sd : params.submeshDraws) {
+                        if (sd.indexCount > 0)
+                            vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                    }
+                }
             }
             if (params.drawGround && m_groundVbo.buffer && m_groundIbo.buffer) {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &m_groundDescSet, 0, nullptr);
@@ -1703,22 +1995,52 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
 
         // PBR Mesh
         if (m_meshIndexCount > 0) {
-            const int alphaMode = int(params.uniforms.uViewportSize[3] + 0.5f) & 7;
-            VkPipeline meshPipe = m_meshPipeline;
-            if (params.wireframe && m_meshWirePipeline) meshPipe = m_meshWirePipeline;
-            else if (alphaMode == 3 && m_meshPremulPipeline) meshPipe = m_meshPremulPipeline;
-            else if (alphaMode == 4 && m_meshAddPipeline) meshPipe = m_meshAddPipeline;
-            else if (alphaMode == 5 && m_meshMulPipeline) meshPipe = m_meshMulPipeline;
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipelineLayout, 0, 1, &m_meshDescSet, 0, nullptr);
+            const auto pipelineForMode = [&](int mode) -> VkPipeline {
+                if (params.wireframe && m_meshWirePipeline) return m_meshWirePipeline;
+                if (mode == 3 && m_meshPremulPipeline) return m_meshPremulPipeline;
+                if (mode == 4 && m_meshAddPipeline) return m_meshAddPipeline;
+                if (mode == 5 && m_meshMulPipeline) return m_meshMulPipeline;
+                return m_meshPipeline;
+            };
+            const int activeAlphaMode = int(params.uniforms.uViewportSize[3] + 0.5f) & 7;
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_meshVbo.buffer, &off);
             vkCmdBindIndexBuffer(cmd, m_meshIbo.buffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            if (params.submeshDraws.isEmpty()) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineForMode(activeAlphaMode));
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipelineLayout, 0, 1, &m_meshDescSet, 0, nullptr);
+                vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+            } else {
+                // Draw opaque / alpha-tested submeshes first, then blended/transparent submeshes
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (const auto& sd : params.submeshDraws) {
+                        if (sd.indexCount == 0) continue;
+                        VkDescriptorSet ds = m_meshDescSet;
+                        int mode = activeAlphaMode;
+                        if (sd.companionIndex >= 0 && sd.companionIndex < m_companionSlots.size()
+                            && m_companionSlots[sd.companionIndex].active && m_companionSlots[sd.companionIndex].descSet) {
+                            ds = m_companionSlots[sd.companionIndex].descSet;
+                            mode = m_companionSlots[sd.companionIndex].data.compositionMode & 7;
+                        }
+                        const bool isBlended = (mode >= 2);
+                        if ((pass == 0 && isBlended) || (pass == 1 && !isBlended)) continue;
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineForMode(mode));
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipelineLayout, 0, 1, &ds, 0, nullptr);
+                        vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                    }
+                }
+            }
             if (params.wireframeOverlay && !params.wireframe && m_meshWirePipeline) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshWirePipeline);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipelineLayout, 0, 1, &m_wireOverlayDescSet, 0, nullptr);
-                vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+                if (params.submeshDraws.isEmpty()) {
+                    vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
+                } else {
+                    for (const auto& sd : params.submeshDraws) {
+                        if (sd.indexCount > 0)
+                            vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                    }
+                }
             }
         }
 
@@ -2071,7 +2393,63 @@ bool VkPreviewRenderer::buildTlas(const QMatrix4x4& model)
     return ok;
 }
 
-QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int sampleIndex, int maxBounces, float fireflyClamp, bool denoise)
+int VkPreviewRenderer::maxTraceBatchSize() const
+{
+    const VkPhysicalDevice phys = VkContext::shared().physicalDevice();
+    if (!phys) return 8;
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(phys, &props);
+    VkPhysicalDeviceMemoryProperties mem{};
+    vkGetPhysicalDeviceMemoryProperties(phys, &mem);
+    uint64_t deviceLocalBytes = 0;
+    for (uint32_t i = 0; i < mem.memoryHeapCount; ++i) {
+        if ((mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
+            deviceLocalBytes += mem.memoryHeaps[i].size;
+    }
+    const double vramGiB = double(deviceLocalBytes) / (1024.0 * 1024.0 * 1024.0);
+    const bool discrete = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+    if (discrete && vramGiB >= 11.0) return 64;
+    if (discrete && vramGiB >= 5.5)  return 24;
+    return 6;
+}
+
+double VkPreviewRenderer::targetTraceFrameMs() const
+{
+    const int cap = maxTraceBatchSize();
+    if (cap >= 64) return 14.0;
+    if (cap >= 24) return 12.0;
+    return 8.0;
+}
+
+bool VkPreviewRenderer::supportsOptixDenoiser() const
+{
+    if (!m_optixChecked) {
+        m_optixChecked = true;
+        const VkPhysicalDevice phys = VkContext::shared().physicalDevice();
+        if (phys) {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(phys, &props);
+            // Only probe NVIDIA OptiX on NVIDIA GPUs (vendorID 0x10DE)
+            if (props.vendorID == 0x10DEu) {
+                auto eng = std::make_unique<OptixDenoiserEngine>();
+                if (eng->initialize(nullptr)) {
+                    m_optixDenoiser = std::move(eng);
+                }
+            }
+        }
+    }
+    return m_optixDenoiser && m_optixDenoiser->isReady();
+}
+
+QString VkPreviewRenderer::activeDenoiserName(TraceDenoiserMode mode) const
+{
+    if (mode == TraceDenoiserMode::Off) return QStringLiteral("Off");
+    if (mode == TraceDenoiserMode::OptiX && supportsOptixDenoiser())
+        return QStringLiteral("OptiX RTX AI");
+    return QStringLiteral("Vulkan A-Trous");
+}
+
+QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int sampleIndex, int maxBounces, float fireflyClamp, TraceDenoiserMode denoiserMode, int batchSamples)
 {
     if (!supportsRayQuery() || m_meshIndexCount < 3) return {};
     VkContext& ctx = VkContext::shared();
@@ -2105,6 +2483,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         }};
         VkDescriptorImageInfo accumInfo{VK_NULL_HANDLE, m_ptAccum.view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo outInfo{VK_NULL_HANDLE, m_postOut.view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo albedoInfo{VK_NULL_HANDLE, m_ptAlbedo.view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo normalInfo{VK_NULL_HANDLE, m_ptNormal.view, VK_IMAGE_LAYOUT_GENERAL};
         std::array<VkDescriptorImageInfo, 7> ptExtraTex{{
             {VK_NULL_HANDLE, m_slotTextures[6].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_slotTextures[7].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -2115,7 +2495,7 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
             {VK_NULL_HANDLE, m_slotTextures[12].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         }};
 
-        std::array<VkWriteDescriptorSet, 21> writes{};
+        std::array<VkWriteDescriptorSet, 23> writes{};
         writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
         writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &asWrite, m_ptDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, nullptr, nullptr, nullptr};
         writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &vbInfo, nullptr};
@@ -2128,7 +2508,33 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 13, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &outInfo, nullptr, nullptr};
         for (uint32_t i = 0; i < 7; ++i)
             writes[14 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 14 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ptExtraTex[i], nullptr, nullptr};
+        writes[21] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 21, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &albedoInfo, nullptr, nullptr};
+        writes[22] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 22, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &normalInfo, nullptr, nullptr};
         vkUpdateDescriptorSets(dev, uint32_t(writes.size()), writes.data(), 0, nullptr);
+
+        // Bind the 5 A-Trous denoiser passes (0: Accum->A, 1: A->B, 2: B->A, 3: A->B, 4: B->PostOut)
+        if (m_ptAtrousDescSets[0] && m_ptAlbedo.view && m_ptNormal.view && m_ptDenoiseA.view && m_ptDenoiseB.view) {
+            const auto bindAtrous = [&](VkDescriptorSet set, VkImageView beautyIn, VkImageView dstImg) {
+                VkDescriptorImageInfo b0{VK_NULL_HANDLE, beautyIn,         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo b1{VK_NULL_HANDLE, m_ptAlbedo.view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo b2{VK_NULL_HANDLE, m_ptNormal.view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo b3{VK_NULL_HANDLE, m_ptAccum.view,   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo b4{VK_NULL_HANDLE, dstImg,           VK_IMAGE_LAYOUT_GENERAL};
+                std::array<VkWriteDescriptorSet, 5> aw{{
+                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &b0, nullptr, nullptr},
+                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &b1, nullptr, nullptr},
+                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &b2, nullptr, nullptr},
+                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &b3, nullptr, nullptr},
+                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &b4, nullptr, nullptr},
+                }};
+                vkUpdateDescriptorSets(dev, uint32_t(aw.size()), aw.data(), 0, nullptr);
+            };
+            bindAtrous(m_ptAtrousDescSets[0], m_ptAccum.view,    m_ptDenoiseA.view);
+            bindAtrous(m_ptAtrousDescSets[1], m_ptDenoiseA.view, m_ptDenoiseB.view);
+            bindAtrous(m_ptAtrousDescSets[2], m_ptDenoiseB.view, m_ptDenoiseA.view);
+            bindAtrous(m_ptAtrousDescSets[3], m_ptDenoiseA.view, m_ptDenoiseB.view);
+            bindAtrous(m_ptAtrousDescSets[4], m_ptDenoiseB.view, m_postOut.view);
+        }
         m_ptDescDirty = false;
     }
 
@@ -2150,7 +2556,7 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     if (params.drawGround) {
         VkPbrFrameUniforms gUbo = ubo;
         copyMat4(gUbo.uModel, QMatrix4x4());
-        gUbo.uBaseColorWeight[0] = 1.0f; gUbo.uBaseColorWeight[1] = 1.0f; gUbo.uBaseColorWeight[2] = 1.0f; gUbo.uBaseColorWeight[3] = 1.0f;
+        gUbo.uBaseColorWeight[0] = float(params.groundColor.redF()); gUbo.uBaseColorWeight[1] = float(params.groundColor.greenF()); gUbo.uBaseColorWeight[2] = float(params.groundColor.blueF()); gUbo.uBaseColorWeight[3] = 1.0f;
         gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
         gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
         gUbo.uSpecColorIor[0] = 1.0f;     gUbo.uSpecColorIor[1] = 1.0f;     gUbo.uSpecColorIor[2] = 1.0f;      gUbo.uSpecColorIor[3] = 1.5f;
@@ -2174,6 +2580,60 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         std::memcpy(m_groundUbo.mapped, &gUbo, sizeof(gUbo));
     }
 
+    for (auto& cs : m_companionSlots) {
+        if (!cs.active || !cs.ubo.mapped) continue;
+        const auto& cd = cs.data;
+        VkPbrFrameUniforms cUbo = ubo;
+        cUbo.uBaseColorWeight[0] = float(cd.baseFallback.redF());
+        cUbo.uBaseColorWeight[1] = float(cd.baseFallback.greenF());
+        cUbo.uBaseColorWeight[2] = float(cd.baseFallback.blueF());
+        cUbo.uBaseColorWeight[3] = cd.colorScale;
+        cUbo.uBaseTintOpacity[0] = cd.tint.x();
+        cUbo.uBaseTintOpacity[1] = cd.tint.y();
+        cUbo.uBaseTintOpacity[2] = cd.tint.z();
+        cUbo.uBaseTintOpacity[3] = cd.opacity * cd.globalOpacity;
+        cUbo.uRmaosFallback[0] = cd.roughness;
+        cUbo.uRmaosFallback[1] = cd.metallic;
+        cUbo.uRmaosFallback[2] = cd.ao;
+        cUbo.uRmaosFallback[3] = cd.specularWeight;
+        cUbo.uSpecColorIor[0] = cd.specularColor.x(); cUbo.uSpecColorIor[1] = cd.specularColor.y(); cUbo.uSpecColorIor[2] = cd.specularColor.z(); cUbo.uSpecColorIor[3] = 1.5f;
+        if (cs.envCube.view) {
+            cUbo.uEnvParams[1] = cs.envCubeMaxMip;
+        }
+        cUbo.uKeyColor[3] *= cd.iblIntensity;
+        cUbo.uEmissiveColorLum[0] = float(cd.emissiveColor.redF());
+        cUbo.uEmissiveColorLum[1] = float(cd.emissiveColor.greenF());
+        cUbo.uEmissiveColorLum[2] = float(cd.emissiveColor.blueF());
+        cUbo.uEmissiveColorLum[3] = cd.emissiveIntensity;
+        cUbo.uCoatParams[0] = 0.0f; cUbo.uFilmFuzzWeights[0] = 0.0f; cUbo.uFilmFuzzWeights[1] = 0.0f; cUbo.uSubsurfaceColorW[3] = 0.0f;
+        cUbo.uFlags0[0] = (cd.hasBase && !cd.overrideBaseColor) ? 1.0f : 0.0f;
+        cUbo.uFlags0[1] = (cd.hasNormal && !cd.overrideNormal) ? 1.0f : 0.0f;
+        cUbo.uFlags0[2] = cd.hasRmaos ? 1.0f : 0.0f;
+        cUbo.uFlags0[3] = (cd.hasEmissive && !cd.overrideEmissiveColor) ? 1.0f : 0.0f;
+        cUbo.uSubsurfaceParams[3] = cd.normalStrength;
+        cUbo.uViewportSize[2] = cd.alphaThreshold;
+        cUbo.uViewportSize[3] = float(cd.compositionMode);
+        cUbo.uParallaxParams[0] = 0.0f; cUbo.uParallaxParams[3] = 0.0f;
+        cUbo.uRmaosMapMask[0] = cd.useRoughness ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[1] = cd.useMetallic ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[2] = cd.useAo ? 1.0f : 0.0f;
+        cUbo.uRmaosMapMask[3] = cd.useSpecularWeight ? 1.0f : 0.0f;
+        cUbo.uStateTint[0] = 1.0f; cUbo.uStateTint[1] = 1.0f; cUbo.uStateTint[2] = 1.0f; cUbo.uStateTint[3] = 0.0f;
+        cUbo.uStateCoatColor[3] = 0.0f; cUbo.uStateParams[1] = 0.0f; cUbo.uStateParams[2] = 0.0f; cUbo.uStateParams[3] = 0.0f;
+        cUbo.uStateGlowColor[3] = 0.0f;
+        cUbo.uSubsurfaceBaseShape[0] = 0.0f;
+        cUbo.uSubsurfaceBaseShape[3] = (cd.hasBase && !cd.overrideOpacity) ? 4.0f : 0.0f;
+        cUbo.uCustomEffects0[0] = 0.0f; cUbo.uCustomEffects0[1] = 0.0f; cUbo.uCustomEffects0[3] = 0.0f;
+        cUbo.uCustomEffects1[0] = 0.0f; cUbo.uCustomEffects1[1] = 0.0f; cUbo.uCustomEffects1[3] = 0.0f;
+        cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
+        cUbo.uDetailBentParams[0] = 0.0f; cUbo.uDetailBentParams[2] = 0.0f; cUbo.uDetailBentParams[3] = 0.0f;
+        cUbo.uSubsurfaceExtra[0] = 1.0f; cUbo.uSubsurfaceExtra[1] = 0.0f; cUbo.uSubsurfaceExtra[2] = 0.0f; cUbo.uSubsurfaceExtra[3] = 0.0f;
+        std::memcpy(cs.ubo.mapped, &cUbo, sizeof(cUbo));
+    }
+
+    const int batchCount = std::clamp(batchSamples, 1, 64);
+    const int endSample = std::max(0, sampleIndex) + batchCount;
+
     PtPushConstants pc{};
     copyMat4(pc.invViewProj, params.invViewProj);
     pc.width = m_rtWidth;
@@ -2183,52 +2643,139 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     pc.maxBounces = uint32_t(std::clamp(maxBounces, 1, 8));
     pc.fireflyClamp = std::clamp(fireflyClamp, 1.0f, 100.0f);
     pc.drawGround = params.drawGround ? 1u : 0u;
+    pc.groundColorRgba = uint32_t(params.groundColor.red())
+        | (uint32_t(params.groundColor.green()) << 8u)
+        | (uint32_t(params.groundColor.blue()) << 16u)
+        | 0xFF000000u;
 
-    const bool doDenoise = denoise && sampleIndex < 32 && m_bloomPipeline != VK_NULL_HANDLE && m_denoiseDescSet != VK_NULL_HANDLE && m_ssaoOut.view != VK_NULL_HANDLE;
-    if (doDenoise && m_bloomDescDirty && m_postOut.view && m_ssaoOut.view) {
-        VkDescriptorImageInfo i0{VK_NULL_HANDLE, m_postOut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo sm{m_linearClamp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-        VkDescriptorImageInfo io{VK_NULL_HANDLE, m_ssaoOut.view, VK_IMAGE_LAYOUT_GENERAL};
-        std::array<VkWriteDescriptorSet, 4> w{{
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_denoiseDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &i0, nullptr, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_denoiseDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &i0, nullptr, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_denoiseDescSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER,       &sm, nullptr, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_denoiseDescSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &io, nullptr, nullptr},
-        }};
-        vkUpdateDescriptorSets(dev, uint32_t(w.size()), w.data(), 0, nullptr);
-    }
+    // Keep frame 0 (interactive orbiting) 100% on-GPU via Vulkan A-Trous (0.2 ms, zero PCIe stalls).
+    const bool optixAvail = supportsOptixDenoiser() && m_ptHdrStaging.mapped && m_ptAtrousPipeline && m_ptAtrousDescSets[4];
+    const bool wantOptix = optixAvail && (denoiserMode == TraceDenoiserMode::OptiX) && (sampleIndex > 0 || batchCount >= 16);
+    const bool wantAtrous = !wantOptix && denoiserMode != TraceDenoiserMode::Off
+        && m_ptAtrousPipeline && m_ptAtrousDescSets[0];
 
+    const uint32_t gx = (m_rtWidth + 7) / 8;
+    const uint32_t gy = (m_rtHeight + 7) / 8;
+    const int32_t tonemapOp = int32_t(ubo.uFlags1[3] + 0.5f);
+    const float exposure = ubo.uCameraPos[3];
+
+    // Step 1: Run the batched Ray Query path tracing dispatches (+ optional Vulkan A-Trous or HDR readback for OptiX)
     const bool ok = ctx.executeImmediate([&](VkCommandBuffer cmd) {
         if (sampleIndex <= 0) {
-            VkContext::transitionImageLayout(cmd, m_ptAccum.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
         }
         VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptPipelineLayout, 0, 1, &m_ptDescSet, 0, nullptr);
-        vkCmdPushConstants(cmd, m_ptPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, (m_rtWidth + 7) / 8, (m_rtHeight + 7) / 8, 1);
-
-        VkImage readbackImg = m_postOut.image;
-        if (doDenoise) {
-            VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-            VkContext::transitionImageLayout(cmd, m_ssaoOut.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bloomPipeline);
-            const float blend = std::clamp(1.0f - float(sampleIndex) / 32.0f, 0.0f, 1.0f);
-            PostBloomPushConstants dpc{m_rtWidth, m_rtHeight, m_rtWidth, m_rtHeight, 5u, blend, 0.0f, 0.0f};
-            vkCmdPushConstants(cmd, m_bloomPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dpc), &dpc);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_bloomPipelineLayout, 0, 1, &m_denoiseDescSet, 0, nullptr);
-            vkCmdDispatch(cmd, (m_rtWidth + 7) / 8, (m_rtHeight + 7) / 8, 1);
-            VkContext::transitionImageLayout(cmd, m_ssaoOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-            readbackImg = m_ssaoOut.image;
-        } else {
-            VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkMemoryBarrier accumBarrier{};
+        accumBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        accumBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        accumBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        for (int s = 0; s < batchCount; ++s) {
+            pc.sampleIndex = uint32_t(std::max(0, sampleIndex) + s);
+            vkCmdPushConstants(cmd, m_ptPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+            if (s + 1 < batchCount) {
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 1, &accumBarrier, 0, nullptr, 0, nullptr);
+            }
         }
 
+        if (wantOptix) {
+            const bool useZeroCopy = (m_ptInteropBuf.buffer != VK_NULL_HANDLE && m_ptInteropHandle != nullptr);
+            VkBuffer dstBuf = useZeroCopy ? m_ptInteropBuf.buffer : m_ptHdrStaging.buffer;
+            // Copy Beauty + Albedo + Normal (RGBA32F) for OptiX RTX Tensor Core denoising
+            VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            const VkDeviceSize planeBytes = VkDeviceSize(m_rtWidth) * VkDeviceSize(m_rtHeight) * 4u * sizeof(float);
+            VkBufferImageCopy c0{}; c0.bufferOffset = 0;               c0.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; c0.imageExtent = {m_rtWidth, m_rtHeight, 1};
+            VkBufferImageCopy c1{}; c1.bufferOffset = planeBytes;      c1.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; c1.imageExtent = {m_rtWidth, m_rtHeight, 1};
+            VkBufferImageCopy c2{}; c2.bufferOffset = planeBytes * 2u; c2.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; c2.imageExtent = {m_rtWidth, m_rtHeight, 1};
+            vkCmdCopyImageToBuffer(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstBuf, 1, &c0);
+            vkCmdCopyImageToBuffer(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstBuf, 1, &c1);
+            vkCmdCopyImageToBuffer(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstBuf, 1, &c2);
+            // Restore GENERAL layout for the next progressive sample batch
+            VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+
+            if (!useZeroCopy) {
+                VkBufferMemoryBarrier hb{};
+                hb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                hb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.buffer = m_ptHdrStaging.buffer;
+                hb.size = VK_WHOLE_SIZE;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &hb, 0, nullptr);
+            }
+            return;
+        }
+
+        if (wantAtrous) {
+            // Pure-Vulkan 5-pass Albedo/Normal/Depth-guided A-Trous wavelet denoiser (works on all GPUs)
+            VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseA.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipeline);
+            const float denoiseBlend = std::clamp(1.0f - float(std::max(0, endSample - 8)) / 120.0f, 0.15f, 1.0f);
+            const float sigmaL = std::clamp(1.35f / std::sqrt(float(std::max(endSample, 1))), 0.12f, 1.35f);
+
+            // Pass 0: firefly reject + albedo demodulate (Accum -> A)
+            PtAtrousPushConstants apc{m_rtWidth, m_rtHeight, 0u, 1, denoiseBlend, exposure, tonemapOp, sigmaL};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[0], 0, nullptr);
+            vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+
+            // Pass 1: A-Trous step 1 (A -> B)
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseA.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            apc.mode = 1u; apc.stepSize = 1;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[1], 0, nullptr);
+            vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+
+            // Pass 2: A-Trous step 2 (B -> A)
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseA.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            apc.stepSize = 2;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[2], 0, nullptr);
+            vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+
+            // Pass 3: A-Trous step 4 (A -> B)
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseA.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            apc.stepSize = 4;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[3], 0, nullptr);
+            vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+
+            // Pass 4: Remodulate albedo + blend + tonemap (B -> PostOut)
+            VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            apc.mode = 2u;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[4], 0, nullptr);
+            vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+            vkCmdDispatch(cmd, gx, gy, 1);
+
+            // Restore G-buffers to GENERAL for the next progressive sample batch
+            VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+            VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+
+        VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {m_rtWidth, m_rtHeight, 1};
-        vkCmdCopyImageToBuffer(cmd, readbackImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readbackStaging.buffer, 1, &copy);
+        vkCmdCopyImageToBuffer(cmd, m_postOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readbackStaging.buffer, 1, &copy);
 
         VkBufferMemoryBarrier hostBarrier{};
         hostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -2244,6 +2791,71 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     });
 
     if (!ok) return {};
+
+    if (wantOptix) {
+        const VkDeviceSize planeBytes = VkDeviceSize(m_rtWidth) * VkDeviceSize(m_rtHeight) * 4u * sizeof(float);
+        const float optixBlend = (endSample > 256) ? std::clamp(float(endSample - 256) / 512.0f, 0.0f, 0.35f) : 0.0f;
+        const bool useZeroCopy = (m_ptInteropBuf.buffer != VK_NULL_HANDLE && m_ptInteropHandle != nullptr);
+        bool optixOk = false;
+        VkBuffer srcHdrBuf = m_ptHdrStaging.buffer;
+        VkDeviceSize srcHdrOffset = 0;
+
+        if (useZeroCopy) {
+            optixOk = m_optixDenoiser->denoiseSharedBuffer(m_rtWidth, m_rtHeight, m_ptInteropHandle, size_t(m_ptInteropBuf.size), optixBlend);
+            srcHdrBuf = m_ptInteropBuf.buffer;
+            srcHdrOffset = planeBytes * 3u;
+        } else {
+            const size_t planeFloats = size_t(m_rtWidth) * size_t(m_rtHeight) * 4u;
+            float* basePtr = static_cast<float*>(m_ptHdrStaging.mapped);
+            optixOk = m_optixDenoiser->denoise(m_rtWidth, m_rtHeight, basePtr, basePtr + planeFloats, basePtr + planeFloats * 2u, basePtr, optixBlend);
+        }
+        if (optixOk) {
+            // Copy denoised HDR into m_ptDenoiseB (in-VRAM when zero-copy!) and tonemap with our shared Vulkan tonemapper (mode 3)
+            const bool tmOk = ctx.executeImmediate([&](VkCommandBuffer cmd) {
+                VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+                VkBufferImageCopy up{};
+                up.bufferOffset = srcHdrOffset;
+                up.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                up.imageExtent = {m_rtWidth, m_rtHeight, 1};
+                vkCmdCopyBufferToImage(cmd, srcHdrBuf, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &up);
+                VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+                VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipeline);
+                PtAtrousPushConstants apc{m_rtWidth, m_rtHeight, 3u, 1, 1.0f, exposure, tonemapOp, 1.0f};
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[4], 0, nullptr);
+                vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
+                vkCmdDispatch(cmd, gx, gy, 1);
+
+                VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+                VkBufferImageCopy dn{};
+                dn.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                dn.imageExtent = {m_rtWidth, m_rtHeight, 1};
+                vkCmdCopyImageToBuffer(cmd, m_postOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readbackStaging.buffer, 1, &dn);
+
+                VkBufferMemoryBarrier hb{};
+                hb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                hb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.buffer = m_readbackStaging.buffer;
+                hb.size = VK_WHOLE_SIZE;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &hb, 0, nullptr);
+            });
+            if (!tmOk) return {};
+        } else {
+            // Seamless fallback: read back the raw m_postOut already written by pathtrace_rq
+            ctx.executeImmediate([&](VkCommandBuffer cmd) {
+                VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+                VkBufferImageCopy dn{};
+                dn.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                dn.imageExtent = {m_rtWidth, m_rtHeight, 1};
+                vkCmdCopyImageToBuffer(cmd, m_postOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readbackStaging.buffer, 1, &dn);
+            });
+        }
+    }
+
     QImage out(int(m_rtWidth), int(m_rtHeight), QImage::Format_RGBA8888);
     const uchar* src = static_cast<const uchar*>(m_readbackStaging.mapped);
     for (uint32_t y = 0; y < m_rtHeight; ++y)

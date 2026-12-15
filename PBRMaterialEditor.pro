@@ -34,6 +34,7 @@ SOURCES += \
     src/openpbrinputcard.cpp \
     src/previewmesh.cpp \
     src/vkcontext.cpp \
+    src/optixdenoiser.cpp \
     src/vkpreviewrenderer.cpp \
     src/materialpreviewwidget.cpp \
     src/mainwindow.cpp \
@@ -64,6 +65,7 @@ HEADERS += \
     src/openpbrinputcard.h \
     src/previewmesh.h \
     src/vkcontext.h \
+    src/optixdenoiser.h \
     src/vkpreviewrenderer.h \
     src/glareweights.h \
     src/materialpreviewwidget.h \
