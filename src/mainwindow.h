@@ -196,6 +196,7 @@ private:
     QPushButton* m_compileDropButton = nullptr;
     QFrame* m_compiledBanner = nullptr;
     QLineEdit* m_search = nullptr;
+    QWidget* m_pbrSearchHost = nullptr;
     QCompleter* m_searchCompleter = nullptr;
     QListWidget* m_navigation = nullptr;
     QFrame* m_navBar = nullptr;

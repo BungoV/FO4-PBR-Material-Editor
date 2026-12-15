@@ -1635,7 +1635,6 @@ void MainWindow::buildWindow()
     m_searchCompleter->setFilterMode(Qt::MatchContains);
     m_searchCompleter->setCompletionMode(QCompleter::PopupCompletion);
     m_search->setCompleter(m_searchCompleter);
-    editorLayout->addWidget(m_search);
 
     m_navigation = new QListWidget(editorPane);
     m_navigation->hide();
@@ -1657,6 +1656,14 @@ void MainWindow::buildWindow()
     auto* pagesLayout = new QVBoxLayout(pagesTabPane);
     pagesLayout->setContentsMargins(4, 4, 4, 4);
     pagesLayout->setSpacing(6);
+
+    m_pbrSearchHost = new QWidget(pagesTabPane);
+    auto* pbrSearchLay = new QHBoxLayout(m_pbrSearchHost);
+    pbrSearchLay->setContentsMargins(5, 5, 5, 0);
+    pbrSearchLay->setSpacing(0);
+    m_search->setParent(m_pbrSearchHost);
+    pbrSearchLay->addWidget(m_search, 1);
+    pagesLayout->addWidget(m_pbrSearchHost, 0);
 
     m_compiledBanner = new QFrame(pagesTabPane);
     m_compiledBanner->setObjectName(QStringLiteral("Card"));
@@ -4012,6 +4019,11 @@ void MainWindow::hideLegacyBgsmView()
     m_activeLegacyMat.reset();
     m_activeLegacyPath.clear();
     m_activeLegacyTexRoot.clear();
+    if (m_search && m_pbrSearchHost && m_pbrSearchHost->layout() && m_search->parentWidget() != m_pbrSearchHost) {
+        m_search->setParent(m_pbrSearchHost);
+        m_pbrSearchHost->layout()->addWidget(m_search);
+        m_search->show();
+    }
     if (m_legacyBgsmView) m_legacyBgsmView->hide();
     if (m_pbrTabbedHost) m_pbrTabbedHost->show();
     if (m_compileButton) {
@@ -4060,6 +4072,10 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     if (!outer) return;
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
+    if (m_search && m_pbrSearchHost && m_pbrSearchHost->layout() && m_search->parentWidget() != m_pbrSearchHost) {
+        m_search->setParent(m_pbrSearchHost);
+        m_pbrSearchHost->layout()->addWidget(m_search);
+    }
     while (QLayoutItem* item = outer->takeAt(0)) {
         if (item->widget()) item->widget()->deleteLater();
         delete item;
@@ -4163,6 +4179,16 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     auto* paneLay = new QVBoxLayout(tabPane);
     paneLay->setContentsMargins(4, 4, 4, 4);
     paneLay->setSpacing(6);
+    if (m_search) {
+        auto* legSearchHost = new QWidget(tabPane);
+        auto* legSearchLay = new QHBoxLayout(legSearchHost);
+        legSearchLay->setContentsMargins(5, 5, 5, 0);
+        legSearchLay->setSpacing(0);
+        m_search->setParent(legSearchHost);
+        legSearchLay->addWidget(m_search, 1);
+        m_search->show();
+        paneLay->addWidget(legSearchHost, 0);
+    }
 
     if (!ok) {
         auto* errLbl = new QLabel(parseErr.isEmpty() ? tr("Could not read material file.") : parseErr, tabPane);
