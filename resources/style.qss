@@ -530,30 +530,3 @@ QComboBox QAbstractItemView::item:disabled {
 }
 QStatusBar { background: #141517; color: #aeb3ba; min-height: 24px; max-height: 24px; padding: 0px; }
 QStatusBar::item { border: none; }
-QMainWindow#DockHost { background: transparent; }
-QMainWindow#DockHost::separator { background: #141517; width: 3px; height: 3px; }
-QMainWindow#DockHost::separator:hover { background: #334d80; }
-QFrame#DockTitleBar {
-    background: #27292d;
-    border: 1px solid #35383f;
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-}
-QFrame#DockTitleBar:hover { background: #2c2f35; }
-QFrame#DockSlimBar {
-    background: #27292d;
-    border: 1px solid #35383f;
-    border-bottom: none;
-    border-top-left-radius: 5px;
-    border-top-right-radius: 5px;
-}
-QFrame#DockSlimBar:hover { background: #2d3037; }
-QFrame#DockGripPill {
-    background: #484d57;
-    border: none;
-    border-radius: 1px;
-}
-QFrame#DockSlimBar:hover QFrame#DockGripPill {
-    background: #6f8ab5;
-}

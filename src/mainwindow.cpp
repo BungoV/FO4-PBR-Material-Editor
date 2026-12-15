@@ -23,7 +23,6 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDirIterator>
-#include <QDockWidget>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -1029,25 +1028,27 @@ void MainWindow::buildWindow()
     topRow->addWidget(actionsSegment, 0);
     root->addLayout(topRow);
 
-    m_dockHost = new QMainWindow(central);
-    m_dockHost->setObjectName(QStringLiteral("DockHost"));
-    m_dockHost->setWindowFlags(Qt::Widget);
-    m_dockHost->setCentralWidget(nullptr);
-    m_dockHost->setDockNestingEnabled(true);
-    m_dockHost->setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks | QMainWindow::AllowTabbedDocks);
+    m_splitter = new QSplitter(Qt::Horizontal, central);
+    m_splitter->setHandleWidth(3);
 
-    // Left pane: .pbrm / .pbrmsrc folder-tree Material Browser
-    auto* browserPanel = new QFrame(m_dockHost);
+    // Left pane: .pbrm / .pbrmsrc folder-tree Material Browser (collapsible via splitter)
+    auto* browserPanel = new QFrame(m_splitter);
     browserPanel->setObjectName(QStringLiteral("SidePanel"));
     auto* browserLayout = new QVBoxLayout(browserPanel);
-    browserLayout->setContentsMargins(6, 4, 6, 6);
+    browserLayout->setContentsMargins(6, 6, 6, 6);
     browserLayout->setSpacing(6);
-    auto* browserTitle = new QLabel(tr("Workspace"));
+    auto* browserHead = new QHBoxLayout();
+    browserHead->setContentsMargins(0, 0, 0, 0);
+    browserHead->setSpacing(6);
+    auto* browserTitle = new QLabel(tr("Workspace"), browserPanel);
     browserTitle->setObjectName(QStringLiteral("SectionTitle"));
     browserTitle->setToolTip(tr("Workspace containing your source mod folders (.pbrmsrc + lossless textures), kept outside your active mod folder."));
-    auto* browserFolderBtn = new QToolButton();
+    auto* browserFolderBtn = new QToolButton(browserPanel);
     browserFolderBtn->setText(tr("Folder…"));
     browserFolderBtn->setToolTip(tr("Select your workspace folder containing your source mod folders (.pbrmsrc + textures).\nKeep this outside your active mod folder, then use Compile to build into your active mod folder."));
+    browserHead->addWidget(browserTitle, 1);
+    browserHead->addWidget(browserFolderBtn);
+    browserLayout->addLayout(browserHead);
 
     m_browserRootLabel = new QLabel(browserPanel);
     m_browserRootLabel->setObjectName(QStringLiteral("Muted"));
@@ -1620,7 +1621,7 @@ void MainWindow::buildWindow()
     }
     QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
 
-    auto* editorPane = new QWidget(m_dockHost);
+    auto* editorPane = new QWidget(m_splitter);
     editorPane->setObjectName(QStringLiteral("EditorPane"));
     auto* editorLayout = new QVBoxLayout(editorPane);
     editorLayout->setContentsMargins(0, 0, 0, 0);
@@ -1693,7 +1694,7 @@ void MainWindow::buildWindow()
     pagesOuter->addWidget(m_legacyBgsmView, 1);
     editorLayout->addWidget(pagesPanel, 1);
 
-    m_preview = new MaterialPreviewWidget(m_dockHost, false, m_textureRoot);
+    m_preview = new MaterialPreviewWidget(m_splitter, false, m_textureRoot);
     connect(m_preview, &MaterialPreviewWidget::materialActivated, this, [this](const QString& path) {
         if (path.isEmpty()) return;
         const bool fromBa2 = path.startsWith(QStringLiteral("ba2://"));
@@ -1707,90 +1708,228 @@ void MainWindow::buildWindow()
             openFile(path);
         }
     });
-    auto makeIntegratedDock = [this](const QString& objName, const QString& title, QWidget* content,
-                                     QLabel* existingTitle, QWidget* rightWidget = nullptr) -> QDockWidget* {
-        auto* dock = new QDockWidget(title, m_dockHost);
-        dock->setObjectName(objName);
-        dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
-        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_splitter->addWidget(browserPanel);
+    m_splitter->addWidget(editorPane);
+    m_splitter->addWidget(m_preview);
+    m_splitter->setCollapsible(0, true);
+    m_splitter->setCollapsible(1, true);
+    m_splitter->setCollapsible(2, true);
+    m_splitter->setSizes({235, 770, 495});
+    m_splitter->setStretchFactor(0, 0);
+    m_splitter->setStretchFactor(1, 2);
+    m_splitter->setStretchFactor(2, 1);
 
-        auto* bar = new QFrame(dock);
-        bar->setObjectName(QStringLiteral("DockTitleBar"));
-        bar->setCursor(Qt::OpenHandCursor);
-        auto* bl = new QHBoxLayout(bar);
-        bl->setContentsMargins(8, 4, 6, 3);
-        bl->setSpacing(6);
-        if (existingTitle) {
-            existingTitle->setParent(bar);
-            bl->addWidget(existingTitle, 1, Qt::AlignVCenter);
-        } else {
-            auto* lbl = new QLabel(title, bar);
-            lbl->setObjectName(QStringLiteral("SectionTitle"));
-            bl->addWidget(lbl, 1, Qt::AlignVCenter);
+    // Zero-bar Blender/Substance-style panel drag-and-reorder directly from existing headers & empty tab strips
+    class PanelReorderFilter : public QObject {
+    public:
+        PanelReorderFilter(QSplitter* splitter, MaterialPreviewWidget* preview,
+                           QWidget* browser, QWidget* editor, QObject* parent)
+            : QObject(parent), m_splitter(splitter), m_preview(preview), m_browser(browser), m_editor(editor) {
+            m_overlay = new QFrame(splitter);
+            m_overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+            m_overlay->setStyleSheet(QStringLiteral(
+                "QFrame { background: rgba(51, 77, 128, 72); border: 2px solid #5c92e6; border-radius: 5px; }"));
+            m_overlay->hide();
         }
-        if (rightWidget) {
-            rightWidget->setParent(bar);
-            rightWidget->setCursor(Qt::ArrowCursor);
-            bl->addWidget(rightWidget, 0, Qt::AlignVCenter);
+        void registerHandle(QWidget* handle, QWidget* panel, bool isInspector = false, bool emptySpaceOnly = false) {
+            if (!handle || !panel) return;
+            m_handles.append({handle, panel, isInspector, emptySpaceOnly});
+            handle->installEventFilter(this);
         }
-        dock->setTitleBarWidget(bar);
-        dock->setWidget(content);
-        return dock;
+    protected:
+        bool eventFilter(QObject* obj, QEvent* ev) override {
+            int hIdx = -1;
+            for (int i = 0; i < m_handles.size(); ++i)
+                if (m_handles[i].handle == obj) { hIdx = i; break; }
+            if (hIdx < 0) return QObject::eventFilter(obj, ev);
+            const auto& h = m_handles[hIdx];
+
+            if (ev->type() == QEvent::MouseButtonPress) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                if (me->button() != Qt::LeftButton) return false;
+                if (h.emptySpaceOnly) {
+                    if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
+                        if (tb->tabAt(me->position().toPoint()) >= 0) return false;
+                    } else if (QWidget* ch = h.handle->childAt(me->position().toPoint())) {
+                        if (qobject_cast<QAbstractButton*>(ch)) return false;
+                    }
+                }
+                m_pressing = true;
+                m_dragging = false;
+                m_dragHandleIdx = hIdx;
+                m_pressGlobal = me->globalPosition().toPoint();
+                return false;
+            }
+            if (ev->type() == QEvent::MouseMove && m_pressing && m_dragHandleIdx == hIdx) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                const QPoint gp = me->globalPosition().toPoint();
+                if (!m_dragging && (gp - m_pressGlobal).manhattanLength() >= 10) {
+                    m_dragging = true;
+                    QApplication::setOverrideCursor(Qt::ClosedHandCursor);
+                }
+                if (m_dragging) {
+                    updateDropPreview(gp, h.isInspector);
+                    return true;
+                }
+                return false;
+            }
+            if (ev->type() == QEvent::MouseButtonRelease && m_pressing && m_dragHandleIdx == hIdx) {
+                const bool wasDragging = m_dragging;
+                m_pressing = false;
+                m_dragging = false;
+                m_dragHandleIdx = -1;
+                m_overlay->hide();
+                if (wasDragging) {
+                    QApplication::restoreOverrideCursor();
+                    commitDrop(static_cast<QMouseEvent*>(ev)->globalPosition().toPoint(), h.panel, h.isInspector);
+                    return true;
+                }
+                return false;
+            }
+            return QObject::eventFilter(obj, ev);
+        }
+    private:
+        struct HandleEntry { QWidget* handle; QWidget* panel; bool isInspector; bool emptySpaceOnly; };
+        struct DropTarget { int splitterIdx = -1; bool stackOnPreview = false; bool abovePreview = false; QRect visualRect; };
+
+        DropTarget computeTarget(const QPoint& globalPos, bool isInspector) const {
+            DropTarget t;
+            if (!m_splitter) return t;
+            const QPoint sp = m_splitter->mapFromGlobal(globalPos);
+            const int n = m_splitter->count();
+            for (int i = 0; i < n; ++i) {
+                QWidget* w = m_splitter->widget(i);
+                if (!w || !w->isVisible() || w->width() <= 0) continue;
+                const QRect r = w->geometry();
+                if (!r.contains(sp)) continue;
+                // Inspector dropped onto Material Preview top/bottom stacks vertically inside Preview
+                if (isInspector && w == m_preview) {
+                    const int edge = std::max(28, r.width() / 5);
+                    if (sp.x() >= r.left() + edge && sp.x() <= r.right() - edge) {
+                        t.stackOnPreview = true;
+                        t.abovePreview = (sp.y() < r.center().y());
+                        t.visualRect = t.abovePreview
+                            ? QRect(r.left(), r.top(), r.width(), r.height() / 2)
+                            : QRect(r.left(), r.center().y(), r.width(), r.height() / 2);
+                        return t;
+                    }
+                }
+                const bool leftHalf = (sp.x() < r.center().x());
+                t.splitterIdx = leftHalf ? i : (i + 1);
+                t.visualRect = leftHalf
+                    ? QRect(r.left(), r.top(), std::max(40, r.width() / 2), r.height())
+                    : QRect(r.center().x(), r.top(), std::max(40, r.width() / 2), r.height());
+                return t;
+            }
+            return t;
+        }
+        void updateDropPreview(const QPoint& globalPos, bool isInspector) {
+            const DropTarget t = computeTarget(globalPos, isInspector);
+            if (!t.visualRect.isValid()) { m_overlay->hide(); return; }
+            m_overlay->setGeometry(t.visualRect);
+            m_overlay->raise();
+            m_overlay->show();
+        }
+        void commitDrop(const QPoint& globalPos, QWidget* draggedPanel, bool isInspector) {
+            const DropTarget t = computeTarget(globalPos, isInspector);
+            if (isInspector && t.stackOnPreview && m_preview) {
+                m_preview->attachInspectorPanel(draggedPanel, t.abovePreview);
+                saveOrder();
+                return;
+            }
+            if (t.splitterIdx < 0 || !m_splitter) return;
+            QWidget* panel = draggedPanel;
+            if (isInspector && m_splitter->indexOf(panel) < 0 && m_preview) {
+                panel = m_preview->detachInspectorPanel();
+            }
+            if (!panel) return;
+            int curIdx = m_splitter->indexOf(panel);
+            int target = t.splitterIdx;
+            if (curIdx >= 0 && curIdx < target) --target;
+            target = std::clamp(target, 0, m_splitter->count());
+            if (curIdx == target) return;
+            QList<int> sizes = m_splitter->sizes();
+            m_splitter->insertWidget(target, panel);
+            m_splitter->setCollapsible(target, true);
+            if (curIdx < 0) {
+                // Newly detached Inspector column: give it a balanced width
+                QList<int> ns = m_splitter->sizes();
+                if (ns.size() >= 4) {
+                    int total = 0; for (int s : ns) total += s;
+                    const int inspW = std::clamp(320, 220, std::max(240, total / 4));
+                    for (int i = 0; i < ns.size(); ++i) ns[i] = (i == target) ? inspW : std::max(160, ns[i] - inspW / 3);
+                    m_splitter->setSizes(ns);
+                }
+            } else if (curIdx < sizes.size()) {
+                const int movedW = sizes.takeAt(curIdx);
+                sizes.insert(std::clamp(target, 0, int(sizes.size())), movedW);
+                m_splitter->setSizes(sizes);
+            }
+            saveOrder();
+        }
+        void saveOrder() const {
+            if (!m_splitter) return;
+            QStringList order;
+            for (int i = 0; i < m_splitter->count(); ++i) {
+                QWidget* w = m_splitter->widget(i);
+                if (w == m_browser) order << QStringLiteral("workspace");
+                else if (w == m_editor) order << QStringLiteral("editor");
+                else if (w == m_preview) order << QStringLiteral("preview");
+                else order << QStringLiteral("inspector");
+            }
+            QSettings().setValue(QStringLiteral("Interface/panelOrder"), order);
+        }
+        QSplitter* m_splitter = nullptr;
+        MaterialPreviewWidget* m_preview = nullptr;
+        QWidget* m_browser = nullptr;
+        QWidget* m_editor = nullptr;
+        QFrame* m_overlay = nullptr;
+        QVector<HandleEntry> m_handles;
+        bool m_pressing = false;
+        bool m_dragging = false;
+        int m_dragHandleIdx = -1;
+        QPoint m_pressGlobal;
     };
 
-    auto makeSlimGripDock = [this](const QString& objName, const QString& title, QWidget* content) -> QDockWidget* {
-        auto* dock = new QDockWidget(title, m_dockHost);
-        dock->setObjectName(objName);
-        dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
-        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
-
-        auto* bar = new QFrame(dock);
-        bar->setObjectName(QStringLiteral("DockSlimBar"));
-        bar->setFixedHeight(10);
-        bar->setCursor(Qt::OpenHandCursor);
-        bar->setToolTip(tr("Drag to reorder, split, stack, or float %1").arg(title));
-        auto* bl = new QHBoxLayout(bar);
-        bl->setContentsMargins(0, 3, 0, 2);
-        bl->setSpacing(0);
-        bl->addStretch(1);
-        auto* pill = new QFrame(bar);
-        pill->setObjectName(QStringLiteral("DockGripPill"));
-        pill->setFixedSize(28, 3);
-        bl->addWidget(pill);
-        bl->addStretch(1);
-        dock->setTitleBarWidget(bar);
-        dock->setWidget(content);
-        return dock;
-    };
-
-    QWidget* inspectorWidget = m_preview->takeInspectorWidget();
-    QLabel* previewTitleLbl = m_preview->takeTitleLabel();
-    m_workspaceDock = makeIntegratedDock(QStringLiteral("WorkspaceDock"), tr("Workspace"), browserPanel, browserTitle, browserFolderBtn);
-    m_editorDock    = makeSlimGripDock(QStringLiteral("EditorDock"),      tr("Material Editor"), editorPane);
-    m_previewDock   = makeIntegratedDock(QStringLiteral("PreviewDock"),   tr("Material Preview"), m_preview, previewTitleLbl);
-    m_inspectorDock = makeSlimGripDock(QStringLiteral("InspectorDock"),   tr("Preview Inspector"),
-                                       inspectorWidget ? inspectorWidget : new QWidget(m_dockHost));
-
-    auto applyDefaultDockLayout = [this]() {
-        if (!m_dockHost) return;
-        for (QDockWidget* d : {m_workspaceDock, m_editorDock, m_previewDock, m_inspectorDock}) {
-            if (!d) continue;
-            d->setFloating(false);
-            d->show();
-        }
-        m_dockHost->addDockWidget(Qt::LeftDockWidgetArea, m_workspaceDock);
-        m_dockHost->splitDockWidget(m_workspaceDock, m_editorDock, Qt::Horizontal);
-        m_dockHost->splitDockWidget(m_editorDock, m_previewDock, Qt::Horizontal);
-        m_dockHost->splitDockWidget(m_previewDock, m_inspectorDock, Qt::Vertical);
-        m_dockHost->resizeDocks({m_workspaceDock, m_editorDock, m_previewDock}, {235, 770, 495}, Qt::Horizontal);
-        m_dockHost->resizeDocks({m_previewDock, m_inspectorDock}, {440, 440}, Qt::Vertical);
-    };
-    applyDefaultDockLayout();
-    {
-        const QByteArray savedDock = QSettings().value(QStringLiteral("Interface/dockLayoutV1")).toByteArray();
-        if (!savedDock.isEmpty()) m_dockHost->restoreState(savedDock, 1);
+    auto* reorderFilter = new PanelReorderFilter(m_splitter, m_preview, browserPanel, editorPane, this);
+    browserTitle->setCursor(Qt::OpenHandCursor);
+    browserTitle->setToolTip(tr("Drag to reorder Workspace left, middle, or right."));
+    reorderFilter->registerHandle(browserTitle, browserPanel, false, false);
+    reorderFilter->registerHandle(m_navBar, editorPane, false, true);
+    if (QLabel* pTitle = m_preview->previewTitleLabel()) {
+        pTitle->setCursor(Qt::OpenHandCursor);
+        pTitle->setToolTip(tr("Drag to reorder Material Preview left, middle, or right."));
+        reorderFilter->registerHandle(pTitle, m_preview, false, false);
     }
-    root->addWidget(m_dockHost, 1);
+    if (QTabWidget* pTabs = m_preview->previewTabsWidget()) {
+        if (QTabBar* tb = pTabs->tabBar()) {
+            QWidget* inspectorPanel = m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 2
+                ? m_preview->previewSplitter()->widget(1) : nullptr;
+            if (inspectorPanel) {
+                reorderFilter->registerHandle(tb, inspectorPanel, true, true);
+            }
+        }
+    }
+    // Restore saved column order if present
+    {
+        const QStringList order = QSettings().value(QStringLiteral("Interface/panelOrder")).toStringList();
+        if (order.size() >= 3) {
+            int pos = 0;
+            for (const QString& key : order) {
+                QWidget* w = nullptr;
+                if (key == QLatin1String("workspace")) w = browserPanel;
+                else if (key == QLatin1String("editor")) w = editorPane;
+                else if (key == QLatin1String("preview")) w = m_preview;
+                else if (key == QLatin1String("inspector")) w = m_preview->detachInspectorPanel();
+                if (w) {
+                    m_splitter->insertWidget(pos, w);
+                    m_splitter->setCollapsible(pos, true);
+                    ++pos;
+                }
+            }
+        }
+    }
+    root->addWidget(m_splitter, 1);
     setCentralWidget(central);
 
     // Start with one default OpenPBR material tab
@@ -1808,8 +1947,7 @@ void MainWindow::buildWindow()
         syncActiveTabToList();
         m_tabs.move(from, to);
         m_activeTab = m_documentTabs->currentIndex();
-        if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
-    saveOpenTabsSession();
+        saveOpenTabsSession();
     });
     auto showEmptyTabBarMenu = [this](const QPoint& globalPos) {
         QMenu menu(this);
@@ -2160,46 +2298,132 @@ void MainWindow::buildMenus()
     addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
     auto* view = addBarMenu(tr("&View"));
-    if (m_workspaceDock) {
-        QAction* act = m_workspaceDock->toggleViewAction();
-        act->setText(tr("Workspace"));
-        act->setShortcut(QKeySequence(Qt::Key_F7));
-        view->addAction(act);
-    }
-    if (m_editorDock) {
-        QAction* act = m_editorDock->toggleViewAction();
-        act->setText(tr("Material Editor"));
-        act->setShortcut(QKeySequence(Qt::Key_F8));
-        view->addAction(act);
-    }
-    if (m_previewDock) {
-        m_previewAction = m_previewDock->toggleViewAction();
-        m_previewAction->setText(tr("Material Preview"));
-        m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
-        view->addAction(m_previewAction);
-    }
-    if (m_inspectorDock) {
-        QAction* act = m_inspectorDock->toggleViewAction();
-        act->setText(tr("Preview Inspector"));
-        act->setShortcut(QKeySequence(Qt::Key_F10));
-        view->addAction(act);
+    auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
+    auto setSplitterPaneVisible = [this, savedPaneWidths](int index, bool visible) {
+        if (!m_splitter || index < 0 || index >= m_splitter->count()) return;
+        QList<int> sizes = m_splitter->sizes();
+        if (sizes.size() < 3) return;
+        const int total = std::max(1, sizes[0] + sizes[1] + sizes[2]);
+        if (!visible) {
+            if (sizes[index] > 0) (*savedPaneWidths)[size_t(index)] = sizes[index];
+            sizes[index] = 0;
+            // Ensure at least one pane remains open
+            if (sizes[0] == 0 && sizes[1] == 0 && sizes[2] == 0) {
+                const int fallback = (index == 2) ? 1 : 2;
+                sizes[fallback] = total;
+            }
+            m_splitter->setSizes(sizes);
+        } else {
+            QWidget* w = m_splitter->widget(index);
+            if (w && !w->isVisible()) w->show();
+            if (sizes[index] <= 0) {
+                const int want = std::clamp((*savedPaneWidths)[size_t(index)], 180, std::max(220, total / 2));
+                sizes[index] = want;
+                // Steal space from the largest open sibling
+                int donor = -1;
+                for (int i = 0; i < 3; ++i) {
+                    if (i != index && sizes[i] > 0 && (donor < 0 || sizes[i] > sizes[donor])) donor = i;
+                }
+                if (donor >= 0) sizes[donor] = std::max(120, sizes[donor] - want);
+                m_splitter->setSizes(sizes);
+            }
+        }
+    };
+
+    auto* workspaceAct = view->addAction(tr("Workspace"));
+    workspaceAct->setCheckable(true);
+    workspaceAct->setChecked(true);
+    workspaceAct->setShortcut(QKeySequence(Qt::Key_F7));
+
+    auto* editorAct = view->addAction(tr("Material Editor"));
+    editorAct->setCheckable(true);
+    editorAct->setChecked(true);
+    editorAct->setShortcut(QKeySequence(Qt::Key_F8));
+
+    m_previewAction = view->addAction(tr("Material Preview"));
+    m_previewAction->setCheckable(true);
+    m_previewAction->setChecked(QSettings().value(QStringLiteral("Interface/showPreview"), true).toBool());
+    m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
+    m_preview->setVisible(m_previewAction->isChecked());
+
+    auto* inspectorAct = view->addAction(tr("Preview Inspector"));
+    inspectorAct->setCheckable(true);
+    inspectorAct->setChecked(m_preview ? m_preview->isInspectorVisible() : true);
+    inspectorAct->setShortcut(QKeySequence(Qt::Key_F10));
+
+    auto syncViewChecks = [this, savedPaneWidths, workspaceAct, editorAct, inspectorAct]() {
+        if (!m_splitter) return;
+        const QList<int> sizes = m_splitter->sizes();
+        if (sizes.size() >= 3) {
+            for (int i = 0; i < 3; ++i) if (sizes[i] > 0) (*savedPaneWidths)[size_t(i)] = sizes[i];
+            QSignalBlocker b0(workspaceAct), b1(editorAct), b2(m_previewAction);
+            workspaceAct->setChecked(sizes[0] > 0);
+            editorAct->setChecked(sizes[1] > 0);
+            m_previewAction->setChecked(m_preview && m_preview->isVisible() && sizes[2] > 0);
+        }
+        if (m_preview) {
+            QSignalBlocker b3(inspectorAct);
+            inspectorAct->setChecked(m_preview->isInspectorVisible());
+        }
+    };
+
+    connect(workspaceAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
+        setSplitterPaneVisible(0, visible);
+        syncViewChecks();
+    });
+    connect(editorAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
+        setSplitterPaneVisible(1, visible);
+        syncViewChecks();
+    });
+    connect(m_previewAction, &QAction::toggled, this, [this, setSplitterPaneVisible, syncViewChecks](bool visible) {
+        m_preview->setVisible(visible);
+        setSplitterPaneVisible(2, visible);
+        QSettings().setValue(QStringLiteral("Interface/showPreview"), visible);
+        syncViewChecks();
+    });
+    connect(inspectorAct, &QAction::toggled, this, [this, syncViewChecks](bool visible) {
+        if (m_preview) m_preview->setInspectorVisible(visible);
+        syncViewChecks();
+    });
+    connect(m_splitter, &QSplitter::splitterMoved, this, [syncViewChecks](int, int) { syncViewChecks(); });
+    if (m_preview) {
+        connect(m_preview, &MaterialPreviewWidget::inspectorVisibilityChanged, this, [inspectorAct](bool vis) {
+            QSignalBlocker b(inspectorAct);
+            inspectorAct->setChecked(vis);
+        });
     }
 
     view->addSeparator();
-    view->addAction(tr("Reset Panel Layout"), this, [this] {
-        if (!m_dockHost) return;
-        for (QDockWidget* d : {m_workspaceDock, m_editorDock, m_previewDock, m_inspectorDock}) {
-            if (!d) continue;
-            d->setFloating(false);
-            d->show();
+    view->addAction(tr("Reset Panel Layout"), this, [this, savedPaneWidths, syncViewChecks] {
+        *savedPaneWidths = {235, 770, 495};
+        QWidget* browserPanel = m_splitter ? m_splitter->findChild<QWidget*>(QStringLiteral("SidePanel"), Qt::FindDirectChildrenOnly) : nullptr;
+        QWidget* editorPane = m_splitter ? m_splitter->findChild<QWidget*>(QStringLiteral("EditorPane"), Qt::FindDirectChildrenOnly) : nullptr;
+        if (m_preview) {
+            m_preview->show();
+            if (m_splitter) {
+                for (int i = 0; i < m_splitter->count(); ++i) {
+                    QWidget* w = m_splitter->widget(i);
+                    if (w && w != browserPanel && w != editorPane && w != m_preview) {
+                        m_preview->attachInspectorPanel(w, false);
+                        break;
+                    }
+                }
+            }
+            m_preview->setInspectorVisible(true);
         }
-        m_dockHost->addDockWidget(Qt::LeftDockWidgetArea, m_workspaceDock);
-        m_dockHost->splitDockWidget(m_workspaceDock, m_editorDock, Qt::Horizontal);
-        m_dockHost->splitDockWidget(m_editorDock, m_previewDock, Qt::Horizontal);
-        m_dockHost->splitDockWidget(m_previewDock, m_inspectorDock, Qt::Vertical);
-        m_dockHost->resizeDocks({m_workspaceDock, m_editorDock, m_previewDock}, {235, 770, 495}, Qt::Horizontal);
-        m_dockHost->resizeDocks({m_previewDock, m_inspectorDock}, {440, 440}, Qt::Vertical);
-        QSettings().remove(QStringLiteral("Interface/dockLayoutV1"));
+        if (m_splitter) {
+            if (browserPanel) m_splitter->insertWidget(0, browserPanel);
+            if (editorPane) m_splitter->insertWidget(1, editorPane);
+            if (m_preview) m_splitter->insertWidget(2, m_preview);
+            for (int i = 0; i < m_splitter->count(); ++i) {
+                if (QWidget* w = m_splitter->widget(i)) w->show();
+                m_splitter->setCollapsible(i, true);
+            }
+            m_splitter->setSizes({235, 770, 495});
+        }
+        QSettings().remove(QStringLiteral("Interface/panelOrder"));
+        QSettings().setValue(QStringLiteral("Interface/showPreview"), true);
+        syncViewChecks();
     });
     view->addSeparator();
     view->addAction(tr("Expand Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(true); });
@@ -3732,8 +3956,7 @@ void MainWindow::switchToTab(int index)
     if (m_tabs[m_activeTab].isLegacyBgsm) {
         showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
         updateWindowTitle();
-        if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
-    saveOpenTabsSession();
+        saveOpenTabsSession();
         return;
     }
     hideLegacyBgsmView();
@@ -3752,7 +3975,6 @@ void MainWindow::switchToTab(int index)
     rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     m_preview->showFullMaterial();
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
 }
 
@@ -3773,8 +3995,7 @@ void MainWindow::closeTab(int index)
         rebuildWorkspace();
         m_preview->showFullMaterial();
         updateWindowTitle();
-        if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
-    saveOpenTabsSession();
+        saveOpenTabsSession();
         return;
     }
 
@@ -3783,16 +4004,14 @@ void MainWindow::closeTab(int index)
     if (index < m_activeTab) {
         --m_activeTab;
         refreshTabBar();
-        if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
-    saveOpenTabsSession();
+        saveOpenTabsSession();
         return;
     }
     m_activeTab = std::min(m_activeTab, int(m_tabs.size()) - 1);
     if (m_tabs[m_activeTab].isLegacyBgsm) {
         showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
         updateWindowTitle();
-        if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
-    saveOpenTabsSession();
+        saveOpenTabsSession();
         return;
     }
     hideLegacyBgsmView();
@@ -3807,7 +4026,6 @@ void MainWindow::closeTab(int index)
     rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     m_preview->showFullMaterial();
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
 }
 
@@ -3824,7 +4042,6 @@ void MainWindow::newDocument()
     rebuildWorkspace();
     m_preview->showFullMaterial();
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
 }
 
@@ -3911,7 +4128,6 @@ bool MainWindow::openFile(const QString& fileName)
     rebuildWorkspace();
     m_preview->showFullMaterial();
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
     statusBar()->showMessage(tr("Opened %1").arg(QFileInfo(fileName).fileName()), 4000);
     return true;
@@ -3957,7 +4173,6 @@ bool MainWindow::saveDocument()
     addRecentFile(m_document.fileName());
     m_undoStack->setClean();
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
     statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(m_document.fileName()).fileName()), 4000);
     return true;
@@ -4069,7 +4284,6 @@ bool MainWindow::openLegacyBgsmTab(const QString& pathSpec)
     m_activeTab = m_tabs.size() - 1;
     showLegacyBgsmView(pathSpec);
     updateWindowTitle();
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
     return true;
 }
@@ -5137,7 +5351,6 @@ void MainWindow::closeEvent(QCloseEvent* event)
             return;
         }
     }
-    if (m_dockHost) QSettings().setValue(QStringLiteral("Interface/dockLayoutV1"), m_dockHost->saveState(1));
     saveOpenTabsSession();
     for (const OpenTab& tab : m_tabs) {
         if (!tab.document.fileName().isEmpty())

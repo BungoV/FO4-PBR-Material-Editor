@@ -2733,19 +2733,29 @@ void MaterialPreviewWidget::setInspectorVisible(bool visible)
     emit inspectorVisibilityChanged(isInspectorVisible());
 }
 
-QWidget* MaterialPreviewWidget::takeInspectorWidget()
+QWidget* MaterialPreviewWidget::detachInspectorPanel()
 {
     if (!m_settingsBottom) return nullptr;
     m_settingsBottom->setParent(nullptr);
-    m_settingsBottom->setMaximumHeight(QWIDGETSIZE_MAX);
+    m_settingsBottom->show();
     return m_settingsBottom;
 }
 
-QLabel* MaterialPreviewWidget::takeTitleLabel()
+void MaterialPreviewWidget::attachInspectorPanel(QWidget* panel, bool abovePreview)
 {
-    if (!m_title) return nullptr;
-    m_title->setParent(nullptr);
-    return m_title;
+    if (!m_previewSplitter || !panel) return;
+    if (panel->parentWidget() == m_previewSplitter) {
+        const int idx = m_previewSplitter->indexOf(panel);
+        const int want = abovePreview ? 0 : 1;
+        if (idx != want) m_previewSplitter->insertWidget(want, panel);
+        panel->show();
+        return;
+    }
+    m_previewSplitter->insertWidget(abovePreview ? 0 : 1, panel);
+    m_previewSplitter->setCollapsible(0, abovePreview);
+    m_previewSplitter->setCollapsible(1, !abovePreview);
+    m_previewSplitter->setSizes({420, 460});
+    panel->show();
 }
 
 bool MaterialPreviewWidget::eventFilter(QObject* watched,QEvent* event)
@@ -5185,7 +5195,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         m_controls->setStyleSheet(QStringLiteral("QGroupBox { border: none; margin: 0px; padding: 0px; }"));
     }
     auto* box=new QVBoxLayout(m_controls);box->setContentsMargins(m_converterMode ? 6 : 0, m_converterMode ? 8 : 0, m_converterMode ? 6 : 0, m_converterMode ? 6 : 0);box->setSpacing(0);
-    auto* tabs=new QTabWidget(m_controls);tabs->setObjectName(QStringLiteral("PreviewSettingsTabs"));
+    auto* tabs=new QTabWidget(m_controls);tabs->setObjectName(QStringLiteral("PreviewSettingsTabs"));tabs->setMovable(true);m_previewTabs=tabs;
     // The tab pages outgrew the fixed panel height; scrolling beats letting
     // the form layout compress and clip its rows.
     const auto wrapSettingsTab=[tabs](QWidget* page){

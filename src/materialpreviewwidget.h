@@ -653,8 +653,11 @@ public:
     void setViewportToolbar(QWidget* toolbar);
     bool isInspectorVisible() const;
     void setInspectorVisible(bool visible);
-    QWidget* takeInspectorWidget();
-    QLabel* takeTitleLabel();
+    QLabel* previewTitleLabel() const { return m_title; }
+    QTabWidget* previewTabsWidget() const { return m_previewTabs; }
+    QSplitter* previewSplitter() const { return m_previewSplitter; }
+    QWidget* detachInspectorPanel();
+    void attachInspectorPanel(QWidget* panel, bool abovePreview = false);
 
 private:
     QWidget* m_viewportToolbar = nullptr;
@@ -706,6 +709,7 @@ private:
     QLineEdit* m_outlinerFilter = nullptr;
     QTreeWidget* m_sceneOutliner = nullptr;
     QWidget* m_settingsBottom = nullptr;
+    QTabWidget* m_previewTabs = nullptr;
     int m_savedInspectorHeight = 420;
     QGroupBox* m_controls = nullptr;
     QComboBox* m_shape = nullptr;
