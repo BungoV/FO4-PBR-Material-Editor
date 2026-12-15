@@ -1,7 +1,6 @@
 #include "clicommands.h"
+#include "bgsmreader.h"
 
-#include "converter.h"
-#include "converternodes.h"
 #include "geometryao.h"
 #include "materialdocument.h"
 #include "texturearchive.h"
@@ -911,246 +910,6 @@ int runMaterialInfo(const QStringList& args)
     return failures ? 1 : 0;
 }
 
-int runConvert(const QStringList& args)
-{
-    const Options options = parseOptions(args, {QStringLiteral("--out"), QStringLiteral("--texture-root"),
-        QStringLiteral("--recovery"), QStringLiteral("--gloss-curve"), QStringLiteral("--derivation-size"),
-        QStringLiteral("--correction-mask"), QStringLiteral("--graph")});
-    const QString outputRoot = options.value(QStringLiteral("--out"));
-    const QString manifestName = QStringLiteral("/pbrm-conversion-manifest.json");
-    if (outputRoot.isEmpty() || (options.paths.isEmpty() && !options.has(QStringLiteral("--clean")))) {
-        out() << "usage: pbrm convert --out <mod folder> [--texture-root <dir>] [--dry-run] [--json]\n"
-                 "                    [--force] [--height-in-blue] [--no-detail-ao] [--metal-diagnostic]\n"
-                 "                    [--recovery <0-1>] [--gloss-curve <v>] [--derivation-size <px>]\n"
-                 "                    [--correction-mask <image>]  # 0.5-neutral metallic correction\n"
-                 "                    [--graph <file.pbrgraph>]    # convert through a node graph\n"
-                 "                    [--uncompressed]  # lossless DDS: RGBA8 (sRGB colour) / R8, full mips\n"
-                 "                    <materials, folders, or .ba2 archives...>\n"
-                 "       pbrm convert --out <mod folder> --clean   # remove exactly the recorded output\n" << Qt::flush;
-        return 2;
-    }
-
-    // --clean: roll back exactly what the manifest records — nothing else.
-    if (options.has(QStringLiteral("--clean"))) {
-        const QString cleanRoot = QDir::cleanPath(QDir::fromNativeSeparators(outputRoot));
-        QFile manifestFile(cleanRoot + manifestName);
-        if (!manifestFile.open(QIODevice::ReadOnly)) {
-            out() << cleanRoot << ": error: no conversion manifest to clean against\n" << Qt::flush;
-            return 1;
-        }
-        const QJsonObject manifest = QJsonDocument::fromJson(manifestFile.readAll()).object();
-        manifestFile.close();
-        int removed = 0, missing = 0;
-        QSet<QString> pruneDirs;
-        const auto removeOutput = [&](const QString& absolute) {
-            const QString cleaned = QDir::cleanPath(absolute);
-            if (!cleaned.startsWith(cleanRoot + QLatin1Char('/'), Qt::CaseInsensitive)) return; // never step outside
-            if (QFile::exists(cleaned)) {
-                QFile::remove(cleaned);
-                ++removed;
-            } else {
-                ++missing;
-            }
-            pruneDirs.insert(QFileInfo(cleaned).absolutePath());
-        };
-        const QJsonArray entries = manifest.value(QStringLiteral("entries")).toArray();
-        for (const QJsonValue& value : entries) {
-            const QJsonObject entry = value.toObject();
-            removeOutput(entry.value(QStringLiteral("pbrm")).toString());
-            const QJsonArray textures = entry.value(QStringLiteral("textures")).toArray();
-            for (const QJsonValue& texture : textures)
-                removeOutput(cleanRoot + QStringLiteral("/Textures/") + texture.toString());
-        }
-        QFile::remove(cleanRoot + manifestName);
-        // Prune now-empty directories upward (rmdir refuses non-empty ones).
-        for (const QString& start : pruneDirs) {
-            QDir dir(start);
-            while (dir.absolutePath().startsWith(cleanRoot + QLatin1Char('/'), Qt::CaseInsensitive)
-                && dir.rmdir(dir.absolutePath())) {
-                if (!dir.cdUp()) break;
-            }
-        }
-        out() << removed << " file(s) removed, " << missing << " already gone; manifest cleared\n" << Qt::flush;
-        return 0;
-    }
-    Converter::JobOptions job;
-    job.outputRoot = QDir::fromNativeSeparators(outputRoot);
-    job.textureRoot = effectiveTextureRoot(options);
-    job.dryRun = options.has(QStringLiteral("--dry-run"));
-    job.detailAo = !options.has(QStringLiteral("--no-detail-ao"));
-    job.heightInBlue = options.has(QStringLiteral("--height-in-blue"));
-    job.writeMetallicDiagnostic = options.has(QStringLiteral("--metal-diagnostic"));
-    job.uncompressed = options.has(QStringLiteral("--uncompressed"));
-    if (options.has(QStringLiteral("--recovery")))
-        job.math.recoveryStrength = options.value(QStringLiteral("--recovery")).toFloat();
-    if (options.has(QStringLiteral("--gloss-curve")))
-        job.math.glossCurve = options.value(QStringLiteral("--gloss-curve")).toFloat();
-    if (options.has(QStringLiteral("--derivation-size")))
-        job.derive.derivationSize = options.value(QStringLiteral("--derivation-size")).toInt();
-    job.correctionMaskPath = options.value(QStringLiteral("--correction-mask"));
-
-    // --graph: the node graph produces the images; the orchestrator still owns
-    // portable paths, dedup, the sibling document, and the manifest.
-    NodeGraph::Graph conversionGraph;
-    const QString graphPath = options.value(QStringLiteral("--graph"));
-    if (!graphPath.isEmpty()) {
-        QString graphError;
-        conversionGraph = ConverterNodes::loadGraphFile(graphPath, &graphError);
-        QStringList graphErrors;
-        if (conversionGraph.nodes.isEmpty())
-            graphErrors.append(graphError.isEmpty() ? QStringLiteral("the graph is empty") : graphError);
-        else
-            conversionGraph.validate(ConverterNodes::sharedRegistry(), &graphErrors);
-        if (!graphErrors.isEmpty()) {
-            for (const QString& error : graphErrors) out() << "error: " << graphPath << ": " << error << "\n";
-            out() << Qt::flush;
-            return 2;
-        }
-    }
-
-    struct MaterialSource {
-        QString path;      // loose file, or the BA2 archive
-        QString entry;     // empty = loose; else the material's path inside the archive
-        QString display() const { return entry.isEmpty() ? path : path + QStringLiteral(" :: ") + entry; }
-    };
-    QVector<MaterialSource> materials;
-    for (const QString& target : options.paths) {
-        const QFileInfo info(target);
-        if (info.isDir()) {
-            QDirIterator it(info.absoluteFilePath(), {QStringLiteral("*.bgsm"), QStringLiteral("*.bgem")},
-                QDir::Files, QDirIterator::Subdirectories);
-            while (it.hasNext()) materials.append({it.next(), {}});
-        } else if (info.isFile() && target.endsWith(QStringLiteral(".ba2"), Qt::CaseInsensitive)) {
-            // Archive-direct: convert every material the BA2 carries.
-            QString archiveError;
-            QStringList entries = TextureArchive::entryPaths(info.absoluteFilePath(), QStringLiteral(".bgsm"), &archiveError);
-            entries += TextureArchive::entryPaths(info.absoluteFilePath(), QStringLiteral(".bgem"), nullptr);
-            if (!archiveError.isEmpty()) {
-                out() << target << ": error: " << archiveError << "\n";
-                continue;
-            }
-            entries.sort(Qt::CaseInsensitive);
-            for (const QString& entry : entries) materials.append({info.absoluteFilePath(), entry});
-        } else if (info.isFile()) {
-            materials.append({info.absoluteFilePath(), {}});
-        } else {
-            out() << target << ": error: path does not exist\n";
-        }
-    }
-    if (materials.isEmpty()) {
-        out() << "no .bgsm/.bgem materials found\n" << Qt::flush;
-        return 1;
-    }
-
-    // Incremental re-runs: an entry is up-to-date when the source is
-    // unchanged, the same options produced it, and its sibling still exists.
-    const QString jobSignature = QStringLiteral("v1|%1|%2|%3|%4|%5|%6|%7|%8|%9")
-        .arg(job.math.recoveryStrength).arg(job.math.glossCurve).arg(job.derive.derivationSize)
-        .arg(job.heightInBlue).arg(job.detailAo).arg(job.writeMetallicDiagnostic).arg(job.textureRoot.toLower())
-        .arg(job.correctionMaskPath.isEmpty() ? QString()
-            : job.correctionMaskPath.toLower() + QString::number(QFileInfo(job.correctionMaskPath).lastModified().toSecsSinceEpoch()))
-        .arg(job.uncompressed ? QStringLiteral("u") : QString());
-    QHash<QString, QJsonObject> previousEntries;
-    {
-        QFile manifestFile(job.outputRoot + manifestName);
-        if (manifestFile.open(QIODevice::ReadOnly)) {
-            const QJsonArray entries = QJsonDocument::fromJson(manifestFile.readAll()).object()
-                .value(QStringLiteral("entries")).toArray();
-            for (const QJsonValue& value : entries) {
-                const QJsonObject entry = value.toObject();
-                previousEntries.insert(QDir::cleanPath(entry.value(QStringLiteral("material")).toString()).toLower(), entry);
-            }
-        }
-    }
-    const bool force = options.has(QStringLiteral("--force"));
-
-    Converter::TextureCache textureCache;
-    QVector<Finding> findings;
-    QJsonArray manifestEntries;
-    int converted = 0, flagged = 0, failed = 0, upToDate = 0;
-    for (const MaterialSource& source : materials) {
-        const QString material = source.display();
-        // Archive entries inherit the archive's timestamp for skip checks.
-        const QString sourceModified = QFileInfo(source.path).lastModified().toString(Qt::ISODateWithMs);
-        const QJsonObject previous = previousEntries.value(QDir::cleanPath(material).toLower());
-        if (!force && !job.dryRun && previous.value(QStringLiteral("converted")).toBool(false)
-            && previous.value(QStringLiteral("sourceModified")).toString() == sourceModified
-            && previous.value(QStringLiteral("optionsSignature")).toString() == jobSignature
-            && QFileInfo::exists(previous.value(QStringLiteral("pbrm")).toString())) {
-            ++upToDate;
-            manifestEntries.append(previous);
-            continue;
-        }
-        Converter::JobResult jobResult;
-        Converter::JobOptions materialJob = job;
-        if (!conversionGraph.nodes.isEmpty() && source.entry.isEmpty()) {
-            QStringList graphErrors;
-            materialJob.supplied = ConverterNodes::runGraph(conversionGraph, source.path,
-                job.textureRoot, job.geometryNifPath, job.correctionMaskPath, &graphErrors);
-            if (!materialJob.supplied.active) {
-                jobResult.materialPath = material;
-                jobResult.errors.append(graphErrors.isEmpty()
-                    ? QStringLiteral("the graph produced no output") : graphErrors.join(QStringLiteral("; ")));
-                // Fall through to reporting: nothing is written for this one.
-            }
-        }
-        if (!jobResult.errors.isEmpty()) {
-            // graph failure above
-        } else if (source.entry.isEmpty()) {
-            jobResult = Converter::convertMaterial(source.path, materialJob, &textureCache);
-        } else {
-            QString extractError;
-            const QByteArray data = TextureArchive::extract(source.path, source.entry, &extractError);
-            if (data.isEmpty()) {
-                jobResult.materialPath = material;
-                jobResult.errors.append(extractError.isEmpty()
-                    ? QStringLiteral("could not extract the material from the archive") : extractError);
-            } else {
-                jobResult = Converter::convertMaterialData(source.path, source.entry, data, materialJob, &textureCache);
-            }
-        }
-        for (const QString& note : jobResult.notes) findings.append({material, false, note});
-        for (const QString& jobError : jobResult.errors) findings.append({material, true, jobError});
-        if (jobResult.converted) {
-            ++converted;
-            findings.append({material, false, (job.dryRun ? QStringLiteral("would convert -> ") : QStringLiteral("converted -> "))
-                + jobResult.pbrmPath
-                + QStringLiteral(" (metal %1%)").arg(int(std::lround(jobResult.metalCoverage * 100.0f)))});
-        } else {
-            ++failed;
-        }
-        if (jobResult.flagged) ++flagged;
-        manifestEntries.append(QJsonObject{
-            {QStringLiteral("material"), material},
-            {QStringLiteral("pbrm"), jobResult.pbrmPath},
-            {QStringLiteral("converted"), jobResult.converted},
-            {QStringLiteral("flagged"), jobResult.flagged},
-            {QStringLiteral("metalCoverage"), double(jobResult.metalCoverage)},
-            {QStringLiteral("sourceModified"), sourceModified},
-            {QStringLiteral("optionsSignature"), jobSignature},
-            {QStringLiteral("textures"), QJsonArray::fromStringList(jobResult.writtenTextures)},
-            {QStringLiteral("notes"), QJsonArray::fromStringList(jobResult.notes)},
-            {QStringLiteral("errors"), QJsonArray::fromStringList(jobResult.errors)}});
-    }
-    if (!job.dryRun) {
-        QDir().mkpath(job.outputRoot);
-        QFile manifest(job.outputRoot + manifestName);
-        if (manifest.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            manifest.write(QJsonDocument(QJsonObject{
-                {QStringLiteral("schema"), QStringLiteral("FO4.PBRM.ConversionManifest")},
-                {QStringLiteral("schemaVersion"), 1},
-                {QStringLiteral("entries"), manifestEntries}}).toJson(QJsonDocument::Indented));
-    }
-    if (!options.has(QStringLiteral("--json"))) {
-        out() << converted << (job.dryRun ? " material(s) would convert, " : " material(s) converted, ")
-              << flagged << " flagged for review, " << failed << " failed";
-        if (upToDate) out() << ", " << upToDate << " up-to-date (skipped)";
-        out() << "\n";
-    }
-    const int findingsCode = reportFindings(findings, materials.size(), options.has(QStringLiteral("--json")), QStringLiteral("convert"));
-    return failed > 0 ? 1 : findingsCode;
-}
-
 int runInspect(const QStringList& args)
 {
     const Options options = parseOptions(args, {QStringLiteral("--texture-root")});
@@ -1208,28 +967,6 @@ int runInspect(const QStringList& args)
     }
     out() << Qt::flush;
     return failures > 0 ? 1 : 0;
-}
-
-int runExportGraph(const QStringList& args)
-{
-    const Options options = parseOptions(args, {QStringLiteral("--out"), QStringLiteral("--profile")});
-    const QString outputPath = options.value(QStringLiteral("--out"));
-    const QString profile = options.value(QStringLiteral("--profile")).toLower();
-    if (outputPath.isEmpty() || (profile != QStringLiteral("fo4") && profile != QStringLiteral("fo76"))) {
-        out() << "usage: pbrm export-graph --profile <fo4|fo76> --out <file.pbrgraph>\n"
-                 "       writes the stock conversion graph, ready to edit or run with convert --graph\n" << Qt::flush;
-        return 2;
-    }
-    const NodeGraph::Graph graph = profile == QStringLiteral("fo76")
-        ? ConverterNodes::defaultFo76Graph() : ConverterNodes::defaultFo4Graph();
-    QString error;
-    if (!ConverterNodes::saveGraphFile(graph, outputPath, &error)) {
-        out() << "error: " << error << "\n" << Qt::flush;
-        return 1;
-    }
-    out() << "wrote " << QDir::toNativeSeparators(outputPath) << " (" << graph.nodes.size() << " nodes, "
-          << graph.connections.size() << " links)\n" << Qt::flush;
-    return 0;
 }
 
 int runCompile(const QStringList& args)
@@ -1612,9 +1349,6 @@ QString helpText()
         "  export-json         write readable .pbrm.json sidecars\n"
         "  pack                composite a slot's channel sources into a game-ready DDS\n"
         "  inspect             texture diagnostics + per-channel statistics\n"
-        "  convert             convert FO4/FO76 .bgsm/.bgem materials + textures to PBR\n"
-        "                      (incremental via the manifest; --force re-runs, --clean rolls back)\n"
-        "  export-graph        write the stock conversion node graph for a title\n"
         "  material-info       dump parsed .bgsm/.bgem fields (textures, scalars, flags)\n"
         "  bake-ao             bake geometry AO from a reference mesh to an image\n"
         "                      (--list shapes; --shape/--material pick receivers; alpha cards cut out)\n"
@@ -1642,8 +1376,6 @@ int runVerb(const QString& verb, const QStringList& args)
     if (verb == QLatin1String("export-json")) return runExportJson(args);
     if (verb == QLatin1String("pack")) return runPack(args);
     if (verb == QLatin1String("inspect")) return runInspect(args);
-    if (verb == QLatin1String("convert")) return runConvert(args);
-    if (verb == QLatin1String("export-graph")) return runExportGraph(args);
     if (verb == QLatin1String("material-info")) return runMaterialInfo(args);
     if (verb == QLatin1String("bake-ao")) return runBakeAo(args);
     if (verb == QLatin1String("compile")) return runCompile(args);

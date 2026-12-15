@@ -31,7 +31,6 @@ class QToolButton;
 class QTreeWidget;
 class QUndoStack;
 class QVBoxLayout;
-class ConvertWorkspace;
 class MaterialPreviewWidget;
 
 class MainWindow final : public QMainWindow {
@@ -46,13 +45,9 @@ public:
     // there can be captured without driving the workspace combo by hand.
     // Force-enables the experimental gate for this session only, so the
     // verification harnesses keep working without touching the user's option.
-    void showConverter();
-    void scanConverterSources();
     // One trained model per map role, chosen once instead of guessed per node.
-    void showUpscaleModelsDialog();
     // Picks the first queued material, so a capture shows the graph rather
     // than the "pick a material" placeholder.
-    void selectFirstConvertMaterial();
     const Pbr::MaterialDocument& document() const { return m_document; }
 
 protected:
@@ -79,8 +74,6 @@ private:
     QJsonObject handleLiveIpcCommand(const QString& cmd, const QJsonObject& args);
     // The converter is experimental and opt-in. When it is off the mode
     // dropdown must not merely disable it — it must not offer it at all.
-    void setConverterAvailable(bool available);
-    void setWorkspaceMode(bool convert);
     void rebuildWorkspace(const QString& preferredPage = QStringLiteral("Primary UV Textures"));
     void rebuildNavigation();
     void addNavigationSection(const QString& title);
@@ -158,7 +151,6 @@ private:
     void updateBrowserWatcher();
     void saveOpenTabsSession() const;
     int findOpenTab(const QString& fileName) const;
-    ConvertWorkspace* ensureConvertWorkspace();
     void updateWindowTitle();
     void updateTextureWatcher();
     void handleWatchedTextureChanged(const QString& absolutePath);
@@ -205,11 +197,6 @@ private:
     QTimer* m_browserReloadTimer = nullptr;
     MaterialPreviewWidget* m_preview = nullptr;
     QSplitter* m_splitter = nullptr;
-    QStackedWidget* m_workspaceStack = nullptr;
-    ConvertWorkspace* m_convertWorkspace = nullptr;
-    QComboBox* m_workspaceModeCombo = nullptr;
-    QWidget* m_workspaceModeSeparator = nullptr;
-    bool m_converterAvailable = false;
     QMap<QString, QWidget*> m_pageByName;
     QMap<QString, std::function<QWidget*()>> m_pageFactories;
     bool m_searchIndexDirty = true;

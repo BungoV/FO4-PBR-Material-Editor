@@ -12,20 +12,11 @@ SOURCES += \
     src/main.cpp \
     src/bgsmreader.cpp \
     src/clicommands.cpp \
-    src/converter.cpp \
-    src/convertercore.cpp \
-    src/converternodes.cpp \
-    src/convertworkspace.cpp \
-    src/nodecanvas.cpp \
-    src/nodegraph.cpp \
     src/geometryao.cpp \
-    src/maskpaint.cpp \
-    src/normalderive.cpp \
     src/materialdocument.cpp \
     src/texturearchive.cpp \
     src/texturecache.cpp \
     src/textureimage.cpp \
-    src/upscaler.cpp \
     src/texturewriter.cpp \
     src/texturepacker.cpp \
     src/previewenvironmentsettings.cpp \
@@ -52,20 +43,11 @@ SOURCES += \
 HEADERS += \
     src/bgsmreader.h \
     src/clicommands.h \
-    src/converter.h \
-    src/convertercore.h \
-    src/converternodes.h \
-    src/convertworkspace.h \
-    src/nodecanvas.h \
-    src/nodegraph.h \
     src/geometryao.h \
-    src/maskpaint.h \
-    src/normalderive.h \
     src/materialdocument.h \
     src/texturearchive.h \
     src/texturecache.h \
     src/textureimage.h \
-    src/upscaler.h \
     src/texturewriter.h \
     src/texturepacker.h \
     src/previewenvironmentsettings.h \
