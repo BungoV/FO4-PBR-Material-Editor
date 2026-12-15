@@ -2200,8 +2200,7 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
 
     double weightedLuminance = 0, solidAngleSum = 0;
     float maximumLuminance = 0;
-    QVector3D maximumDirection, maximumColor, excessFlux;
-    const float texelArea = 4.0f * float(stride * stride) / float(size * size);
+    QVector3D maximumDirection, maximumColor;
     for (int face = 0; face < 6; ++face) for (int y = stride / 2; y < size; y += stride) for (int x = stride / 2; x < size; x += stride) {
         const float u = 2.0f * (float(x) + .5f) / float(size) - 1.0f;
         const float v = 2.0f * (float(y) + .5f) / float(size) - 1.0f;
@@ -2210,9 +2209,30 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
         const float value = luminance(color);
         weightedLuminance += double(value) * solidAngle; solidAngleSum += solidAngle;
         if (value > maximumLuminance) { maximumLuminance = value; maximumDirection = cubeDirection(face, u, v); maximumColor = color; }
-        const QVector3D excess(std::max(color.x() - 6.0f, 0.0f), std::max(color.y() - 6.0f, 0.0f), std::max(color.z() - 6.0f, 0.0f));
-        if (excess.x() > 0.0f || excess.y() > 0.0f || excess.z() > 0.0f) {
-            excessFlux += excess * (texelArea * solidAngle);
+    }
+    // Exact unblurred per-pixel integration of sun/light excess flux above 6.0 for energy-conserving Path Tracing NEE
+    QVector3D excessFlux, excessDirSum;
+    double excessWeightSum = 0.0;
+    const float pixelArea = 4.0f / float(size * size);
+    for (int face = 0; face < 6; ++face) {
+        const QImage& img = faces[face];
+        for (int y = 0; y < size; ++y) {
+            const float v = 2.0f * (float(y) + 0.5f) / float(size) - 1.0f;
+            const float* row = reinterpret_cast<const float*>(img.constScanLine(y));
+            for (int x = 0; x < size; ++x) {
+                const float r = row[x * 4 + 0];
+                const float g = row[x * 4 + 1];
+                const float b = row[x * 4 + 2];
+                if (!(r > 6.0f || g > 6.0f || b > 6.0f)) continue;
+                if (!qIsFinite(r) || !qIsFinite(g) || !qIsFinite(b)) continue;
+                const float u = 2.0f * (float(x) + 0.5f) / float(size) - 1.0f;
+                const float dOmega = pixelArea * std::pow(1.0f + u * u + v * v, -1.5f);
+                const QVector3D ex(std::max(r - 6.0f, 0.0f), std::max(g - 6.0f, 0.0f), std::max(b - 6.0f, 0.0f));
+                excessFlux += ex * dOmega;
+                const float w = luminance(ex) * dOmega;
+                excessDirSum += cubeDirection(face, u, v) * w;
+                excessWeightSum += double(w);
+            }
         }
     }
     const float averageLuminance = solidAngleSum > 0 ? float(weightedLuminance / solidAngleSum) : 0;
@@ -2231,8 +2251,13 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
         const float weight = (value - threshold) * solidAngle;
         directionSum += cubeDirection(face, u, v) * weight; colorSum += color * weight; weightSum += weight;
     }
-    const QVector3D cubeLight = directionSum.lengthSquared() > 1.0e-8f ? directionSum.normalized() : maximumDirection;
-    const QVector3D patchColor = weightSum > 0 ? colorSum / float(weightSum) : maximumColor;
+    const bool hasStrongSun = (excessWeightSum > 0.05 && excessDirSum.lengthSquared() > 1.0e-8f);
+    const QVector3D cubeLight = hasStrongSun
+        ? excessDirSum.normalized()
+        : (directionSum.lengthSquared() > 1.0e-8f ? directionSum.normalized() : maximumDirection);
+    const QVector3D patchColor = hasStrongSun
+        ? excessFlux
+        : (weightSum > 0 ? colorSum / float(weightSum) : maximumColor);
     QVector3D worldLight(cubeLight.x(), -cubeLight.z(), cubeLight.y());
     worldLight.normalize();
     const float maximumChannel = std::max({patchColor.x(), patchColor.y(), patchColor.z(), 1.0e-6f});
@@ -2240,9 +2265,9 @@ PbrPreviewGL::EnvironmentLight PbrPreviewGL::deriveEnvironmentLight(const QVecto
     result.valid = true;
     result.yaw = std::remainder(qRadiansToDegrees(std::atan2(worldLight.x(), worldLight.z())) - environmentYaw, 360.0f);
     result.pitch = std::clamp(qRadiansToDegrees(std::asin(std::clamp(worldLight.y(), -1.0f, 1.0f))), -89.0f, 89.0f);
-    const float contrast = luminance(patchColor) / std::max(averageLuminance, 1.0e-5f);
+    const float contrast = luminance(weightSum > 0 ? colorSum / float(weightSum) : maximumColor) / std::max(averageLuminance, 1.0e-5f);
     result.intensity = std::clamp(1.0f + std::log2(std::max(contrast, 1.0f)), .1f, 8.0f);
-    result.sunFlux = std::min(std::max({excessFlux.x(), excessFlux.y(), excessFlux.z()}), 24.0f);
+    result.sunFlux = std::min(std::max({excessFlux.x(), excessFlux.y(), excessFlux.z()}), 64.0f);
     result.color = QColor::fromRgbF(std::clamp(normalizedColor.x(), 0.0f, 1.0f), std::clamp(normalizedColor.y(), 0.0f, 1.0f), std::clamp(normalizedColor.z(), 0.0f, 1.0f));
     return result;
 }
@@ -4413,7 +4438,10 @@ void PbrPreviewGL::mouseMoveEvent(QMouseEvent* event)
         else if(!m_flatView){m_yaw+=float(delta.x())*.5f;m_pitch=std::clamp(m_pitch+float(delta.y())*.5f,-89.9f,89.9f);}
         update();emit cameraChanged();
     }
-    else if(m_dragButton==Qt::LeftButton&&(event->modifiers()&Qt::ShiftModifier)){m_keyYaw+=float(delta.x())*.5f;m_keyPitch=std::clamp(m_keyPitch-float(delta.y())*.5f,-89.0f,89.0f);update();emit lightAnglesChanged(m_keyYaw,m_keyPitch);}
+    else if(m_dragButton==Qt::LeftButton&&(event->modifiers()&Qt::ShiftModifier)){
+        if(m_derivedEnvironmentShadow){emit environmentYawDragged(float(delta.x())*.4f);}
+        else{m_keyYaw+=float(delta.x())*.5f;m_keyPitch=std::clamp(m_keyPitch-float(delta.y())*.5f,-89.0f,89.0f);update();emit lightAnglesChanged(m_keyYaw,m_keyPitch);}
+    }
     else if(m_dragButton==Qt::LeftButton&&(event->modifiers()&Qt::ControlModifier)){
         // Ctrl+LMB spins the environment (and its derived lighting) around the object.
         emit environmentYawDragged(float(delta.x())*.4f);

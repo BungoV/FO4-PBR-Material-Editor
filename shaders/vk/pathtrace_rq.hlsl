@@ -322,7 +322,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             } else if (bounce == 0u && pc.backgroundMode == 2u) {
                 radiance += throughput * float3(0.18, 0.18, 0.18);
             } else {
-                float envLod = (bounce == 0u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0);
+                float envLod = (bounce == 0u) ? 0.0 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0));
                 float3 envSample = sampleEnv(rd, envLod);
                 if (bounce > 0u) {
                     // When EXR Sun NEE is active (uPreviewExtra.z > 0), the excess sun energy above 6.0
