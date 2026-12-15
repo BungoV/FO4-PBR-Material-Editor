@@ -15,6 +15,7 @@ namespace Bgsm { struct Material; }
 class QAction;
 class QCloseEvent;
 class QComboBox;
+class QDockWidget;
 class QDragEnterEvent;
 class QDropEvent;
 class QCompleter;
@@ -219,6 +220,11 @@ private:
     QFileSystemWatcher* m_browserWatcher = nullptr;
     QTimer* m_browserReloadTimer = nullptr;
     MaterialPreviewWidget* m_preview = nullptr;
+    QMainWindow* m_dockHost = nullptr;
+    QDockWidget* m_workspaceDock = nullptr;
+    QDockWidget* m_editorDock = nullptr;
+    QDockWidget* m_previewDock = nullptr;
+    QDockWidget* m_inspectorDock = nullptr;
     QSplitter* m_splitter = nullptr;
     QMap<QString, QWidget*> m_pageByName;
     QMap<QString, std::function<QWidget*()>> m_pageFactories;

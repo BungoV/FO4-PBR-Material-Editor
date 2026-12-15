@@ -2733,6 +2733,14 @@ void MaterialPreviewWidget::setInspectorVisible(bool visible)
     emit inspectorVisibilityChanged(isInspectorVisible());
 }
 
+QWidget* MaterialPreviewWidget::takeInspectorWidget()
+{
+    if (!m_settingsBottom) return nullptr;
+    m_settingsBottom->setParent(nullptr);
+    m_settingsBottom->setMaximumHeight(QWIDGETSIZE_MAX);
+    return m_settingsBottom;
+}
+
 bool MaterialPreviewWidget::eventFilter(QObject* watched,QEvent* event)
 {
     if ((watched==m_materialCanvas || watched==m_viewportToolbar)

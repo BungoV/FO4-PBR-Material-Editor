@@ -653,6 +653,7 @@ public:
     void setViewportToolbar(QWidget* toolbar);
     bool isInspectorVisible() const;
     void setInspectorVisible(bool visible);
+    QWidget* takeInspectorWidget();
 
 private:
     QWidget* m_viewportToolbar = nullptr;
