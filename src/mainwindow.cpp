@@ -3834,6 +3834,267 @@ void MainWindow::closeEvent(QCloseEvent* event)
     event->accept();
 }
 
+namespace {
+
+bool confirmCompileSafetyWarnings(QWidget* parent,
+                                  const QString& outPbrmPath,
+                                  const QString& currentSrcPath,
+                                  const QVector<TexturePacker::PackInput>& inputs,
+                                  const TexturePacker::PackPlan& plan,
+                                  const QString& browserRoot,
+                                  QSet<QString>* outProtectedStaleFiles = nullptr)
+{
+    const QString normOutPbrm = QDir::cleanPath(QDir::fromNativeSeparators(outPbrmPath)).toLower();
+    const int outMatIdx = normOutPbrm.indexOf(QStringLiteral("/materials/"));
+    const QString outPbrmRelLower = (outMatIdx > 0) ? normOutPbrm.mid(outMatIdx + 11) : QString();
+    const QString normCurSrc = QDir::cleanPath(QDir::fromNativeSeparators(currentSrcPath)).toLower();
+    QStringList warnings;
+
+    // 0. Check for aspect ratio mismatches across active inputs and non-power-of-two / non-4px-aligned sizes.
+    int refW = 0, refH = 0;
+    QString refName;
+    for (const auto& in : inputs) {
+        if (in.width <= 0 || in.height <= 0) continue;
+        if (in.paramName == QLatin1String("base_color") || refW == 0) {
+            refW = in.width;
+            refH = in.height;
+            refName = in.paramName;
+            if (in.paramName == QLatin1String("base_color")) break;
+        }
+    }
+    auto isPow2 = [](int v) -> bool { return v > 0 && (v & (v - 1)) == 0; };
+    for (const auto& in : inputs) {
+        if (in.width <= 0 || in.height <= 0) continue;
+        if ((in.width % 4) != 0 || (in.height % 4) != 0) {
+            warnings.append(QObject::tr(
+                "Invalid BCn size: \"%1\" is %2x%3 (not a multiple of 4 pixels — BC4/BC5/BC7 requires 4x4 block alignment).")
+                .arg(in.paramName).arg(in.width).arg(in.height));
+        } else if (!isPow2(in.width) || !isPow2(in.height)) {
+            warnings.append(QObject::tr(
+                "Non-power-of-two texture: \"%1\" is %2x%3 (mipmaps and BCn compression work best with power-of-two dimensions).")
+                .arg(in.paramName).arg(in.width).arg(in.height));
+        }
+        if (refW > 0 && refH > 0 && in.paramName != refName) {
+            const double refRatio = double(refW) / double(refH);
+            const double curRatio = double(in.width) / double(in.height);
+            if (std::abs(refRatio - curRatio) > 0.02) {
+                warnings.append(QObject::tr(
+                    "Aspect ratio mismatch: \"%1\" (%2x%3, %4:1) does not match \"%5\" (%6x%7, %8:1) — textures may stretch or misalign on the mesh.")
+                    .arg(in.paramName).arg(in.width).arg(in.height).arg(curRatio, 0, 'f', 2)
+                    .arg(refName).arg(refW).arg(refH).arg(refRatio, 0, 'f', 2));
+            }
+        }
+    }
+
+    // 1. Check for BC5 -> BC7 normal compression downgrade against existing compiled .pbrm.
+    bool oldNormalWasStandalone = false;
+    QHash<QString, QPair<QString, QString>> oldBindings; // param -> {relPath, swizzle}
+    if (QFileInfo::exists(outPbrmPath)) {
+        QFile pf(outPbrmPath);
+        if (pf.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = pf.readAll();
+            if (raw.size() >= 12 && raw.left(4) == "PBRM") {
+                quint32 ver = 0, sz = 0;
+                std::memcpy(&ver, raw.constData() + 4, 4);
+                std::memcpy(&sz, raw.constData() + 8, 4);
+                if (ver == 7 && qint64(12) + qint64(sz) <= raw.size()) {
+                    const QJsonObject root = QJsonDocument::fromJson(raw.mid(12, int(sz))).object();
+                    const QJsonArray textures = root.value(QStringLiteral("textures")).toArray();
+                    const QJsonObject inputs = root.value(QStringLiteral("inputs")).toObject();
+                    QHash<int, int> texRefCount;
+                    int normalTexIdx = -1;
+                    for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
+                        if (!it.value().isObject()) continue;
+                        const QJsonObject bind = it.value().toObject();
+                        const int ti = bind.value(QStringLiteral("tex")).toInt(-1);
+                        if (ti >= 0 && ti < textures.size()) {
+                            texRefCount[ti] = texRefCount.value(ti, 0) + 1;
+                            oldBindings.insert(it.key(), {
+                                QDir::fromNativeSeparators(textures.at(ti).toString().trimmed()),
+                                bind.value(QStringLiteral("swizzle")).toString().toLower()
+                            });
+                            if (it.key() == QLatin1String("geometry_normal"))
+                                normalTexIdx = ti;
+                        }
+                    }
+                    if (normalTexIdx >= 0 && texRefCount.value(normalTexIdx, 0) == 1)
+                        oldNormalWasStandalone = true;
+                }
+            }
+        }
+    }
+
+    if (oldNormalWasStandalone) {
+        const auto nit = plan.bindings.constFind(QStringLiteral("geometry_normal"));
+        if (nit != plan.bindings.constEnd() && nit->texIndex >= 0 && nit->texIndex < plan.outputs.size()) {
+            const auto& nOut = plan.outputs[nit->texIndex];
+            if (nOut.format == TextureWriter::DdsFormat::Bc7 && nOut.assignments.size() > 1) {
+                warnings.append(QObject::tr(
+                    "Normal compression downgrade: geometry_normal was previously compiled as standalone BC5, "
+                    "and is now being packed into BC7 (%1) with other channels — this may cause normal artifacts on fine detail.")
+                    .arg(nOut.fileName));
+            }
+        }
+    }
+
+    // 2. Scan all loaded mod folders & workspace for .pbrmsrc materials linking inputs from this .pbrm.
+    QStringList searchRoots;
+    auto addRoot = [&](const QString& dir) {
+        const QString c = QDir::cleanPath(QDir::fromNativeSeparators(dir.trimmed()));
+        if (c.isEmpty() || !QDir(c).exists()) return;
+        for (const QString& existing : searchRoots) {
+            if (existing.compare(c, Qt::CaseInsensitive) == 0) return;
+        }
+        searchRoots.append(c);
+    };
+    if (!currentSrcPath.isEmpty()) addRoot(QFileInfo(currentSrcPath).absolutePath());
+    addRoot(browserRoot);
+    QSettings settings;
+    for (const QString& mf : settings.value(QStringLiteral("Compile/modFolders")).toStringList())
+        addRoot(mf);
+    for (const QString& tf : settings.value(QStringLiteral("TextureSources/modFolders")).toStringList()) {
+        QDir d(tf);
+        if (d.dirName().compare(QStringLiteral("Textures"), Qt::CaseInsensitive) == 0)
+            d.cdUp();
+        addRoot(d.absolutePath());
+    }
+
+    QSet<QString> visitedSrc;
+    for (const QString& rootDir : searchRoots) {
+        QDirIterator it(rootDir, {QStringLiteral("*.pbrmsrc")}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString srcFile = it.next();
+            const QString normSrc = QDir::cleanPath(QDir::fromNativeSeparators(srcFile)).toLower();
+            if (normSrc == normCurSrc || visitedSrc.contains(normSrc)) continue;
+            visitedSrc.insert(normSrc);
+
+            QFile f(srcFile);
+            if (!f.open(QIODevice::ReadOnly)) continue;
+            const QJsonObject rootObj = QJsonDocument::fromJson(f.readAll()).object();
+            const QJsonObject docObj = rootObj.value(QStringLiteral("document")).toObject();
+            const QJsonObject primaryUv = docObj.value(QStringLiteral("primaryUv")).toObject();
+            for (auto sit = primaryUv.constBegin(); sit != primaryUv.constEnd(); ++sit) {
+                const QJsonObject vals = sit.value().toObject().value(QStringLiteral("values")).toObject();
+                for (auto vit = vals.constBegin(); vit != vals.constEnd(); ++vit) {
+                    if (!vit.key().startsWith(QLatin1String("link_")) || !vit.value().isObject())
+                        continue;
+                    const QString paramName = vit.key().mid(5);
+                    const QJsonObject linkObj = vit.value().toObject();
+                    const QString linkedPbrm = QDir::cleanPath(QDir::fromNativeSeparators(
+                        linkObj.value(QStringLiteral("sourcePbrm")).toString().trimmed())).toLower();
+                    QString linkedRel = QDir::fromNativeSeparators(
+                        linkObj.value(QStringLiteral("sourcePbrmRelative")).toString().trimmed()).toLower();
+                    if (linkedRel.isEmpty()) {
+                        const int lmIdx = linkedPbrm.indexOf(QStringLiteral("/materials/"));
+                        if (lmIdx > 0) linkedRel = linkedPbrm.mid(lmIdx + 11);
+                    }
+                    const bool matchesAbs = !linkedPbrm.isEmpty() && linkedPbrm == normOutPbrm;
+                    const bool matchesRel = !linkedRel.isEmpty() && !outPbrmRelLower.isEmpty() && linkedRel == outPbrmRelLower;
+                    if (!matchesAbs && !matchesRel)
+                        continue;
+
+                    const QString matLabel = QFileInfo(srcFile).fileName();
+                    const auto newBind = plan.bindings.constFind(paramName);
+                    if (newBind == plan.bindings.constEnd() || newBind->texIndex < 0 || newBind->texIndex >= plan.outputs.size()) {
+                        warnings.append(QObject::tr(
+                            "Broken link: \"%1\" reuses \"%2\" from this material, which was removed or disabled — compiling will break it.")
+                            .arg(matLabel, paramName));
+                    } else {
+                        const auto& newOut = plan.outputs[newBind->texIndex];
+                        const QString newRel = QDir::fromNativeSeparators(newOut.relativePath);
+                        const QString newSwz = newBind->swizzle.toLower();
+                        const QString prevRel = QDir::fromNativeSeparators(linkObj.value(QStringLiteral("relativePath")).toString().trimmed());
+                        const QString prevSwz = linkObj.value(QStringLiteral("swizzle")).toString().toLower();
+                        if (newRel.compare(prevRel, Qt::CaseInsensitive) != 0 || newSwz != prevSwz) {
+                            warnings.append(QObject::tr(
+                                "Repacked dependency: \"%1\" reuses \"%2\" from this material (%3 [%4] -> %5 [%6]) — recompile \"%1\" afterward to update its link.")
+                                .arg(matLabel, paramName, QFileInfo(prevRel).fileName(), prevSwz.toUpper(),
+                                     newOut.fileName, newSwz.toUpper()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Also scan compiled *.pbrm files across all loaded mod folders & workspace in case a shipped
+    //    material (with no .pbrmsrc) directly references a .dds that this compile is removing or repacking.
+    QHash<QString, QString> oldTexByNormRel; // lower relPath -> fileName
+    for (auto it = oldBindings.constBegin(); it != oldBindings.constEnd(); ++it) {
+        const QString rel = it.value().first.toLower();
+        if (!rel.isEmpty())
+            oldTexByNormRel.insert(rel, QFileInfo(rel).fileName());
+    }
+    QSet<QString> newRelPaths;
+    QHash<QString, QString> newParamRel;
+    QHash<QString, QString> newParamSwz;
+    for (auto it = plan.bindings.constBegin(); it != plan.bindings.constEnd(); ++it) {
+        if (it->texIndex >= 0 && it->texIndex < plan.outputs.size()) {
+            const QString rel = QDir::fromNativeSeparators(plan.outputs[it->texIndex].relativePath).toLower();
+            newRelPaths.insert(rel);
+            newParamRel.insert(it.key(), rel);
+            newParamSwz.insert(it.key(), it->swizzle.toLower());
+        }
+    }
+    QSet<QString> removedOldRels;
+    for (auto it = oldTexByNormRel.constBegin(); it != oldTexByNormRel.constEnd(); ++it) {
+        if (!newRelPaths.contains(it.key()))
+            removedOldRels.insert(it.key());
+    }
+
+    if (!removedOldRels.isEmpty() || !oldBindings.isEmpty()) {
+        QSet<QString> visitedPbrm;
+        for (const QString& rootDir : searchRoots) {
+            QDirIterator it(rootDir, {QStringLiteral("*.pbrm")}, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString pbrmFile = it.next();
+                const QString normP = QDir::cleanPath(QDir::fromNativeSeparators(pbrmFile)).toLower();
+                if (normP == normOutPbrm || visitedPbrm.contains(normP)) continue;
+                visitedPbrm.insert(normP);
+
+                QFile f(pbrmFile);
+                if (!f.open(QIODevice::ReadOnly)) continue;
+                const QByteArray raw = f.readAll();
+                if (raw.size() < 12 || raw.left(4) != "PBRM") continue;
+                quint32 ver = 0, sz = 0;
+                std::memcpy(&ver, raw.constData() + 4, 4);
+                std::memcpy(&sz, raw.constData() + 8, 4);
+                if (ver != 7 || qint64(12) + qint64(sz) > raw.size()) continue;
+
+                const QJsonObject rootObj = QJsonDocument::fromJson(raw.mid(12, int(sz))).object();
+                const QJsonArray textures = rootObj.value(QStringLiteral("textures")).toArray();
+                const QString pbrmLabel = QFileInfo(pbrmFile).fileName();
+                for (const QJsonValue& tv : textures) {
+                    const QString rel = QDir::fromNativeSeparators(tv.toString().trimmed()).toLower();
+                    if (removedOldRels.contains(rel)) {
+                        const QString refFile = QFileInfo(rel).fileName();
+                        if (outProtectedStaleFiles)
+                            outProtectedStaleFiles->insert(refFile.toLower());
+                        warnings.append(QObject::tr(
+                            "Compiled material \"%1\" references \"%2\", which this compile is replacing — \"%2\" will be kept on disk so \"%1\" does not break.")
+                            .arg(pbrmLabel, refFile));
+                    }
+                }
+            }
+        }
+    }
+
+    if (warnings.isEmpty())
+        return true;
+
+    const QString body = QObject::tr("Please review the following warnings before compiling:\n\n• %1\n\nContinue compiling anyway?")
+        .arg(warnings.join(QStringLiteral("\n• ")));
+    const auto choice = QMessageBox::warning(
+        parent,
+        QObject::tr("Compile Safety Warning"),
+        body,
+        QMessageBox::Yes | QMessageBox::Cancel,
+        QMessageBox::Cancel);
+    return choice == QMessageBox::Yes;
+}
+
+} // namespace
+
 void MainWindow::showCompileDialog()
 {
     if (isCompiledReadOnly()) {
@@ -4109,13 +4370,14 @@ void MainWindow::showCompileDialog()
     outer->addLayout(grayRow);
 
     auto* normPackRow = new QHBoxLayout();
-    auto* normPackLabel = new QLabel(tr("Normal map packing:"), &dialog);
+    auto* normPackLabel = new QLabel(tr("Packing profile:"), &dialog);
     auto* normPackCombo = new QComboBox(&dialog);
-    normPackCombo->addItem(tr("Smart Auto (Recommended)"), int(TexturePacker::NormalPackMode::SmartAuto));
-    normPackCombo->addItem(tr("Max Compression (Always BC7)"), int(TexturePacker::NormalPackMode::AlwaysPack));
-    normPackCombo->addItem(tr("Max Quality (Always BC5)"), int(TexturePacker::NormalPackMode::PureBc5));
-    normPackCombo->setCurrentIndex(std::clamp(int(target.normalPackMode), 0, 2));
-    normPackCombo->setToolTip(tr("Smart Auto packs stray linear maps into Normal A/B (BC7) only when it eliminates an extra texture and preserves glossy/binary-mask quality."));
+    normPackCombo->addItem(tr("Quality — Pure BC5 + Bleed Guards (Recommended)"), int(TexturePacker::NormalPackMode::PureBc5));
+    normPackCombo->addItem(tr("Auto — Balanced (BC5 for fine detail, BC7 for smooth)"), int(TexturePacker::NormalPackMode::SmartAuto));
+    normPackCombo->addItem(tr("Compact — Smallest Size (Always BC7)"), int(TexturePacker::NormalPackMode::AlwaysPack));
+    const int normIdx = normPackCombo->findData(int(target.normalPackMode));
+    normPackCombo->setCurrentIndex(normIdx >= 0 ? normIdx : 0);
+    normPackCombo->setToolTip(tr("Quality keeps normals in pure BC5 and isolates height, emission mask, thin-film, and metalness from shared BC7 RGB channels. Auto keeps the same bleed guards and packs smooth, non-glossy normals into BC7 when it cuts a texture. Compact packs everything into the fewest possible BC7 textures."));
     normPackRow->addWidget(normPackLabel);
     normPackRow->addWidget(normPackCombo, 1);
     outer->addLayout(normPackRow);
@@ -4167,6 +4429,7 @@ void MainWindow::showCompileDialog()
         currentOptions.previousOutputHashes = target.lastOutputHashes;
 
         currentPlan = TexturePacker::planPack(inputs, currentOptions);
+        TexturePacker::deduplicateAgainstModFolder(currentPlan, resolvedPbrmPath(), currentOptions.outputTextureDir);
         currentPlan.beforeBytes = beforeBytes;
 
         tree->clear();
@@ -4254,12 +4517,20 @@ void MainWindow::showCompileDialog()
     connect(compileActionBtn, &QPushButton::clicked, &dialog, [&]() {
         const QString outPbrmPath = resolvedPbrmPath();
         if (outPbrmPath.isEmpty()) return;
+        QSet<QString> protectedStale;
+        if (!confirmCompileSafetyWarnings(&dialog, outPbrmPath, m_document.fileName(), inputs, currentPlan, m_browserRoot, &protectedStale))
+            return;
+        QStringList removablePrev;
+        for (const QString& prev : target.lastCompiledFiles) {
+            if (!protectedStale.contains(prev.toLower()))
+                removablePrev.append(prev);
+        }
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QString err;
         QStringList removedStale;
         int skipped = 0;
         const bool okPack = TexturePacker::executePack(currentPlan, inputs, currentOptions,
-            target.lastCompiledFiles, &removedStale, &skipped, &err);
+            removablePrev, &removedStale, &skipped, &err);
         bool okSave = okPack && TexturePacker::saveCompiledV7(outPbrmPath, m_document, currentPlan, &err);
         if (okSave) {
             const QString hsSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
@@ -4342,12 +4613,21 @@ void MainWindow::quickRecompile()
     opts.grayscaleChromaThreshold = target.grayscaleChromaThreshold;
     opts.previousOutputHashes = target.lastOutputHashes;
 
-    const TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+    TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+    TexturePacker::deduplicateAgainstModFolder(plan, target.outputPbrmPath, opts.outputTextureDir);
+    QSet<QString> protectedStale;
+    if (!confirmCompileSafetyWarnings(this, target.outputPbrmPath, m_document.fileName(), inputs, plan, m_browserRoot, &protectedStale))
+        return;
+    QStringList removablePrev;
+    for (const QString& prev : target.lastCompiledFiles) {
+        if (!protectedStale.contains(prev.toLower()))
+            removablePrev.append(prev);
+    }
     QApplication::setOverrideCursor(Qt::WaitCursor);
     QString err;
     QStringList removedStale;
     int skipped = 0;
-    const bool okPack = TexturePacker::executePack(plan, inputs, opts, target.lastCompiledFiles, &removedStale, &skipped, &err);
+    const bool okPack = TexturePacker::executePack(plan, inputs, opts, removablePrev, &removedStale, &skipped, &err);
     const bool okSave = okPack && TexturePacker::saveCompiledV7(target.outputPbrmPath, m_document, plan, &err);
     if (okSave) {
         const QString hsSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();

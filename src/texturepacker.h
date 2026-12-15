@@ -42,8 +42,8 @@ struct PackOptions {
     QString relativeTexturePrefix;   // Portable prefix for .pbrm "textures[]" (e.g. "clothes\\vaultsuit")
     bool opaqueBaseColor = true;     // True when geometry_opacity is not texture-driven
     bool packIntoOpaqueBaseColorAlpha = true; // Reuse linear BaseColor.A on Opaque BC7 maps
-    bool packIntoNormalBA = true;    // Legacy bool mirror (false maps to PureBc5)
-    NormalPackMode normalPackMode = NormalPackMode::SmartAuto;
+    bool packIntoNormalBA = false;   // Legacy bool mirror (false maps to PureBc5)
+    NormalPackMode normalPackMode = NormalPackMode::PureBc5;
     bool allowCrossSlotPacking = true; // Bin-pack sparse linear channels across slots by resolution
     bool foldConstantChannels = true;  // Source 2-style: fold uniform-pixel channels to scalar constants
     bool toksvigRoughnessMips = true;
@@ -108,6 +108,12 @@ qint64 estimateDdsBytes(int width, int height, TextureWriter::DdsFormat format, 
 // Build a deterministic maximum-utilization bin-packing plan from active inputs.
 PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options);
 
+// Cross-material content-hash dedup: scan compiled .pbrm files in the same mod folder and
+// reuse any existing .dds whose contentHash matches a planned output (0 encode, 0 duplicate VRAM/disk).
+int deduplicateAgainstModFolder(PackPlan& plan,
+                                const QString& outputPbrmPath,
+                                const QString& outputTextureDir);
+
 // Execute a PackPlan: composite channels and write every output DDS via TextureWriter.
 bool executePack(const PackPlan& plan,
                  const QVector<PackInput>& inputs,
@@ -141,8 +147,8 @@ struct SourceCompileTarget {
     QString relativeTexturePrefix;
     QString baseName;
     bool packIntoOpaqueBaseColorAlpha = true;
-    bool packIntoNormalBA = true;
-    NormalPackMode normalPackMode = NormalPackMode::SmartAuto;
+    bool packIntoNormalBA = false;
+    NormalPackMode normalPackMode = NormalPackMode::PureBc5;
     bool allowCrossSlotPacking = true;
     bool foldConstantChannels = true;
     bool toksvigRoughnessMips = true;

@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -209,8 +210,8 @@ QString computeOutputHash(const PackedTextureOutput& out,
                           const PackOptions& options)
 {
     QCryptographicHash h(QCryptographicHash::Sha256);
-    h.addData(QStringLiteral("%1|%2x%3|fmt=%4|mips=%5|tok=%6|norm=%7")
-                  .arg(out.fileName).arg(out.width).arg(out.height)
+    h.addData(QStringLiteral("%1x%2|fmt=%3|mips=%4|tok=%5|norm=%6")
+                  .arg(out.width).arg(out.height)
                   .arg(int(out.format)).arg(options.generateMips ? 1 : 0)
                   .arg(options.toksvigRoughnessMips ? 1 : 0).arg(out.isNormalMap ? 1 : 0).toUtf8());
     for (const auto& a : out.assignments) {
@@ -571,8 +572,12 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
         const NormalPackMode effectiveNormalMode = (!options.packIntoNormalBA)
             ? NormalPackMode::PureBc5 : options.normalPackMode;
         if (effectiveNormalMode != NormalPackMode::PureBc5 && in.paramName == QLatin1String("geometry_normal")) {
-            int bIdx = findMatchingScalar(in.width, in.height, QStringLiteral("geometry_height"));
-            int aIdx = findMatchingScalar(in.width, in.height, QStringLiteral("curvature"));
+            // Only Compact (AlwaysPack) packs geometry_height directly into Normal.B (shared BC7 RGB).
+            // In Auto (SmartAuto), geometry_height / emission_mask / thin_film_thickness stay out of shared BC7 RGB.
+            int bIdx = (effectiveNormalMode == NormalPackMode::AlwaysPack)
+                ? findMatchingScalar(in.width, in.height, QStringLiteral("geometry_height")) : -1;
+            int aIdx = (effectiveNormalMode == NormalPackMode::AlwaysPack)
+                ? findMatchingScalar(in.width, in.height, QStringLiteral("curvature")) : -1;
 
             if (options.allowCrossSlotPacking) {
                 static const char* kFallbackOrder[] = {
@@ -590,14 +595,24 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
                     "thin_film_thickness",
                     "glints_weight",
                 };
+                auto isNormalBForbiddenInAuto = [](const QString& pname) -> bool {
+                    return pname == QLatin1String("geometry_height")
+                        || pname == QLatin1String("emission_mask")
+                        || pname == QLatin1String("thin_film_thickness");
+                };
                 QVector<int> remScalars;
                 for (const char* pname : kFallbackOrder) {
-                    const int idx = findMatchingScalar(in.width, in.height, QLatin1String(pname));
+                    const QString pstr = QLatin1String(pname);
+                    if (effectiveNormalMode == NormalPackMode::SmartAuto && isNormalBForbiddenInAuto(pstr))
+                        continue;
+                    const int idx = findMatchingScalar(in.width, in.height, pstr);
                     if (idx >= 0 && idx != bIdx && idx != aIdx && !remScalars.contains(idx))
                         remScalars.append(idx);
                 }
                 for (int j = 0; j < inputs.size(); ++j) {
                     if (assigned[j] || j == bIdx || j == aIdx || remScalars.contains(j)) continue;
+                    if (effectiveNormalMode == NormalPackMode::SmartAuto && isNormalBForbiddenInAuto(inputs[j].paramName))
+                        continue;
                     if (inputs[j].channels == 1 && !inputs[j].isSrgb && !inputs[j].isNormal
                         && inputs[j].width == in.width && inputs[j].height == in.height)
                         remScalars.append(j);
@@ -616,7 +631,10 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
                     //    When 3-4 scalars remain, they pack cleanly into their own BC7 while N stays BC5.
                     // 2. On glossy/mirror surfaces (mean roughness < 0.25), keep N pure BC5 so sharp
                     //    specular highlights don't show BC7 normal quantization.
-                    // 3. Put hard binary masks (e.g. metalness) into independent channel A, never B.
+                    // 3. On high-frequency / fine-detail normal maps (e.g. clothing fabric weave,
+                    //    stitching, ribbed armor where mean 4x4-block RG std >= 0.032), keep N pure BC5
+                    //    so BC7 4-channel compression doesn't smear micro-detail (calibrated on 14 FO4 sets).
+                    // 4. Put hard binary masks (e.g. metalness) into independent channel A, never B.
                     const int freeSlots = (aIdx < 0 ? 1 : 0) + (bIdx < 0 ? 1 : 0);
                     if (!remScalars.isEmpty() && remScalars.size() <= freeSlots) {
                         auto sampleScalarStats = [&](int idx, double* outMean, bool* outHardBinary) {
@@ -653,6 +671,48 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
                             }
                         };
 
+                        auto sampleNormalBlockDetail = [&](int normalIdx) -> double {
+                            if (normalIdx < 0 || normalIdx >= inputs.size()) return 0.0;
+                            const PackInput& ni = inputs[normalIdx];
+                            QImage img = ni.imageOverride.isNull()
+                                ? TextureImage::load(ni.sourcePath, QString())
+                                : ni.imageOverride;
+                            if (img.isNull() || img.width() < 4 || img.height() < 4) return 0.0;
+                            if (img.format() != QImage::Format_ARGB32)
+                                img = img.convertToFormat(QImage::Format_ARGB32);
+                            const int blocksX = img.width() / 4;
+                            const int blocksY = img.height() / 4;
+                            const int stepBX = std::max(1, blocksX / 64);
+                            const int stepBY = std::max(1, blocksY / 64);
+                            double stdSum = 0.0;
+                            int sampled = 0;
+                            for (int by = 0; by < blocksY; by += stepBY) {
+                                const QRgb* rows[4] = {
+                                    reinterpret_cast<const QRgb*>(img.constScanLine(by * 4 + 0)),
+                                    reinterpret_cast<const QRgb*>(img.constScanLine(by * 4 + 1)),
+                                    reinterpret_cast<const QRgb*>(img.constScanLine(by * 4 + 2)),
+                                    reinterpret_cast<const QRgb*>(img.constScanLine(by * 4 + 3)),
+                                };
+                                for (int bx = 0; bx < blocksX; bx += stepBX) {
+                                    double sumR = 0.0, sumR2 = 0.0, sumG = 0.0, sumG2 = 0.0;
+                                    for (int py = 0; py < 4; ++py) {
+                                        for (int px = 0; px < 4; ++px) {
+                                            const QRgb c = rows[py][bx * 4 + px];
+                                            const double r = qRed(c) / 255.0;
+                                            const double g = qGreen(c) / 255.0;
+                                            sumR += r; sumR2 += r * r;
+                                            sumG += g; sumG2 += g * g;
+                                        }
+                                    }
+                                    const double varR = std::max(0.0, sumR2 / 16.0 - (sumR / 16.0) * (sumR / 16.0));
+                                    const double varG = std::max(0.0, sumG2 / 16.0 - (sumG / 16.0) * (sumG / 16.0));
+                                    stdSum += std::sqrt(varR + varG);
+                                    ++sampled;
+                                }
+                            }
+                            return sampled > 0 ? (stdSum / double(sampled)) : 0.0;
+                        };
+
                         bool glossySurface = false;
                         for (int j = 0; j < inputs.size(); ++j) {
                             if (inputs[j].paramName == QLatin1String("specular_roughness")) {
@@ -663,7 +723,14 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
                             }
                         }
 
-                        if (!glossySurface) {
+                        const double normalBlockDetail = sampleNormalBlockDetail(i);
+                        const bool highDetailNormal = (normalBlockDetail >= 0.032);
+
+                        if (glossySurface || highDetailNormal) {
+                            // Protect fine-detail or glossy normal as pure BC5 (do not even pack curvature into A).
+                            aIdx = -1;
+                            bIdx = -1;
+                        } else {
                             if (remScalars.size() == 1) {
                                 const int idx = remScalars[0];
                                 if (aIdx < 0) aIdx = idx;
@@ -754,18 +821,55 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
 
         struct Bin {
             int used = 0;
+            int maxChannels = 4; // 2 = BC5/BC4 bleed-free bin; 4 = BC7 bin
             QVector<PackedChannelAssignment> assignments;
         };
         QVector<Bin> bins;
 
+        const NormalPackMode effectiveProfile = (!options.packIntoNormalBA)
+            ? NormalPackMode::PureBc5 : options.normalPackMode;
+        const bool isolateBleedSensitive = (effectiveProfile != NormalPackMode::AlwaysPack);
+        auto isBleedSensitive = [](const QString& pname) -> bool {
+            return pname == QLatin1String("geometry_height")
+                || pname == QLatin1String("emission_mask")
+                || pname == QLatin1String("thin_film_thickness")
+                || pname == QLatin1String("base_metalness");
+        };
+
+        // Partition 1-channel bleed-sensitive scalars out of shared BC7 RGB when Quality or Auto is active:
+        // - In BC4/BC5 (<= 2 channels), every channel has its own independent block (zero cross-channel bleed).
+        // - In a 4-channel BC7 bin, slot 3 (A) has an independent alpha plane, so 1 sensitive scalar can ride in A
+        //   when 3 smooth scalars already fill RGB. Otherwise sensitive scalars pack into bleed-free BC5/BC4 bins.
+        QVector<int> normalOrder;
+        QVector<int> sensitiveScalars;
         for (int idx : list) {
+            const bool isMono = grayscaleSrgb[idx];
+            const int ch = isMono ? 1 : std::clamp(inputs[idx].channels, 1, 4);
+            if (isolateBleedSensitive && !isMono && ch == 1 && isBleedSensitive(inputs[idx].paramName))
+                sensitiveScalars.append(idx);
+            else
+                normalOrder.append(idx);
+        }
+
+        auto appendToBin = [&](Bin& bin, int idx) {
             const auto& in = inputs[idx];
             const bool isMono = grayscaleSrgb[idx];
             const int ch = isMono ? 1 : std::clamp(in.channels, 1, 4);
+            const QString rawSwiz = channelLetters(bin.used, ch);
+            const QString swiz = isMono ? QString(3, rawSwiz.at(0)) : rawSwiz;
+            bin.assignments.append({idx, in.paramName, parameterToken(in.paramName),
+                                    bin.used, ch, swiz, isMono});
+            bin.used += ch;
+            assigned[idx] = true;
+        };
+
+        for (int idx : normalOrder) {
+            const bool isMono = grayscaleSrgb[idx];
+            const int ch = isMono ? 1 : std::clamp(inputs[idx].channels, 1, 4);
             int targetBin = -1;
             if (options.allowCrossSlotPacking) {
                 for (int bi = 0; bi < bins.size(); ++bi) {
-                    if (bins[bi].used + ch <= 4) {
+                    if (bins[bi].used + ch <= bins[bi].maxChannels) {
                         targetBin = bi;
                         break;
                     }
@@ -775,13 +879,61 @@ PackPlan planPack(const QVector<PackInput>& inputs, const PackOptions& options)
                 targetBin = bins.size();
                 bins.append(Bin{});
             }
-            Bin& bin = bins[targetBin];
-            const QString rawSwiz = channelLetters(bin.used, ch);
-            const QString swiz = isMono ? QString(3, rawSwiz.at(0)) : rawSwiz;
-            bin.assignments.append({idx, in.paramName, parameterToken(in.paramName),
-                                    bin.used, ch, swiz, isMono});
-            bin.used += ch;
-            assigned[idx] = true;
+            appendToBin(bins[targetBin], idx);
+        }
+
+        for (int idx : sensitiveScalars) {
+            int targetBin = -1;
+            if (options.allowCrossSlotPacking) {
+                // 1. Prefer an existing 3-channel bin so this sensitive scalar takes BC7's independent Alpha (slot 3).
+                for (int bi = 0; bi < bins.size(); ++bi) {
+                    if (bins[bi].used == 3 && bins[bi].maxChannels == 4) {
+                        targetBin = bi;
+                        break;
+                    }
+                }
+                // 2. Otherwise pair into a bleed-free 2-channel BC5 bin (never upgrading a 2-ch bin to 3-ch BC7 RGB).
+                if (targetBin < 0) {
+                    for (int bi = 0; bi < bins.size(); ++bi) {
+                        if (bins[bi].used == 1) {
+                            targetBin = bi;
+                            bins[bi].maxChannels = 2; // Lock as BC5 so no 3rd channel forces BC7 RGB sharing
+                            break;
+                        }
+                    }
+                }
+            }
+            if (targetBin < 0) {
+                targetBin = bins.size();
+                Bin bNew;
+                bNew.maxChannels = 2; // Bleed-free BC4 / BC5 bin
+                bins.append(bNew);
+            }
+            appendToBin(bins[targetBin], idx);
+        }
+
+        // In Compact (AlwaysPack) mode, if a 4-channel BC7 bin has a sensitive scalar in R/G/B, swap it into A (slot 3).
+        if (!isolateBleedSensitive) {
+            for (auto& bin : bins) {
+                if (bin.used == 4 && bin.assignments.size() == 4) {
+                    int sensPos = -1;
+                    for (int k = 0; k < 3; ++k) {
+                        if (isBleedSensitive(bin.assignments[k].paramName) && !bin.assignments[k].srgbBinding) {
+                            sensPos = k;
+                            break;
+                        }
+                    }
+                    if (sensPos >= 0 && !isBleedSensitive(bin.assignments[3].paramName)) {
+                        std::swap(bin.assignments[sensPos], bin.assignments[3]);
+                        for (int k = 0; k < 4; ++k) {
+                            bin.assignments[k].dstChannelOffset = k;
+                            const QString rawSwiz = channelLetters(k, 1);
+                            bin.assignments[k].dstSwizzle = bin.assignments[k].srgbBinding
+                                ? QString(3, rawSwiz.at(0)) : rawSwiz;
+                        }
+                    }
+                }
+            }
         }
 
         for (auto& bin : bins) {
@@ -1126,11 +1278,78 @@ QVector<PackInput> extractInputsFromDocument(const Pbr::MaterialDocument& doc,
         if (slot.values.contains(ek) && !slot.values.value(ek).toBool(true))
             return;
         const QJsonObject link = slot.values.value(QStringLiteral("link_") + paramName).toObject();
-        const QString linkRel = link.value(QStringLiteral("relativePath")).toString().trimmed();
+        QString linkRel = link.value(QStringLiteral("relativePath")).toString().trimmed();
+        QString linkPath = link.value(QStringLiteral("path")).toString().trimmed();
+        QString linkSwz = link.value(QStringLiteral("swizzle")).toString(defaultSwiz).toLower();
+        bool linkSrgb = link.value(QStringLiteral("srgb")).toBool(isSrgb);
+        const QString sourcePbrmRaw = link.value(QStringLiteral("sourcePbrm")).toString().trimmed();
+        QString sourcePbrmRel = QDir::fromNativeSeparators(link.value(QStringLiteral("sourcePbrmRelative")).toString().trimmed());
+        if (sourcePbrmRel.isEmpty() && !sourcePbrmRaw.isEmpty()) {
+            const QString normRaw = QDir::fromNativeSeparators(sourcePbrmRaw);
+            const int mIdx = normRaw.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+            if (mIdx > 0) sourcePbrmRel = normRaw.mid(mIdx + 11);
+        }
+        // Resolve sourcePbrm portably: exact path first, then closest Materials/<sourcePbrmRelative>
+        // walking up from textureRoot, across direct mod subfolders (workspace), and configured mod folders.
+        QString sourcePbrm = sourcePbrmRaw;
+        if ((sourcePbrm.isEmpty() || !QFileInfo::exists(sourcePbrm)) && !sourcePbrmRel.isEmpty()) {
+            QStringList modRoots;
+            auto pushRoot = [&](const QString& d) {
+                const QString c = QDir::cleanPath(d);
+                if (!c.isEmpty() && !modRoots.contains(c, Qt::CaseInsensitive))
+                    modRoots.append(c);
+            };
+            if (!textureRoot.isEmpty()) {
+                QDir cur(textureRoot);
+                for (int up = 0; up < 4; ++up) {
+                    pushRoot(cur.absolutePath());
+                    if (!cur.cdUp()) break;
+                }
+                // Also check direct mod subfolders if textureRoot is a multi-mod Workspace root.
+                const QDir ws(textureRoot);
+                for (const QFileInfo& sub : ws.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+                    pushRoot(sub.absoluteFilePath());
+            }
+            for (const QString& mr : modRoots) {
+                const QString cand = QDir::cleanPath(QDir(mr).filePath(QStringLiteral("Materials/") + sourcePbrmRel));
+                if (QFileInfo::exists(cand)) { sourcePbrm = cand; break; }
+            }
+        }
+        // Live-resolve material-level link from sourcePbrm at compile time so repacking the base
+        // material (Quality / Auto / Compact or changed channels) never leaves stale DDS/swizzle refs.
+        if (!sourcePbrm.isEmpty()) {
+            QFile pf(sourcePbrm);
+            if (pf.open(QIODevice::ReadOnly)) {
+                const QByteArray raw = pf.readAll();
+                if (raw.size() >= 12 && raw.left(4) == "PBRM") {
+                    quint32 ver = 0, sz = 0;
+                    std::memcpy(&ver, raw.constData() + 4, 4);
+                    std::memcpy(&sz, raw.constData() + 8, 4);
+                    if (ver == 7 && qint64(12) + qint64(sz) <= raw.size()) {
+                        const QJsonObject root = QJsonDocument::fromJson(raw.mid(12, int(sz))).object();
+                        const QJsonArray textures = root.value(QStringLiteral("textures")).toArray();
+                        const QJsonObject pInputs = root.value(QStringLiteral("inputs")).toObject();
+                        const QJsonValue entry = pInputs.value(paramName);
+                        if (entry.isObject()) {
+                            const QJsonObject bind = entry.toObject();
+                            const int texIdx = bind.value(QStringLiteral("tex")).toInt(-1);
+                            if (texIdx >= 0 && texIdx < textures.size()) {
+                                linkRel = QDir::fromNativeSeparators(textures.at(texIdx).toString().trimmed());
+                                linkSwz = bind.value(QStringLiteral("swizzle")).toString(defaultSwiz).toLower();
+                                linkSrgb = bind.value(QStringLiteral("srgb")).toBool(isSrgb);
+                                const QString normPbrm = QDir::fromNativeSeparators(sourcePbrm);
+                                const int mIdx = normPbrm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+                                if (mIdx > 0)
+                                    linkPath = QDir::cleanPath(normPbrm.left(mIdx) + QStringLiteral("/Textures/") + linkRel);
+                                else
+                                    linkPath = QDir::cleanPath(QFileInfo(sourcePbrm).absoluteDir().filePath(linkRel));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (!link.isEmpty() && !linkRel.isEmpty()) {
-            const QString linkPath = link.value(QStringLiteral("path")).toString().trimmed();
-            const QString linkSwz = link.value(QStringLiteral("swizzle")).toString(defaultSwiz).toLower();
-            const bool linkSrgb = link.value(QStringLiteral("srgb")).toBool(isSrgb);
             int lw = 0, lh = 0;
             if (!linkPath.isEmpty()) {
                 const auto info = TextureImage::inspect(linkPath, textureRoot);
@@ -1493,9 +1712,13 @@ QJsonObject buildCompiledV7Json(const Pbr::MaterialDocument& doc, const PackPlan
     root.insert(QStringLiteral("requirements"), requirements);
 
     QJsonArray textures;
-    for (const auto& out : plan.outputs)
+    QJsonArray textureHashes;
+    for (const auto& out : plan.outputs) {
         textures.append(QDir::fromNativeSeparators(out.relativePath));
+        textureHashes.append(out.contentHash);
+    }
     root.insert(QStringLiteral("textures"), textures);
+    root.insert(QStringLiteral("textureHashes"), textureHashes);
 
     QJsonObject inputs;
     // 1. Write all texture-bound inputs with exact { "tex": idx, "swizzle": "..." }
@@ -1565,7 +1788,88 @@ QJsonObject buildCompiledV7Json(const Pbr::MaterialDocument& doc, const PackPlan
     }
     if (v6.value(QStringLiteral("resources")).isObject() && !v6.value(QStringLiteral("resources")).toObject().isEmpty())
         root.insert(QStringLiteral("resources"), v6.value(QStringLiteral("resources")));
+
+    // Deterministic contentHash over canonical material payload + packed texture hashes (for O(1) cache & stale-link detection).
+    QCryptographicHash ch(QCryptographicHash::Sha256);
+    ch.addData(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    for (const auto& out : plan.outputs) {
+        ch.addData(out.relativePath.toUtf8());
+        ch.addData(out.contentHash.toUtf8());
+    }
+    root.insert(QStringLiteral("contentHash"), QString::fromLatin1(ch.result().toHex().left(16)));
     return root;
+}
+
+int deduplicateAgainstModFolder(PackPlan& plan,
+                                const QString& outputPbrmPath,
+                                const QString& outputTextureDir)
+{
+    if (plan.outputs.isEmpty() || outputPbrmPath.trimmed().isEmpty())
+        return 0;
+
+    const QString normOutPbrm = QDir::cleanPath(QDir::fromNativeSeparators(outputPbrmPath));
+    const int mIdx = normOutPbrm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+    const QString materialsDir = (mIdx > 0)
+        ? normOutPbrm.left(mIdx + 10)
+        : QFileInfo(normOutPbrm).absolutePath();
+    const QString texturesRoot = (mIdx > 0)
+        ? (normOutPbrm.left(mIdx) + QStringLiteral("/Textures"))
+        : QDir::cleanPath(QDir::fromNativeSeparators(outputTextureDir));
+    if (!QDir(materialsDir).exists() || texturesRoot.isEmpty())
+        return 0;
+
+    // Build contentHash -> relativePath index from sibling compiled v7 .pbrm files whose DDS still exists.
+    QHash<QString, QString> existingByHash;
+    QDirIterator it(materialsDir, {QStringLiteral("*.pbrm")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString pbrmFile = it.next();
+        if (QDir::cleanPath(QDir::fromNativeSeparators(pbrmFile)).compare(normOutPbrm, Qt::CaseInsensitive) == 0)
+            continue;
+        QFile f(pbrmFile);
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        const QByteArray raw = f.readAll();
+        if (raw.size() < 12 || raw.left(4) != "PBRM") continue;
+        quint32 ver = 0, sz = 0;
+        std::memcpy(&ver, raw.constData() + 4, 4);
+        std::memcpy(&sz, raw.constData() + 8, 4);
+        if (ver != 7 || qint64(12) + qint64(sz) > raw.size()) continue;
+
+        const QJsonObject root = QJsonDocument::fromJson(raw.mid(12, int(sz))).object();
+        const QJsonArray textures = root.value(QStringLiteral("textures")).toArray();
+        const QJsonArray hashes = root.value(QStringLiteral("textureHashes")).toArray();
+        const int count = std::min(textures.size(), hashes.size());
+        for (int i = 0; i < count; ++i) {
+            const QString h = hashes.at(i).toString().trimmed();
+            const QString rel = QDir::fromNativeSeparators(textures.at(i).toString().trimmed());
+            if (h.isEmpty() || rel.isEmpty() || existingByHash.contains(h))
+                continue;
+            const QString absDds = QDir::cleanPath(QDir(texturesRoot).filePath(rel));
+            if (QFileInfo::exists(absDds))
+                existingByHash.insert(h, rel);
+        }
+    }
+    if (existingByHash.isEmpty())
+        return 0;
+
+    int reused = 0;
+    for (auto& out : plan.outputs) {
+        if (out.linked || out.contentHash.isEmpty())
+            continue;
+        const auto hit = existingByHash.constFind(out.contentHash);
+        if (hit == existingByHash.constEnd())
+            continue;
+        // Skip self-reuse (same target file path)
+        if (QDir::fromNativeSeparators(out.relativePath).compare(hit.value(), Qt::CaseInsensitive) == 0)
+            continue;
+        out.relativePath = hit.value();
+        out.fileName = QFileInfo(hit.value()).fileName();
+        out.linked = true;
+        out.upToDate = true;
+        plan.afterBytes = std::max<qint64>(0, plan.afterBytes - out.estimatedBytes);
+        out.estimatedBytes = 0;
+        ++reused;
+    }
+    return reused;
 }
 
 bool saveCompiledV7(const QString& outputPbrmPath,
@@ -1953,13 +2257,13 @@ bool loadSourceFile(const QString& sourcePath,
         outTarget->baseName = c.value(QStringLiteral("baseName")).toString();
         outTarget->packIntoOpaqueBaseColorAlpha = c.value(QStringLiteral("packIntoOpaqueBaseColorAlpha")).toBool(true);
         if (c.contains(QStringLiteral("normalPackMode"))) {
-            const int m = std::clamp(c.value(QStringLiteral("normalPackMode")).toInt(0), 0, 2);
+            const int m = std::clamp(c.value(QStringLiteral("normalPackMode")).toInt(int(NormalPackMode::PureBc5)), 0, 2);
             outTarget->normalPackMode = static_cast<NormalPackMode>(m);
             outTarget->packIntoNormalBA = (outTarget->normalPackMode != NormalPackMode::PureBc5);
         } else {
-            // Upgrade legacy .pbrmsrc files cleanly to SmartAuto by default.
-            outTarget->normalPackMode = NormalPackMode::SmartAuto;
-            outTarget->packIntoNormalBA = true;
+            // Default to PureBc5 for maximum normal precision (users can opt into SmartAuto or AlwaysPack).
+            outTarget->normalPackMode = NormalPackMode::PureBc5;
+            outTarget->packIntoNormalBA = false;
         }
         outTarget->allowCrossSlotPacking = c.value(QStringLiteral("allowCrossSlotPacking")).toBool(true);
         outTarget->foldConstantChannels = c.value(QStringLiteral("foldConstantChannels")).toBool(true);

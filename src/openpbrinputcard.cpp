@@ -221,11 +221,15 @@ bool extractLinkFromPbrm(const QString& pbrmPath, const QString& paramName,
     const QString relPath = QDir::fromNativeSeparators(textures.at(texIdx).toString().trimmed());
     const QString normPbrm = QDir::fromNativeSeparators(pbrmPath);
     QString absDds;
+    QString sourcePbrmRel;
     const int mIdx = normPbrm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
-    if (mIdx > 0)
+    if (mIdx > 0) {
         absDds = QDir::cleanPath(normPbrm.left(mIdx) + QStringLiteral("/Textures/") + relPath);
-    else
+        sourcePbrmRel = normPbrm.mid(mIdx + 11);
+    } else {
         absDds = QDir::cleanPath(QFileInfo(pbrmPath).absoluteDir().filePath(relPath));
+        sourcePbrmRel = QFileInfo(pbrmPath).fileName();
+    }
 
     if (outLink) {
         *outLink = QJsonObject{
@@ -234,6 +238,7 @@ bool extractLinkFromPbrm(const QString& pbrmPath, const QString& paramName,
             {QStringLiteral("swizzle"), swz},
             {QStringLiteral("srgb"), srgb},
             {QStringLiteral("sourcePbrm"), normPbrm},
+            {QStringLiteral("sourcePbrmRelative"), sourcePbrmRel},
         };
     }
     return true;
@@ -599,7 +604,7 @@ void OpenPbrInputCard::updateLinkButtonStyle()
         const QString swz = m_linkInfo.value(QStringLiteral("swizzle")).toString().toUpper();
         m_linkButton->setToolTip(tr("Linked to %1 (%2) - pass-through (not re-packed). Click to change or unlink.").arg(rel, swz));
     } else {
-        m_linkButton->setToolTip(tr("Link %1 to an existing compiled .pbrm or packed .dds (saves VRAM by sharing textures).").arg(m_spec.title));
+        m_linkButton->setToolTip(tr("Link %1 from another compiled .pbrm material (safely reuses its packed texture across repacks).").arg(m_spec.title));
     }
 }
 
@@ -608,7 +613,7 @@ void OpenPbrInputCard::openLinkMenu()
     if (!m_enableButton || !m_enableButton->isEnabled())
         return;
     QDialog dlg(this);
-    dlg.setWindowTitle(tr("Link %1 - Shared Packed Texture").arg(m_spec.title));
+    dlg.setWindowTitle(tr("Link %1 - From Compiled Material (.pbrm)").arg(m_spec.title));
     dlg.resize(520, 224);
     auto* lay = new QVBoxLayout(&dlg);
     lay->setSpacing(6);
@@ -619,20 +624,17 @@ void OpenPbrInputCard::openLinkMenu()
     auto* pbrmRow = new QHBoxLayout();
     pbrmRow->setSpacing(6);
     auto* pbrmEdit = new QLineEdit(m_linkInfo.value(QStringLiteral("sourcePbrm")).toString(), &dlg);
-    pbrmEdit->setPlaceholderText(tr("Optional: pick a compiled .pbrm to auto-fill DDS + channel"));
+    pbrmEdit->setReadOnly(true);
+    pbrmEdit->setPlaceholderText(tr("Pick or drop a compiled .pbrm material"));
     auto* pbrmBrowse = new QPushButton(tr("Browse…"), &dlg);
     pbrmRow->addWidget(pbrmEdit, 1);
     pbrmRow->addWidget(pbrmBrowse);
-    form->addRow(tr("From .pbrm"), pbrmRow);
+    form->addRow(tr("Source .pbrm"), pbrmRow);
 
-    auto* ddsRow = new QHBoxLayout();
-    ddsRow->setSpacing(6);
     auto* ddsEdit = new QLineEdit(m_linkInfo.value(QStringLiteral("path")).toString(), &dlg);
-    ddsEdit->setPlaceholderText(tr("Path to compiled .dds texture"));
-    auto* ddsBrowse = new QPushButton(tr("Browse…"), &dlg);
-    ddsRow->addWidget(ddsEdit, 1);
-    ddsRow->addWidget(ddsBrowse);
-    form->addRow(tr("Packed .dds"), ddsRow);
+    ddsEdit->setReadOnly(true);
+    ddsEdit->setPlaceholderText(tr("Resolved automatically from source .pbrm at compile time"));
+    form->addRow(tr("Resolved .dds"), ddsEdit);
 
     auto* chRowWidget = new QWidget(&dlg);
     auto* chRow = new QHBoxLayout(chRowWidget);
@@ -659,7 +661,6 @@ void OpenPbrInputCard::openLinkMenu()
     chRowWidget->setMinimumHeight(26);
     form->addRow(tr("Channel"), chRowWidget);
 
-    const bool isSingleCh = !m_spec.isColor && !m_spec.isNormal;
     auto setSwizzleButtons = [&](const QString& swzRaw) {
         const QString s = swzRaw.trimmed().toUpper();
         for (int i = 0; i < 4; ++i) {
@@ -703,40 +704,6 @@ void OpenPbrInputCard::openLinkMenu()
         if (tIdx >= 0) return norm.mid(tIdx + 10);
         return QFileInfo(norm).fileName();
     };
-    auto autoDetectSwizzleFromDds = [&](const QString& ddsPath) -> QString {
-        const QString base = QFileInfo(ddsPath).completeBaseName().toLower();
-        const QString myTok = TexturePacker::parameterToken(m_spec.paramName).toLower();
-        const QStringList parts = base.split(QLatin1Char('_'), Qt::SkipEmptyParts);
-        auto tokenWidth = [](const QString& t) -> int {
-            if (t == QLatin1String("bc") || t == QLatin1String("ec") || t == QLatin1String("ssc")
-                || t == QLatin1String("sc") || t == QLatin1String("cc") || t == QLatin1String("tc")
-                || t == QLatin1String("ts") || t == QLatin1String("fc"))
-                return 3;
-            if (t == QLatin1String("n") || t == QLatin1String("cn") || t == QLatin1String("bn")
-                || t == QLatin1String("dn") || t == QLatin1String("dyn") || t == QLatin1String("dist"))
-                return 2;
-            return 1;
-        };
-        const QHash<QString, QString>& allToks = TexturePacker::canonicalParameterTokens();
-        QSet<QString> knownToks;
-        for (auto it = allToks.cbegin(); it != allToks.cend(); ++it) knownToks.insert(it.value().toLower());
-        // Walk backwards from end of filename to collect contiguous suffix tokens.
-        int start = parts.size();
-        while (start > 0 && knownToks.contains(parts[start - 1]))
-            --start;
-        int offset = 0;
-        for (int i = start; i < parts.size(); ++i) {
-            const int w = tokenWidth(parts[i]);
-            if (parts[i] == myTok && offset < 4) {
-                QString sw;
-                for (int c = 0; c < w && (offset + c) < 4; ++c)
-                    sw.append(QChar::fromLatin1(chChars[offset + c]).toLower());
-                if (!sw.isEmpty()) return sw;
-            }
-            offset += w;
-        }
-        return m_spec.isNormal ? QStringLiteral("rg") : (m_spec.isColor ? QStringLiteral("rgb") : QStringLiteral("r"));
-    };
     auto* btnRow = new QHBoxLayout();
     auto* unlinkBtn = new QPushButton(tr("Unlink"), &dlg);
     unlinkBtn->setEnabled(!m_linkInfo.isEmpty());
@@ -748,50 +715,19 @@ void OpenPbrInputCard::openLinkMenu()
     btnRow->addWidget(cancelBtn);
 
     auto refreshPreview = [&]() {
-        const bool hasDds = !ddsEdit->text().trimmed().isEmpty();
+        const bool hasPbrm = !pbrmEdit->text().trimmed().isEmpty() && !ddsEdit->text().trimmed().isEmpty();
         for (int i = 0; i < 4; ++i) {
-            chBtns[i]->setEnabled(hasDds);
-            if (!hasDds) {
+            chBtns[i]->setEnabled(false); // Read-only indicator: channel is always resolved from source .pbrm
+            if (!hasPbrm) {
                 const QSignalBlocker blk(chBtns[i]);
                 chBtns[i]->setChecked(false);
             }
         }
-        applyBtn->setEnabled(hasDds);
+        applyBtn->setEnabled(hasPbrm);
         const QString rel = !detectedRel.isEmpty() ? detectedRel : computeRel(ddsEdit->text());
-        relPreview->setText(!hasDds ? tr("(none)") : QStringLiteral("%1 (%2)").arg(rel, currentSwizzle().toUpper()));
+        relPreview->setText(!hasPbrm ? tr("(none)") : QStringLiteral("%1 (%2)").arg(rel, currentSwizzle().toUpper()));
     };
     refreshPreview();
-
-    for (int i = 0; i < 4; ++i) {
-        connect(chBtns[i], &QToolButton::clicked, &dlg, [&, i](bool checked) {
-            if (isSingleCh) {
-                for (int j = 0; j < 4; ++j) {
-                    const QSignalBlocker blk(chBtns[j]);
-                    chBtns[j]->setChecked(j == i);
-                }
-            } else if (!checked) {
-                // Keep at least one channel selected
-                bool any = false;
-                for (int j = 0; j < 4; ++j) any = any || chBtns[j]->isChecked();
-                if (!any) {
-                    const QSignalBlocker blk(chBtns[i]);
-                    chBtns[i]->setChecked(true);
-                }
-            }
-            refreshPreview();
-        });
-    }
-
-    connect(ddsEdit, &QLineEdit::textChanged, &dlg, [&](const QString& txt) {
-        detectedRel.clear();
-        if (!txt.trimmed().isEmpty()) {
-            bool anyChecked = false;
-            for (int i = 0; i < 4; ++i) anyChecked = anyChecked || chBtns[i]->isChecked();
-            if (!anyChecked)
-                setSwizzleButtons(autoDetectSwizzleFromDds(txt));
-        }
-        refreshPreview();
-    });
 
     connect(pbrmBrowse, &QPushButton::clicked, &dlg, [&]() {
         const QString startDir = !pbrmEdit->text().trimmed().isEmpty()
@@ -852,20 +788,7 @@ void OpenPbrInputCard::openLinkMenu()
         refreshPreview();
     });
 
-    connect(ddsBrowse, &QPushButton::clicked, &dlg, [&]() {
-        const QString start = !ddsEdit->text().trimmed().isEmpty()
-            ? QFileInfo(ddsEdit->text().trimmed()).absolutePath()
-            : m_textureRoot;
-        const QString p = QFileDialog::getOpenFileName(&dlg, tr("Select Packed DDS"), start, tr("DirectDraw Surface (*.dds);;All files (*.*)"));
-        if (!p.isEmpty()) {
-            ddsEdit->setText(QDir::fromNativeSeparators(p));
-            detectedRel = computeRel(p);
-            setSwizzleButtons(autoDetectSwizzleFromDds(p));
-            refreshPreview();
-        }
-    });
-
-    // Accept .pbrm or .dds drag-and-drop directly onto the Link dialog.
+    // Accept compiled .pbrm drag-and-drop directly onto the Link dialog (material-level linking only).
     dlg.setAcceptDrops(true);
     class LinkDropFilter final : public QObject {
     public:
@@ -876,8 +799,7 @@ void OpenPbrInputCard::openLinkMenu()
                 if (de->mimeData()->hasUrls()) {
                     for (const QUrl& u : de->mimeData()->urls()) {
                         const QString f = u.toLocalFile();
-                        if (u.isLocalFile() && (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
-                                                || f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))) {
+                        if (u.isLocalFile() && f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
                             de->acceptProposedAction();
                             return true;
                         }
@@ -887,8 +809,7 @@ void OpenPbrInputCard::openLinkMenu()
                 auto* de = static_cast<QDropEvent*>(ev);
                 for (const QUrl& u : de->mimeData()->urls()) {
                     const QString f = u.toLocalFile();
-                    if (u.isLocalFile() && (f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)
-                                            || f.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive))) {
+                    if (u.isLocalFile() && f.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
                         if (onDropFile) onDropFile(f);
                         de->acceptProposedAction();
                         return true;
@@ -914,11 +835,6 @@ void OpenPbrInputCard::openLinkMenu()
             } else {
                 QMessageBox::information(&dlg, tr("Cannot Link Input"), err);
             }
-        } else if (dropped.endsWith(QStringLiteral(".dds"), Qt::CaseInsensitive)) {
-            ddsEdit->setText(QDir::fromNativeSeparators(dropped));
-            detectedRel = computeRel(dropped);
-            setSwizzleButtons(autoDetectSwizzleFromDds(dropped));
-            refreshPreview();
         }
     };
     dlg.installEventFilter(linkDrop);
@@ -947,12 +863,18 @@ void OpenPbrInputCard::openLinkMenu()
     if (absDds.isEmpty()) return;
     const QString relPath = !detectedRel.isEmpty() ? detectedRel : computeRel(absDds);
     const QString swz = currentSwizzle();
+    const QString srcPbrm = QDir::fromNativeSeparators(pbrmEdit->text().trimmed());
+    QString srcPbrmRel;
+    const int pmIdx = srcPbrm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+    if (pmIdx > 0) srcPbrmRel = srcPbrm.mid(pmIdx + 11);
+    else srcPbrmRel = QFileInfo(srcPbrm).fileName();
     m_linkInfo = QJsonObject{
         {QStringLiteral("path"), absDds},
         {QStringLiteral("relativePath"), relPath},
         {QStringLiteral("swizzle"), swz},
         {QStringLiteral("srgb"), detectedSrgb},
-        {QStringLiteral("sourcePbrm"), QDir::fromNativeSeparators(pbrmEdit->text().trimmed())},
+        {QStringLiteral("sourcePbrm"), srcPbrm},
+        {QStringLiteral("sourcePbrmRelative"), srcPbrmRel},
     };
     m_enabled = true;
     m_path = absDds;

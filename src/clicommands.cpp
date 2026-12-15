@@ -1286,7 +1286,11 @@ int runCompile(const QStringList& args)
 
     qint64 beforeBytes = 0;
     const auto inputs = TexturePacker::extractInputsFromDocument(doc, textureRoot, &beforeBytes);
-    const TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+    const QString destPbrm = !outPbrm.isEmpty() ? outPbrm
+        : (!target.outputPbrmPath.isEmpty() ? target.outputPbrmPath : fi.dir().filePath(opts.baseName + QStringLiteral("_v7.pbrm")));
+    TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+    const int deduped = TexturePacker::deduplicateAgainstModFolder(plan, destPbrm, opts.outputTextureDir);
+    Q_UNUSED(deduped);
 
     for (const auto& o : plan.outputs) {
         QStringList ch;
@@ -1308,8 +1312,6 @@ int runCompile(const QStringList& args)
         out() << "error: " << err << "\n" << Qt::flush;
         return 1;
     }
-    const QString destPbrm = !outPbrm.isEmpty() ? outPbrm
-        : (!target.outputPbrmPath.isEmpty() ? target.outputPbrmPath : fi.dir().filePath(opts.baseName + QStringLiteral("_v7.pbrm")));
     if (!TexturePacker::saveCompiledV7(destPbrm, doc, plan, &err)) {
         out() << "error: " << err << "\n" << Qt::flush;
         return 1;
