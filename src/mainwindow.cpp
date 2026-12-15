@@ -2080,11 +2080,116 @@ void MainWindow::buildMenus()
     addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
     auto* view = addBarMenu(tr("&View"));
+    auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
+    auto setSplitterPaneVisible = [this, savedPaneWidths](int index, bool visible) {
+        if (!m_splitter || index < 0 || index >= m_splitter->count()) return;
+        QList<int> sizes = m_splitter->sizes();
+        if (sizes.size() < 3) return;
+        const int total = std::max(1, sizes[0] + sizes[1] + sizes[2]);
+        if (!visible) {
+            if (sizes[index] > 0) (*savedPaneWidths)[size_t(index)] = sizes[index];
+            sizes[index] = 0;
+            // Ensure at least one pane remains open
+            if (sizes[0] == 0 && sizes[1] == 0 && sizes[2] == 0) {
+                const int fallback = (index == 2) ? 1 : 2;
+                sizes[fallback] = total;
+            }
+            m_splitter->setSizes(sizes);
+        } else {
+            QWidget* w = m_splitter->widget(index);
+            if (w && !w->isVisible()) w->show();
+            if (sizes[index] <= 0) {
+                const int want = std::clamp((*savedPaneWidths)[size_t(index)], 180, std::max(220, total / 2));
+                sizes[index] = want;
+                // Steal space from the largest open sibling
+                int donor = -1;
+                for (int i = 0; i < 3; ++i) {
+                    if (i != index && sizes[i] > 0 && (donor < 0 || sizes[i] > sizes[donor])) donor = i;
+                }
+                if (donor >= 0) sizes[donor] = std::max(120, sizes[donor] - want);
+                m_splitter->setSizes(sizes);
+            }
+        }
+    };
+
+    auto* workspaceAct = view->addAction(tr("Workspace"));
+    workspaceAct->setCheckable(true);
+    workspaceAct->setChecked(true);
+    workspaceAct->setShortcut(QKeySequence(Qt::Key_F7));
+
+    auto* editorAct = view->addAction(tr("Material Editor"));
+    editorAct->setCheckable(true);
+    editorAct->setChecked(true);
+    editorAct->setShortcut(QKeySequence(Qt::Key_F8));
+
     m_previewAction = view->addAction(tr("Material Preview"));
-    m_previewAction->setCheckable(true); m_previewAction->setChecked(QSettings().value(QStringLiteral("Interface/showPreview"), true).toBool());
+    m_previewAction->setCheckable(true);
+    m_previewAction->setChecked(QSettings().value(QStringLiteral("Interface/showPreview"), true).toBool());
     m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
-    connect(m_previewAction, &QAction::toggled, this, [this](bool visible) { m_preview->setVisible(visible); QSettings().setValue(QStringLiteral("Interface/showPreview"), visible); });
     m_preview->setVisible(m_previewAction->isChecked());
+
+    auto* inspectorAct = view->addAction(tr("Preview Inspector"));
+    inspectorAct->setCheckable(true);
+    inspectorAct->setChecked(m_preview ? m_preview->isInspectorVisible() : true);
+    inspectorAct->setShortcut(QKeySequence(Qt::Key_F10));
+
+    auto syncViewChecks = [this, savedPaneWidths, workspaceAct, editorAct, inspectorAct]() {
+        if (!m_splitter) return;
+        const QList<int> sizes = m_splitter->sizes();
+        if (sizes.size() >= 3) {
+            for (int i = 0; i < 3; ++i) if (sizes[i] > 0) (*savedPaneWidths)[size_t(i)] = sizes[i];
+            QSignalBlocker b0(workspaceAct), b1(editorAct), b2(m_previewAction);
+            workspaceAct->setChecked(sizes[0] > 0);
+            editorAct->setChecked(sizes[1] > 0);
+            m_previewAction->setChecked(m_preview && m_preview->isVisible() && sizes[2] > 0);
+        }
+        if (m_preview) {
+            QSignalBlocker b3(inspectorAct);
+            inspectorAct->setChecked(m_preview->isInspectorVisible());
+        }
+    };
+
+    connect(workspaceAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
+        setSplitterPaneVisible(0, visible);
+        syncViewChecks();
+    });
+    connect(editorAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
+        setSplitterPaneVisible(1, visible);
+        syncViewChecks();
+    });
+    connect(m_previewAction, &QAction::toggled, this, [this, setSplitterPaneVisible, syncViewChecks](bool visible) {
+        m_preview->setVisible(visible);
+        setSplitterPaneVisible(2, visible);
+        QSettings().setValue(QStringLiteral("Interface/showPreview"), visible);
+        syncViewChecks();
+    });
+    connect(inspectorAct, &QAction::toggled, this, [this, syncViewChecks](bool visible) {
+        if (m_preview) m_preview->setInspectorVisible(visible);
+        syncViewChecks();
+    });
+    connect(m_splitter, &QSplitter::splitterMoved, this, [syncViewChecks](int, int) { syncViewChecks(); });
+    if (m_preview) {
+        connect(m_preview, &MaterialPreviewWidget::inspectorVisibilityChanged, this, [inspectorAct](bool vis) {
+            QSignalBlocker b(inspectorAct);
+            inspectorAct->setChecked(vis);
+        });
+    }
+
+    view->addSeparator();
+    view->addAction(tr("Reset Panel Layout"), this, [this, savedPaneWidths, syncViewChecks] {
+        *savedPaneWidths = {235, 770, 495};
+        if (m_preview) {
+            m_preview->show();
+            m_preview->setInspectorVisible(true);
+        }
+        if (m_splitter) {
+            for (int i = 0; i < m_splitter->count(); ++i)
+                if (QWidget* w = m_splitter->widget(i)) w->show();
+            m_splitter->setSizes({235, 770, 495});
+        }
+        QSettings().setValue(QStringLiteral("Interface/showPreview"), true);
+        syncViewChecks();
+    });
     view->addSeparator();
     view->addAction(tr("Expand Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(true); });
     view->addAction(tr("Collapse Texture Cards"), this, [this] { setCurrentTextureCardsExpanded(false); });

@@ -2708,6 +2708,31 @@ void MaterialPreviewWidget::setViewportToolbar(QWidget* toolbar)
     }
 }
 
+bool MaterialPreviewWidget::isInspectorVisible() const
+{
+    if (!m_previewSplitter || !m_settingsBottom) return false;
+    const QList<int> sz = m_previewSplitter->sizes();
+    return m_settingsBottom->isVisible() && (sz.size() < 2 || sz[1] > 0);
+}
+
+void MaterialPreviewWidget::setInspectorVisible(bool visible)
+{
+    if (!m_previewSplitter || !m_settingsBottom) return;
+    QList<int> sz = m_previewSplitter->sizes();
+    if (sz.size() < 2) return;
+    const int total = std::max(1, sz[0] + sz[1]);
+    if (!visible) {
+        if (sz[1] > 0) m_savedInspectorHeight = sz[1];
+        m_previewSplitter->setSizes({total, 0});
+    } else {
+        m_settingsBottom->show();
+        const int want = std::clamp(m_savedInspectorHeight, 180, std::max(220, total / 2));
+        m_previewSplitter->setSizes({std::max(160, total - want), want});
+    }
+    QSettings().setValue(QStringLiteral("Preview/settingsSplitter"), m_previewSplitter->saveState());
+    emit inspectorVisibilityChanged(isInspectorVisible());
+}
+
 bool MaterialPreviewWidget::eventFilter(QObject* watched,QEvent* event)
 {
     if ((watched==m_materialCanvas || watched==m_viewportToolbar)
@@ -5100,7 +5125,10 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
         else m_previewSplitter->setSizes({420,460});
     }
     connect(m_previewSplitter,&QSplitter::splitterMoved,this,[this]{
+        const QList<int> sz = m_previewSplitter->sizes();
+        if (sz.size() >= 2 && sz[1] > 0) m_savedInspectorHeight = sz[1];
         QSettings().setValue(QStringLiteral("Preview/settingsSplitter"),m_previewSplitter->saveState());
+        emit inspectorVisibilityChanged(isInspectorVisible());
     });
     if (m_converterMode) {
         const QString openKey=QStringLiteral("Preview/convSettingsOpen");

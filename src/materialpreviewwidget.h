@@ -630,6 +630,7 @@ signals:
     // thing rather than isolate one of its maps.
     void splitMapChanged(const QString& portId);
     void materialActivated(const QString& materialPath);
+    void inspectorVisibilityChanged(bool visible);
 
 public:
 public slots:
@@ -650,6 +651,8 @@ public:
     // that only makes sense to one workspace does not have to be understood
     // here. Pass nullptr to take it away.
     void setViewportToolbar(QWidget* toolbar);
+    bool isInspectorVisible() const;
+    void setInspectorVisible(bool visible);
 
 private:
     QWidget* m_viewportToolbar = nullptr;
@@ -701,6 +704,7 @@ private:
     QLineEdit* m_outlinerFilter = nullptr;
     QTreeWidget* m_sceneOutliner = nullptr;
     QWidget* m_settingsBottom = nullptr;
+    int m_savedInspectorHeight = 420;
     QGroupBox* m_controls = nullptr;
     QComboBox* m_shape = nullptr;
     QLabel* m_cubeBevelLabel = nullptr;
