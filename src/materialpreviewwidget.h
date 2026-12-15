@@ -572,7 +572,7 @@ private:
     QVector2D m_wobble, m_wobbleVelocity;
     float m_yaw = 0, m_pitch = 0, m_distance = 3.2f;
     float m_keyYaw = -35, m_keyPitch = 45, m_keyIntensity = 4.0f;
-    float m_environmentYaw = 0, m_environmentIntensity = 1.0f, m_exposure = 0;
+    float m_environmentYaw = 0, m_environmentIntensity = 2.0f, m_exposure = 0;
 };
 
 class MaterialPreviewWidget final : public QFrame {

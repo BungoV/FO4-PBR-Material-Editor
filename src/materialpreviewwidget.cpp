@@ -5378,7 +5378,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
             m_applyingLightingPreset=true;
             if(m_deriveExrLighting->isChecked()){m_deriveExrLightingPreferred=false;refreshDerivedEnvironmentLight(false);}
         };
-        r.add(m_environmentIntensity,[this]{m_environmentIntensity->setValue(1.0);});
+        r.add(m_environmentIntensity,[this]{m_environmentIntensity->setValue(2.0);});
         r.add(m_environmentYaw,[this]{m_environmentYaw->setValue(0.0);});
         r.add(m_keyIntensity,[this]{m_keyIntensity->setValue(4.0);});
         r.add(m_keyYaw,[this]{m_keyYaw->setValue(-35.0);});
@@ -6488,7 +6488,7 @@ void MaterialPreviewWidget::refreshDerivedEnvironmentLight(bool enableShadows)
         // intensity is off, zeroing the key below leaves nothing lighting the
         // material — and the key control is disabled from here, so there is no
         // way back. Lift it to full rather than go dark.
-        if(m_environmentIntensity->value()<=0.0)m_environmentIntensity->setValue(1);
+        if(m_environmentIntensity->value()<=0.0)m_environmentIntensity->setValue(2.0);
         m_keyIntensity->setValue(0);m_keyYaw->setValue(light.yaw);m_keyPitch->setValue(light.pitch);m_keyColor->setColor(light.color);m_temperature->setCurrentIndex(-1);m_lightingPreset->setCurrentIndex(m_lightingPreset->count()-1);if(enableShadows)m_shadows->setChecked(true);
         const float directionalWeight=std::clamp((light.intensity-1.0f)/7.0f,.2f,.85f);
         if(!wasActive||enableShadows){
@@ -6552,7 +6552,7 @@ void MaterialPreviewWidget::loadPreviewSettings()
             QVector3D(float(m_objectRotationX->value()),float(m_objectRotationY->value()),float(m_objectRotationZ->value())),
             QVector3D(float(m_objectPositionX->value()),float(m_objectPositionY->value()),float(m_objectPositionZ->value())));
     }
-    m_keyIntensity->setValue(s.value(QStringLiteral("Preview/keyIntensity"),4).toDouble());m_keyYaw->setValue(s.value(QStringLiteral("Preview/keyYaw"),-35).toDouble());m_keyPitch->setValue(s.value(QStringLiteral("Preview/keyPitch"),45).toDouble());m_environmentIntensity->setValue(s.value(QStringLiteral("Preview/environmentIntensity"),1).toDouble());m_environmentYaw->setValue(s.value(QStringLiteral("Preview/environmentYaw"),0).toDouble());m_exposure->setValue(s.value(QStringLiteral("Preview/exposure"),0).toDouble());
+    m_keyIntensity->setValue(s.value(QStringLiteral("Preview/keyIntensity"),4).toDouble());m_keyYaw->setValue(s.value(QStringLiteral("Preview/keyYaw"),-35).toDouble());m_keyPitch->setValue(s.value(QStringLiteral("Preview/keyPitch"),45).toDouble());m_environmentIntensity->setValue(s.value(QStringLiteral("Preview/environmentIntensity"),2.0).toDouble());m_environmentYaw->setValue(s.value(QStringLiteral("Preview/environmentYaw"),0).toDouble());m_exposure->setValue(s.value(QStringLiteral("Preview/exposure"),0).toDouble());
     m_shadows->setChecked(s.value(QStringLiteral("Preview/shadows"),true).toBool());m_shadowIntensity->setValue(s.value(QStringLiteral("Preview/shadowIntensity"),.75).toDouble());m_shadowIntensity->setEnabled(m_shadows->isChecked());m_deriveExrLightingPreferred=s.value(QStringLiteral("Preview/deriveExrLighting"),true).toBool();m_lightingPreset->setCurrentIndex(m_lightingPreset->count()-1);
     // A rig with no light in it renders pure black and gives no hint why, and
     // once EXR lighting is derived the key control is disabled — so the state
@@ -6562,7 +6562,7 @@ void MaterialPreviewWidget::loadPreviewSettings()
     // refreshDerivedEnvironmentLight is about to zero it.
     if(m_environmentIntensity->value()<=0.0&&(m_deriveExrLightingPreferred||m_keyIntensity->value()<=0.0)){
         qWarning("Preview lighting: stored rig has neither key nor environment light; restoring defaults");
-        m_keyIntensity->setValue(4);m_keyYaw->setValue(-35);m_keyPitch->setValue(45);m_environmentIntensity->setValue(1);
+        m_keyIntensity->setValue(4);m_keyYaw->setValue(-35);m_keyPitch->setValue(45);m_environmentIntensity->setValue(2.0);
         needsSave = true;
     }
     const int temperature=m_temperature->findData(s.value(QStringLiteral("Preview/temperature"),5500).toInt());if(temperature>=0)m_temperature->setCurrentIndex(temperature);
