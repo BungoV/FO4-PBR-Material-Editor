@@ -276,10 +276,10 @@ QScrollBar:horizontal { height: 12px; background: transparent; border: none; mar
 QScrollBar::handle:horizontal { min-width: 28px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
 QSplitter::handle { background: #141517; width: 3px; height: 3px; }
-QSplitter::handle:horizontal:hover { background: #b8bec8; border-left: 1px solid #141517; border-right: 1px solid #141517; }
-QSplitter::handle:horizontal:pressed { background: #ffffff; border-left: 1px solid #141517; border-right: 1px solid #141517; }
-QSplitter::handle:vertical:hover { background: #b8bec8; border-top: 1px solid #141517; border-bottom: 1px solid #141517; }
-QSplitter::handle:vertical:pressed { background: #ffffff; border-top: 1px solid #141517; border-bottom: 1px solid #141517; }
+QSplitter::handle:horizontal:hover { background: #6c727e; border-left: 1px solid #141517; border-right: 1px solid #141517; margin-top: 5px; margin-bottom: 5px; }
+QSplitter::handle:horizontal:pressed { background: #8f96a2; border-left: 1px solid #141517; border-right: 1px solid #141517; margin-top: 5px; margin-bottom: 5px; }
+QSplitter::handle:vertical:hover { background: #6c727e; border-top: 1px solid #141517; border-bottom: 1px solid #141517; margin-left: 5px; margin-right: 5px; }
+QSplitter::handle:vertical:pressed { background: #8f96a2; border-top: 1px solid #141517; border-bottom: 1px solid #141517; margin-left: 5px; margin-right: 5px; }
 /* One checkbox everywhere a checkbox appears. Qt does not inherit ::indicator
    across widget types, so the selectors are listed out rather than shared:
    standalone boxes (the UV Textures toggles), the converter queue's material

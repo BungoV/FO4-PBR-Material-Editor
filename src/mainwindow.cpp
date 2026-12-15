@@ -29,6 +29,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QUrl>
+#include <QWindow>
 #include <QComboBox>
 #include <QCompleter>
 #include <QCoreApplication>
@@ -671,6 +672,39 @@ void MainWindow::buildTitleBar()
 
     updateTitleBarIcons();
     setMenuWidget(m_titleBar);
+    // Fallback OS window move/maximize handler in case WM_NCHITTEST is bypassed by a child widget
+    class TitleBarDragFilter : public QObject {
+    public:
+        TitleBarDragFilter(QWidget* tb, QMenuBar* mb, QWidget* ctrl, QMainWindow* win)
+            : QObject(tb), m_tb(tb), m_mb(mb), m_ctrl(ctrl), m_win(win) {}
+    protected:
+        bool eventFilter(QObject*, QEvent* ev) override {
+            if (ev->type() == QEvent::MouseButtonPress) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                if (me->button() == Qt::LeftButton && !onInteractiveChild(me->position().toPoint())) {
+                    if (QWindow* wh = m_win->windowHandle()) {
+                        wh->startSystemMove();
+                        return true;
+                    }
+                }
+            } else if (ev->type() == QEvent::MouseButtonDblClick) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                if (me->button() == Qt::LeftButton && !onInteractiveChild(me->position().toPoint())) {
+                    m_win->isMaximized() ? m_win->showNormal() : m_win->showMaximized();
+                    return true;
+                }
+            }
+            return false;
+        }
+    private:
+        bool onInteractiveChild(const QPoint& p) const {
+            if (m_ctrl && m_ctrl->geometry().contains(p)) return true;
+            if (m_mb && m_mb->geometry().contains(p) && m_mb->actionAt(m_mb->mapFrom(m_tb, p)) != nullptr) return true;
+            return false;
+        }
+        QWidget* m_tb; QMenuBar* m_mb; QWidget* m_ctrl; QMainWindow* m_win;
+    };
+    m_titleBar->installEventFilter(new TitleBarDragFilter(m_titleBar, m_menuBar, controls, this));
 }
 
 void MainWindow::updateTitleBarIcons()
@@ -1758,7 +1792,7 @@ void MainWindow::buildWindow()
                 m_dragging = false;
                 m_dragHandleIdx = hIdx;
                 m_pressGlobal = me->globalPosition().toPoint();
-                return false;
+                return true;
             }
             if (ev->type() == QEvent::MouseMove && m_pressing && m_dragHandleIdx == hIdx) {
                 auto* me = static_cast<QMouseEvent*>(ev);
