@@ -1040,20 +1040,14 @@ void MainWindow::buildWindow()
     auto* browserPanel = new QFrame(m_dockHost);
     browserPanel->setObjectName(QStringLiteral("SidePanel"));
     auto* browserLayout = new QVBoxLayout(browserPanel);
-    browserLayout->setContentsMargins(6, 6, 6, 6);
+    browserLayout->setContentsMargins(6, 4, 6, 6);
     browserLayout->setSpacing(6);
-    auto* browserHead = new QHBoxLayout();
-    browserHead->setContentsMargins(0, 0, 0, 0);
-    browserHead->setSpacing(6);
-    auto* browserTitle = new QLabel(tr("Workspace"), browserPanel);
+    auto* browserTitle = new QLabel(tr("Workspace"));
     browserTitle->setObjectName(QStringLiteral("SectionTitle"));
     browserTitle->setToolTip(tr("Workspace containing your source mod folders (.pbrmsrc + lossless textures), kept outside your active mod folder."));
-    auto* browserFolderBtn = new QToolButton(browserPanel);
+    auto* browserFolderBtn = new QToolButton();
     browserFolderBtn->setText(tr("Folder…"));
     browserFolderBtn->setToolTip(tr("Select your workspace folder containing your source mod folders (.pbrmsrc + textures).\nKeep this outside your active mod folder, then use Compile to build into your active mod folder."));
-    browserHead->addWidget(browserTitle, 1);
-    browserHead->addWidget(browserFolderBtn);
-    browserLayout->addLayout(browserHead);
 
     m_browserRootLabel = new QLabel(browserPanel);
     m_browserRootLabel->setObjectName(QStringLiteral("Muted"));
@@ -1713,7 +1707,8 @@ void MainWindow::buildWindow()
             openFile(path);
         }
     });
-    auto makeDock = [this](const QString& objName, const QString& title, QWidget* content) -> QDockWidget* {
+    auto makeIntegratedDock = [this](const QString& objName, const QString& title, QWidget* content,
+                                     QLabel* existingTitle, QWidget* rightWidget = nullptr) -> QDockWidget* {
         auto* dock = new QDockWidget(title, m_dockHost);
         dock->setObjectName(objName);
         dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
@@ -1721,35 +1716,60 @@ void MainWindow::buildWindow()
 
         auto* bar = new QFrame(dock);
         bar->setObjectName(QStringLiteral("DockTitleBar"));
-        bar->setFixedHeight(22);
         bar->setCursor(Qt::OpenHandCursor);
         auto* bl = new QHBoxLayout(bar);
-        bl->setContentsMargins(6, 0, 4, 0);
-        bl->setSpacing(5);
-        auto* grip = new QLabel(QStringLiteral("⋮⋮"), bar);
-        grip->setObjectName(QStringLiteral("DockGrip"));
-        auto* lbl = new QLabel(title, bar);
-        lbl->setObjectName(QStringLiteral("DockTitleLabel"));
-        auto* closeBtn = new QToolButton(bar);
-        closeBtn->setObjectName(QStringLiteral("DockCloseButton"));
-        closeBtn->setText(QStringLiteral("×"));
-        closeBtn->setToolTip(tr("Hide %1 (restore from View menu)").arg(title));
-        closeBtn->setCursor(Qt::ArrowCursor);
-        connect(closeBtn, &QToolButton::clicked, dock, &QDockWidget::close);
-        bl->addWidget(grip, 0, Qt::AlignVCenter);
-        bl->addWidget(lbl, 1, Qt::AlignVCenter);
-        bl->addWidget(closeBtn, 0, Qt::AlignVCenter);
+        bl->setContentsMargins(8, 4, 6, 3);
+        bl->setSpacing(6);
+        if (existingTitle) {
+            existingTitle->setParent(bar);
+            bl->addWidget(existingTitle, 1, Qt::AlignVCenter);
+        } else {
+            auto* lbl = new QLabel(title, bar);
+            lbl->setObjectName(QStringLiteral("SectionTitle"));
+            bl->addWidget(lbl, 1, Qt::AlignVCenter);
+        }
+        if (rightWidget) {
+            rightWidget->setParent(bar);
+            rightWidget->setCursor(Qt::ArrowCursor);
+            bl->addWidget(rightWidget, 0, Qt::AlignVCenter);
+        }
+        dock->setTitleBarWidget(bar);
+        dock->setWidget(content);
+        return dock;
+    };
+
+    auto makeSlimGripDock = [this](const QString& objName, const QString& title, QWidget* content) -> QDockWidget* {
+        auto* dock = new QDockWidget(title, m_dockHost);
+        dock->setObjectName(objName);
+        dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+
+        auto* bar = new QFrame(dock);
+        bar->setObjectName(QStringLiteral("DockSlimBar"));
+        bar->setFixedHeight(10);
+        bar->setCursor(Qt::OpenHandCursor);
+        bar->setToolTip(tr("Drag to reorder, split, stack, or float %1").arg(title));
+        auto* bl = new QHBoxLayout(bar);
+        bl->setContentsMargins(0, 3, 0, 2);
+        bl->setSpacing(0);
+        bl->addStretch(1);
+        auto* pill = new QFrame(bar);
+        pill->setObjectName(QStringLiteral("DockGripPill"));
+        pill->setFixedSize(28, 3);
+        bl->addWidget(pill);
+        bl->addStretch(1);
         dock->setTitleBarWidget(bar);
         dock->setWidget(content);
         return dock;
     };
 
     QWidget* inspectorWidget = m_preview->takeInspectorWidget();
-    m_workspaceDock = makeDock(QStringLiteral("WorkspaceDock"), tr("Workspace"), browserPanel);
-    m_editorDock    = makeDock(QStringLiteral("EditorDock"),    tr("Material Editor"), editorPane);
-    m_previewDock   = makeDock(QStringLiteral("PreviewDock"),   tr("Material Preview"), m_preview);
-    m_inspectorDock = makeDock(QStringLiteral("InspectorDock"), tr("Preview Inspector"),
-                               inspectorWidget ? inspectorWidget : new QWidget(m_dockHost));
+    QLabel* previewTitleLbl = m_preview->takeTitleLabel();
+    m_workspaceDock = makeIntegratedDock(QStringLiteral("WorkspaceDock"), tr("Workspace"), browserPanel, browserTitle, browserFolderBtn);
+    m_editorDock    = makeSlimGripDock(QStringLiteral("EditorDock"),      tr("Material Editor"), editorPane);
+    m_previewDock   = makeIntegratedDock(QStringLiteral("PreviewDock"),   tr("Material Preview"), m_preview, previewTitleLbl);
+    m_inspectorDock = makeSlimGripDock(QStringLiteral("InspectorDock"),   tr("Preview Inspector"),
+                                       inspectorWidget ? inspectorWidget : new QWidget(m_dockHost));
 
     auto applyDefaultDockLayout = [this]() {
         if (!m_dockHost) return;

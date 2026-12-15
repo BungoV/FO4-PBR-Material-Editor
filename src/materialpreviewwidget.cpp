@@ -2741,6 +2741,13 @@ QWidget* MaterialPreviewWidget::takeInspectorWidget()
     return m_settingsBottom;
 }
 
+QLabel* MaterialPreviewWidget::takeTitleLabel()
+{
+    if (!m_title) return nullptr;
+    m_title->setParent(nullptr);
+    return m_title;
+}
+
 bool MaterialPreviewWidget::eventFilter(QObject* watched,QEvent* event)
 {
     if ((watched==m_materialCanvas || watched==m_viewportToolbar)

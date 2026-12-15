@@ -654,6 +654,7 @@ public:
     bool isInspectorVisible() const;
     void setInspectorVisible(bool visible);
     QWidget* takeInspectorWidget();
+    QLabel* takeTitleLabel();
 
 private:
     QWidget* m_viewportToolbar = nullptr;
