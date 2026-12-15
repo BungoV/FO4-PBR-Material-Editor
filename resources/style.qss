@@ -276,6 +276,10 @@ QScrollBar:horizontal { height: 12px; background: transparent; border: none; mar
 QScrollBar::handle:horizontal { min-width: 28px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
 QSplitter::handle { background: #141517; width: 3px; height: 3px; }
+QSplitter::handle:horizontal:hover { background: #b8bec8; border-left: 1px solid #141517; border-right: 1px solid #141517; }
+QSplitter::handle:horizontal:pressed { background: #ffffff; border-left: 1px solid #141517; border-right: 1px solid #141517; }
+QSplitter::handle:vertical:hover { background: #b8bec8; border-top: 1px solid #141517; border-bottom: 1px solid #141517; }
+QSplitter::handle:vertical:pressed { background: #ffffff; border-top: 1px solid #141517; border-bottom: 1px solid #141517; }
 /* One checkbox everywhere a checkbox appears. Qt does not inherit ::indicator
    across widget types, so the selectors are listed out rather than shared:
    standalone boxes (the UV Textures toggles), the converter queue's material
