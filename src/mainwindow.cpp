@@ -1705,7 +1705,8 @@ void MainWindow::buildWindow()
     m_splitter->addWidget(editorPane);
     m_splitter->addWidget(m_preview);
     m_splitter->setCollapsible(0, true);
-    m_splitter->setCollapsible(1, false);
+    m_splitter->setCollapsible(1, true);
+    m_splitter->setCollapsible(2, true);
     m_splitter->setSizes({235, 770, 495});
     m_splitter->setStretchFactor(0, 0);
     m_splitter->setStretchFactor(1, 2);
