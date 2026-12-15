@@ -248,6 +248,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -326,6 +327,9 @@ private:
     int m_accumSamples = 0;
     int m_traceBatchSize = 1;
     QImage m_lastTraceFrame;
+    QImage m_lastRenderedFrame;
+    QTimer* m_resizeSettleTimer = nullptr;
+    bool m_isResizing = false;
     int m_traceFrame = 0;
     int m_materialGeneration = 0;
     QByteArray m_traceStateHash;

@@ -4345,6 +4345,23 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     return m_vkRenderer->renderFrame(p);
 }
 
+void PbrPreviewGL::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    if (!m_lastRenderedFrame.isNull() && event && event->oldSize().isValid() && event->oldSize() != event->size()) {
+        m_isResizing = true;
+        if (!m_resizeSettleTimer) {
+            m_resizeSettleTimer = new QTimer(this);
+            m_resizeSettleTimer->setSingleShot(true);
+            connect(m_resizeSettleTimer, &QTimer::timeout, this, [this] {
+                m_isResizing = false;
+                update();
+            });
+        }
+        m_resizeSettleTimer->start(100);
+    }
+}
+
 void PbrPreviewGL::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
@@ -4365,9 +4382,16 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
         });
         return;
     }
-    const int pixelWidth = std::max(16, int(width() * devicePixelRatioF()));
-    const int pixelHeight = std::max(16, int(height() * devicePixelRatioF()));
-    const QImage frame = renderVulkanImage(pixelWidth, pixelHeight, false);
+    QImage frame;
+    if (m_isResizing && !m_lastRenderedFrame.isNull()) {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        frame = m_lastRenderedFrame;
+    } else {
+        const int pixelWidth = std::max(16, int(width() * devicePixelRatioF()));
+        const int pixelHeight = std::max(16, int(height() * devicePixelRatioF()));
+        frame = renderVulkanImage(pixelWidth, pixelHeight, false);
+        if (!frame.isNull()) m_lastRenderedFrame = frame;
+    }
     if (!frame.isNull()) {
         painter.drawImage(rect(), frame);
     } else {
