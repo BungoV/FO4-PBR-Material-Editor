@@ -1782,7 +1782,12 @@ void MainWindow::buildWindow()
                 auto* me = static_cast<QMouseEvent*>(ev);
                 if (me->button() != Qt::LeftButton) return false;
                 if (h.emptySpaceOnly) {
-                    if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
+                    if (auto* tw = qobject_cast<QTabWidget*>(h.handle)) {
+                        QTabBar* tb = tw->tabBar();
+                        const QPoint pt = me->position().toPoint();
+                        if (!tb || pt.y() > tb->height() + 4) return false;
+                        if (tb->tabAt(tb->mapFrom(tw, pt)) >= 0) return false;
+                    } else if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
                         if (tb->tabAt(me->position().toPoint()) >= 0) return false;
                     } else if (QWidget* ch = h.handle->childAt(me->position().toPoint())) {
                         if (qobject_cast<QAbstractButton*>(ch)) return false;
@@ -1838,7 +1843,7 @@ void MainWindow::buildWindow()
                 if (!r.contains(sp)) continue;
                 // Inspector dropped onto Material Preview top/bottom stacks vertically inside Preview
                 if (isInspector && w == m_preview) {
-                    const int edge = std::max(28, r.width() / 5);
+                    const int edge = std::min(24, r.width() / 8);
                     if (sp.x() >= r.left() + edge && sp.x() <= r.right() - edge) {
                         t.stackOnPreview = true;
                         t.abovePreview = (sp.y() < r.center().y());
@@ -1936,12 +1941,12 @@ void MainWindow::buildWindow()
         reorderFilter->registerHandle(pTitle, m_preview, false, false);
     }
     if (QTabWidget* pTabs = m_preview->previewTabsWidget()) {
-        if (QTabBar* tb = pTabs->tabBar()) {
-            QWidget* inspectorPanel = m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 2
-                ? m_preview->previewSplitter()->widget(1) : nullptr;
-            if (inspectorPanel) {
+        QWidget* inspectorPanel = m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 2
+            ? m_preview->previewSplitter()->widget(1) : nullptr;
+        if (inspectorPanel) {
+            reorderFilter->registerHandle(pTabs, inspectorPanel, true, true);
+            if (QTabBar* tb = pTabs->tabBar())
                 reorderFilter->registerHandle(tb, inspectorPanel, true, true);
-            }
         }
     }
     // Restore saved column order if present
