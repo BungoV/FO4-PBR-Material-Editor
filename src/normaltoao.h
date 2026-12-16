@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -23,29 +24,38 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <future>
+#include <map>
+#include <queue>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include "dragnumericedit.h"
+#include "previewmesh.h"
 
 namespace NormalToAo {
 
 struct Params {
-    float radius = 16.0f;    // GTAO horizon search radius in texels (matches Bungo's Tools default)
-    float strength = 1.0f;   // live AO strength: ao = clamp(1 - strength * occ, 0, 1)
-    float cavity = 0.0f;     // optional fine-scale divergence cavity darkening
-    float fade = 0.0f;       // optional outer-edge falloff share [0..1] (0 = sharp Cycles match)
-    int slices = 8;          // GTAO slice count (8 slices = 16 half-directions)
-    bool directX = true;     // true = DirectX / FO4 (Y-), false = OpenGL (Y+)
-    bool tileable = true;    // wrap UVs across edges vs mirror-pad clamp
-    bool sixteenBit = false; // save 16-bit Grayscale16 PNG to preserve subtle gradients
+    float radius = 16.0f;       // GTAO horizon search radius in texels (Bungo's Tools default)
+    float strength = 1.0f;      // live AO strength: ao = clamp(1 - strength * occ, 0, 1)
+    float cavity = 0.0f;        // optional fine-scale divergence cavity darkening
+    float fade = 0.0f;          // optional outer-edge falloff share [0..1] (0 = sharp Cycles match)
+    int slices = 8;             // GTAO slice count (8 slices = 16 half-directions)
+    bool directX = true;        // true = DirectX / FO4 (Y-), false = OpenGL (Y+)
+    bool tileable = true;       // wrap UVs across edges (map-only mode)
+    bool sixteenBit = false;    // save 16-bit Grayscale16 PNG to preserve subtle gradients
+    bool meshAware = false;     // decode normal map against mesh normals/tangents & strip smooth-edge compensation
+    bool worldRadius = true;    // scale radius per UV island for uniform world-space reach
+    bool insideCorners = true;  // add analytical inside-corner wall occlusion from the mesh itself
 };
 
 struct BakedField {
     int w = 0;
     int h = 0;
-    std::vector<float> occ;  // raw GTAO occlusion [0..1] (= 1 - vis)
+    std::vector<float> occ;  // raw GTAO + inside-corner occlusion [0..1]
     std::vector<float> cav;  // fine-scale normal divergence cavity [0..1]
 };
 
@@ -145,7 +155,6 @@ inline std::vector<float> poissonHeight(const std::vector<float>& gx, const std:
             fgy[i] = {double(gy[i]), 0.0};
         }
     } else {
-        // Mirror-pad for non-tileable or non-power-of-two maps (zero wraparound seam)
         auto mirrorIdx = [](int v, int limit, int& sign) -> int {
             sign = 1;
             if (v < limit) return v;
@@ -175,7 +184,6 @@ inline std::vector<float> poissonHeight(const std::vector<float>& gx, const std:
     for (int x = 0; x < fw; ++x) wx[size_t(x)] = kTwoPi * double(x <= fw / 2 ? x : x - fw) / double(fw);
     for (int y = 0; y < fh; ++y) wy[size_t(y)] = kTwoPi * double(y <= fh / 2 ? y : y - fh) / double(fh);
 
-    // H_hat = (-i * wx * Gx_hat - i * wy * Gy_hat) / (wx^2 + wy^2)
     for (int y = 0; y < fh; ++y) {
         const double wyv = wy[size_t(y)];
         const double wy2 = wyv * wyv;
@@ -204,66 +212,46 @@ inline std::vector<float> poissonHeight(const std::vector<float>& gx, const std:
     return height;
 }
 
-// Bake raw GTAO horizon occlusion + fine cavity field (Jimenez et al. 2016, exact match to Bungo's Tools _nmao_horizon_vis)
-inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, float radiusScale = 1.0f)
+// Core GTAO horizon visibility pass over slopes + Poisson height field, with optional per-texel island mask and per-texel radius
+inline BakedField runGtaoOnSlopes(const std::vector<float>& gx, const std::vector<float>& gy,
+                                  int w, int h, const Params& p, float radiusScale,
+                                  const std::vector<int>* islandMap = nullptr,
+                                  const std::vector<float>* perTexelRadius = nullptr)
 {
     BakedField out;
-    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return out;
-
-    const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
-        ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
-    const int w = rgba.width();
-    const int h = rgba.height();
     out.w = w;
     out.h = h;
     out.occ.assign(size_t(w) * size_t(h), 0.0f);
     out.cav.assign(size_t(w) * size_t(h), 0.0f);
 
-    // 1. Decode tangent-space normals and slopes gx = -nx/nz, gy = -ny/nz (DirectX Y- down in image coords)
     std::vector<float> nxArr(size_t(w) * size_t(h));
     std::vector<float> nyArr(size_t(w) * size_t(h));
     std::vector<float> nzArr(size_t(w) * size_t(h));
-    std::vector<float> gx(size_t(w) * size_t(h));
-    std::vector<float> gy(size_t(w) * size_t(h));
-
-    const float ySign = p.directX ? 1.0f : -1.0f;
-    for (int y = 0; y < h; ++y) {
-        const uchar* row = rgba.constScanLine(y);
-        for (int x = 0; x < w; ++x) {
-            const size_t i = size_t(y) * size_t(w) + size_t(x);
-            const float nx = (row[x * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
-            const float ny = ((row[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
-            const float nz = std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f));
-            const float nzSafe = std::max(nz, 0.25f);
-            const float gxv = std::clamp(-nx / nzSafe, -4.0f, 4.0f);
-            const float gyv = std::clamp(-ny / nzSafe, -4.0f, 4.0f);
-            gx[i] = gxv;
-            gy[i] = gyv;
-            const float inv = 1.0f / std::sqrt(1.0f + gxv * gxv + gyv * gyv);
-            nxArr[i] = -gxv * inv;
-            nyArr[i] = -gyv * inv;
-            nzArr[i] = inv;
-        }
+    for (size_t i = 0; i < size_t(w) * size_t(h); ++i) {
+        const float inv = 1.0f / std::sqrt(1.0f + gx[i] * gx[i] + gy[i] * gy[i]);
+        nxArr[i] = -gx[i] * inv;
+        nyArr[i] = -gy[i] * inv;
+        nzArr[i] = inv;
     }
 
-    // 2. Frankot-Chellappa Poisson height field
-    const std::vector<float> hgt = poissonHeight(gx, gy, w, h, p.tileable);
+    const bool tile = p.tileable && (islandMap == nullptr);
+    const std::vector<float> hgt = poissonHeight(gx, gy, w, h, tile);
 
-    // 3. Jimenez 2016 GTAO horizon visibility over the height field
-    const float R = std::max(1.5f, p.radius * radiusScale);
+    const float baseR = std::max(1.5f, p.radius * radiusScale);
+    const float maxR = perTexelRadius ? (baseR * 4.0f) : baseR;
     const int slices = std::clamp(p.slices, 4, 16);
     constexpr float kRatio = 1.15f;
     constexpr float kPi = 3.14159265358979323846f;
     constexpr float kHalfPi = 1.57079632679489661923f;
 
     std::vector<float> dists;
-    for (float s = 1.0f; s < R; s *= kRatio) dists.push_back(s);
-    dists.push_back(R);
+    for (float s = 1.0f; s < maxR; s *= kRatio) dists.push_back(s);
+    dists.push_back(maxR);
 
     struct SliceDir {
         float dx, dy;
-        std::vector<std::pair<int, int>> posOffsets;
-        std::vector<std::pair<int, int>> negOffsets;
+        std::vector<std::tuple<int, int, float>> posOffsets;
+        std::vector<std::tuple<int, int, float>> negOffsets;
     };
     std::vector<SliceDir> sliceDirs(static_cast<size_t>(slices));
     for (int i = 0; i < slices; ++i) {
@@ -272,13 +260,13 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
         const float dy = std::sin(phi);
         sliceDirs[size_t(i)].dx = dx;
         sliceDirs[size_t(i)].dy = dy;
-        auto fillSide = [&](float sg, std::vector<std::pair<int, int>>& dst) {
+        auto fillSide = [&](float sg, std::vector<std::tuple<int, int, float>>& dst) {
             for (float s : dists) {
                 const int ox = int(std::lround(sg * s * dx));
                 const int oy = int(std::lround(sg * s * dy));
                 if (ox == 0 && oy == 0) continue;
-                if (dst.empty() || dst.back().first != ox || dst.back().second != oy)
-                    dst.emplace_back(ox, oy);
+                if (dst.empty() || std::get<0>(dst.back()) != ox || std::get<1>(dst.back()) != oy)
+                    dst.emplace_back(ox, oy, std::hypot(float(ox), float(oy)));
             }
         };
         fillSide(1.0f, sliceDirs[size_t(i)].posOffsets);
@@ -293,7 +281,6 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
         return std::clamp(v, 0, limit - 1);
     };
 
-    const bool tile = p.tileable;
     const float fade = std::clamp(p.fade, 0.0f, 1.0f);
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
     const int workers = (w * h >= 16384) ? int(std::min(hw, 16u)) : 1;
@@ -304,6 +291,9 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
             const int yp1 = sampleCoord(y + 1, h, tile);
             for (int x = 0; x < w; ++x) {
                 const size_t idx = size_t(y) * size_t(w) + size_t(x);
+                const int myIsl = islandMap ? (*islandMap)[idx] : 0;
+                if (islandMap && myIsl < 0) continue;
+                const float R = perTexelRadius ? std::max(1.5f, (*perTexelRadius)[idx] * radiusScale) : baseR;
                 const float h0 = hgt[idx];
                 const float nx = nxArr[idx], ny = nyArr[idx], nz = nzArr[idx];
                 float acc = 0.0f;
@@ -314,13 +304,20 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
                     const float lenp = std::sqrt(np_ * np_ + nz * nz);
                     const float gam = std::atan2(np_, nz);
 
-                    auto traceSide = [&](const std::vector<std::pair<int, int>>& offs) -> float {
+                    auto traceSide = [&](const std::vector<std::tuple<int, int, float>>& offs) -> float {
                         float best = -kHalfPi;
-                        for (const auto& [ox, oy] : offs) {
-                            const int sx = sampleCoord(x + ox, w, tile);
-                            const int sy = sampleCoord(y + oy, h, tile);
-                            const float dh = hgt[size_t(sy) * size_t(w) + size_t(sx)] - h0;
-                            const float dist = std::hypot(float(ox), float(oy));
+                        for (const auto& [ox, oy, dist] : offs) {
+                            if (dist > R * 1.05f) break;
+                            int sx = x + ox, sy = y + oy;
+                            if (tile) {
+                                sx = sampleCoord(sx, w, true);
+                                sy = sampleCoord(sy, h, true);
+                            } else if (sx < 0 || sx >= w || sy < 0 || sy >= h) {
+                                break;
+                            }
+                            const size_t sIdx = size_t(sy) * size_t(w) + size_t(sx);
+                            if (islandMap && (*islandMap)[sIdx] != myIsl) continue;
+                            const float dh = hgt[sIdx] - h0;
                             const float r_ = std::sqrt(dist * dist + dh * dh);
                             float f = 0.0f;
                             if (fade > 1e-4f) f = std::clamp((R - r_) / (fade * R), 0.0f, 1.0f);
@@ -348,7 +345,6 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
                 const float vis = std::clamp(acc / float(slices), 0.0f, 1.0f);
                 out.occ[idx] = 1.0f - vis;
 
-                // Fine-scale cavity from local normal divergence
                 const int xm1 = sampleCoord(x - 1, w, tile);
                 const int xp1 = sampleCoord(x + 1, w, tile);
                 const float dNx = nxArr[size_t(y) * size_t(w) + size_t(xp1)] - nxArr[size_t(y) * size_t(w) + size_t(xm1)];
@@ -369,6 +365,441 @@ inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, f
         }
         for (auto& f : futs) f.get();
     }
+    return out;
+}
+
+// Map-only path (_nmAO_mapOnly)
+inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, float radiusScale = 1.0f)
+{
+    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return {};
+    const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
+        ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
+    const int w = rgba.width(), h = rgba.height();
+    std::vector<float> gx(size_t(w) * size_t(h)), gy(size_t(w) * size_t(h));
+    const float ySign = p.directX ? 1.0f : -1.0f;
+    for (int y = 0; y < h; ++y) {
+        const uchar* row = rgba.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            const float nx = (row[x * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+            const float ny = ((row[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+            const float nz = std::max(std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f)), 0.25f);
+            gx[i] = std::clamp(-nx / nz, -4.0f, 4.0f);
+            gy[i] = std::clamp(-ny / nz, -4.0f, 4.0f);
+        }
+    }
+    return runGtaoOnSlopes(gx, gy, w, h, p, radiusScale);
+}
+
+// Mesh-Normal Aware path (Bungo's Tools algorithm: strips smooth-edge compensation, per-island world-space radius,
+// inside-corner wall occlusion, and UV gutter dilation)
+inline BakedField bakeMeshAwareField(const QImage& normalImg, const PreviewMesh& mesh, const Params& p, float radiusScale = 1.0f)
+{
+    if (normalImg.isNull() || !mesh.isValid() || mesh.indices.size() < 3)
+        return bakeOcclusionField(normalImg, p, radiusScale);
+
+    const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
+        ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
+    const int w = rgba.width(), h = rgba.height();
+    const size_t nPix = size_t(w) * size_t(h);
+    const int nTris = int(mesh.indices.size()) / 3;
+    if (nTris <= 0) return bakeOcclusionField(normalImg, p, radiusScale);
+
+    // 1. Build welded position IDs (tolerance 1e-4) + per-triangle geometric normals & UV islands
+    struct PosKey {
+        int64_t x, y, z;
+        bool operator<(const PosKey& o) const {
+            return std::tie(x, y, z) < std::tie(o.x, o.y, o.z);
+        }
+    };
+    std::map<PosKey, int> posMap;
+    std::vector<int> weldedId(size_t(mesh.vertices.size()));
+    for (int i = 0; i < mesh.vertices.size(); ++i) {
+        const QVector3D& vp = mesh.vertices[i].position;
+        const PosKey pk{int64_t(std::llround(vp.x() * 10000.0)),
+                        int64_t(std::llround(vp.y() * 10000.0)),
+                        int64_t(std::llround(vp.z() * 10000.0))};
+        auto [it, inserted] = posMap.emplace(pk, int(posMap.size()));
+        weldedId[size_t(i)] = it->second;
+    }
+
+    struct TriInfo {
+        int v[3];
+        int wv[3];
+        QVector3D faceN;
+        float worldArea = 0.0f;
+        float uvArea = 0.0f;
+        int island = -1;
+        bool hasHardEdge = false;
+    };
+    std::vector<TriInfo> tris(static_cast<size_t>(nTris));
+
+    struct EdgeRec {
+        int triA = -1, triB = -1;
+        int vaA = -1, vbA = -1; // vertex indices in triA
+        int vaB = -1, vbB = -1; // vertex indices in triB
+        float bendRad = 0.0f;
+        bool concave = false;
+        bool hard = false;
+    };
+    std::map<std::pair<int, int>, int> edgeLookup;
+    std::vector<EdgeRec> edges;
+
+    // Also build UV-edge adjacency for UV island labeling
+    struct UvKey {
+        int64_t u, v;
+        bool operator<(const UvKey& o) const { return std::tie(u, v) < std::tie(o.u, o.v); }
+    };
+    std::map<UvKey, int> uvVertMap;
+    std::vector<int> uvVertId(size_t(mesh.vertices.size()));
+    for (int i = 0; i < mesh.vertices.size(); ++i) {
+        const QVector2D& uv = mesh.vertices[i].uv0;
+        const UvKey uk{int64_t(std::llround(uv.x() * 10000.0)), int64_t(std::llround(uv.y() * 10000.0))};
+        auto [it, ins] = uvVertMap.emplace(uk, int(uvVertMap.size()));
+        uvVertId[size_t(i)] = it->second;
+    }
+    std::map<std::pair<int, int>, std::vector<int>> uvEdgeTris;
+
+    for (int t = 0; t < nTris; ++t) {
+        TriInfo& ti = tris[size_t(t)];
+        for (int k = 0; k < 3; ++k) {
+            ti.v[k] = int(mesh.indices[t * 3 + k]);
+            ti.wv[k] = weldedId[size_t(ti.v[k])];
+        }
+        const QVector3D& p0 = mesh.vertices[ti.v[0]].position;
+        const QVector3D& p1 = mesh.vertices[ti.v[1]].position;
+        const QVector3D& p2 = mesh.vertices[ti.v[2]].position;
+        const QVector3D cr = QVector3D::crossProduct(p1 - p0, p2 - p0);
+        const float len = cr.length();
+        ti.worldArea = 0.5f * len;
+        ti.faceN = (len > 1e-8f) ? (cr / len) : QVector3D(0, 1, 0);
+
+        const QVector2D& u0 = mesh.vertices[ti.v[0]].uv0;
+        const QVector2D& u1 = mesh.vertices[ti.v[1]].uv0;
+        const QVector2D& u2 = mesh.vertices[ti.v[2]].uv0;
+        ti.uvArea = 0.5f * std::abs((u1.x() - u0.x()) * (u2.y() - u0.y()) - (u2.x() - u0.x()) * (u1.y() - u0.y()));
+
+        for (int k = 0; k < 3; ++k) {
+            const int a = ti.wv[k], b = ti.wv[(k + 1) % 3];
+            const auto ek = std::make_pair(std::min(a, b), std::max(a, b));
+            auto it = edgeLookup.find(ek);
+            if (it == edgeLookup.end()) {
+                const int eid = int(edges.size());
+                edgeLookup.emplace(ek, eid);
+                EdgeRec er;
+                er.triA = t; er.vaA = ti.v[k]; er.vbA = ti.v[(k + 1) % 3];
+                edges.push_back(er);
+            } else if (edges[size_t(it->second)].triB < 0) {
+                EdgeRec& er = edges[size_t(it->second)];
+                er.triB = t; er.vaB = ti.v[k]; er.vbB = ti.v[(k + 1) % 3];
+            }
+            const int ua = uvVertId[size_t(ti.v[k])], ub = uvVertId[size_t(ti.v[(k + 1) % 3])];
+            uvEdgeTris[{std::min(ua, ub), std::max(ua, ub)}].push_back(t);
+        }
+    }
+
+    // Label UV islands by BFS over shared UV edges
+    int numIslands = 0;
+    std::vector<std::vector<int>> uvAdj(static_cast<size_t>(nTris));
+    for (const auto& [ek, tlist] : uvEdgeTris) {
+        if (tlist.size() == 2) {
+            uvAdj[size_t(tlist[0])].push_back(tlist[1]);
+            uvAdj[size_t(tlist[1])].push_back(tlist[0]);
+        }
+    }
+    for (int t = 0; t < nTris; ++t) {
+        if (tris[size_t(t)].island >= 0) continue;
+        const int isl = numIslands++;
+        std::queue<int> q;
+        q.push(t);
+        tris[size_t(t)].island = isl;
+        while (!q.empty()) {
+            const int cur = q.front(); q.pop();
+            for (int nb : uvAdj[size_t(cur)]) {
+                if (tris[size_t(nb)].island < 0) {
+                    tris[size_t(nb)].island = isl;
+                    q.push(nb);
+                }
+            }
+        }
+    }
+
+    // Per-island texel density (texels per world unit)
+    std::vector<double> islWorldArea(static_cast<size_t>(numIslands), 0.0);
+    std::vector<double> islUvArea(static_cast<size_t>(numIslands), 0.0);
+    for (const TriInfo& ti : tris) {
+        if (ti.island >= 0) {
+            islWorldArea[size_t(ti.island)] += ti.worldArea;
+            islUvArea[size_t(ti.island)] += ti.uvArea;
+        }
+    }
+    std::vector<float> islDens(static_cast<size_t>(numIslands), 1.0f);
+    double densSum = 0.0;
+    int densCount = 0;
+    for (int i = 0; i < numIslands; ++i) {
+        if (islWorldArea[size_t(i)] > 1e-8 && islUvArea[size_t(i)] > 1e-8) {
+            const float d = float(std::sqrt((islUvArea[size_t(i)] * double(w) * double(h)) / islWorldArea[size_t(i)]));
+            islDens[size_t(i)] = d;
+            densSum += d;
+            ++densCount;
+        }
+    }
+    const float meanDens = (densCount > 0) ? float(densSum / double(densCount)) : 1.0f;
+
+    // 2. Rasterize UV0 [0,1] triangles -> per-texel triangle ID, barycentrics, island ID
+    std::vector<int> triMap(nPix, -1);
+    std::vector<int> islandMap(nPix, -1);
+    std::vector<float> baryU(nPix, 0.0f), baryV(nPix, 0.0f);
+
+    for (int t = 0; t < nTris; ++t) {
+        const TriInfo& ti = tris[size_t(t)];
+        const QVector2D& u0 = mesh.vertices[ti.v[0]].uv0;
+        const QVector2D& u1 = mesh.vertices[ti.v[1]].uv0;
+        const QVector2D& u2 = mesh.vertices[ti.v[2]].uv0;
+        // Skip faces outside [0, 1] UV tile (matches Bungo's Tools: UV 0-1 only)
+        if (std::max({u0.x(), u1.x(), u2.x()}) < 0.0f || std::min({u0.x(), u1.x(), u2.x()}) > 1.0f
+            || std::max({u0.y(), u1.y(), u2.y()}) < 0.0f || std::min({u0.y(), u1.y(), u2.y()}) > 1.0f)
+            continue;
+
+        const float x0 = u0.x() * float(w), y0 = u0.y() * float(h);
+        const float x1 = u1.x() * float(w), y1 = u1.y() * float(h);
+        const float x2 = u2.x() * float(w), y2 = u2.y() * float(h);
+        const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if (std::abs(area) < 1e-5f) continue;
+        const float invArea = 1.0f / area;
+
+        const int minX = std::clamp(int(std::floor(std::min({x0, x1, x2}))), 0, w - 1);
+        const int maxX = std::clamp(int(std::ceil(std::max({x0, x1, x2}))), 0, w - 1);
+        const int minY = std::clamp(int(std::floor(std::min({y0, y1, y2}))), 0, h - 1);
+        const int maxY = std::clamp(int(std::ceil(std::max({y0, y1, y2}))), 0, h - 1);
+
+        for (int py = minY; py <= maxY; ++py) {
+            const float cy = float(py) + 0.5f;
+            for (int px = minX; px <= maxX; ++px) {
+                const float cx = float(px) + 0.5f;
+                const float w1 = ((cx - x0) * (y2 - y0) - (x2 - x0) * (cy - y0)) * invArea;
+                const float w2 = ((x1 - x0) * (cy - y0) - (cx - x0) * (y1 - y0)) * invArea;
+                const float w0 = 1.0f - w1 - w2;
+                if (w0 >= -1e-4f && w1 >= -1e-4f && w2 >= -1e-4f) {
+                    const size_t idx = size_t(py) * size_t(w) + size_t(px);
+                    triMap[idx] = t;
+                    islandMap[idx] = ti.island;
+                    baryU[idx] = w1;
+                    baryV[idx] = w2;
+                }
+            }
+        }
+    }
+
+    // 3. Classify interior edges: dihedral bend, concavity, and hard-edge compensation check
+    const float ySign = p.directX ? 1.0f : -1.0f;
+    auto sampleTrueNormal = [&](const QVector2D& uv, const QVector3D& N, const QVector3D& T, const QVector3D& B) -> QVector3D {
+        const int px = std::clamp(int(std::floor(uv.x() * float(w))), 0, w - 1);
+        const int py = std::clamp(int(std::floor(uv.y() * float(h))), 0, h - 1);
+        const uchar* s = rgba.constScanLine(py) + px * 4;
+        const float nx = (s[0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+        const float ny = ((s[1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+        const float nz = std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f));
+        return (T * nx + B * ny + N * nz).normalized();
+    };
+
+    constexpr float kMinBendRad = 0.174532925f; // 10 degrees (Bungo's Tools default)
+    constexpr float kShareHard = 0.25f;       // true normal turned < 25% of face bend -> high poly was hard
+
+    for (EdgeRec& er : edges) {
+        if (er.triA < 0 || er.triB < 0) continue;
+        const TriInfo& ta = tris[size_t(er.triA)];
+        const TriInfo& tb = tris[size_t(er.triB)];
+        const float dotF = std::clamp(QVector3D::dotProduct(ta.faceN, tb.faceN), -1.0f, 1.0f);
+        er.bendRad = std::acos(dotF);
+        if (er.bendRad < kMinBendRad) continue;
+
+        // Determine concavity: check whether triB's opposite vertex lies in front of triA's plane
+        QVector3D oppB;
+        for (int k = 0; k < 3; ++k) {
+            if (tb.v[k] != er.vaB && tb.v[k] != er.vbB) { oppB = mesh.vertices[tb.v[k]].position; break; }
+        }
+        const QVector3D edgeMid = 0.5f * (mesh.vertices[er.vaA].position + mesh.vertices[er.vbA].position);
+        er.concave = QVector3D::dotProduct(ta.faceN, oppB - edgeMid) > 1e-5f;
+
+        // Check if vertex normals were smoothed across this edge, and whether the normal map compensates it back to flat
+        const QVector3D nMid = (mesh.vertices[er.vaA].normal + mesh.vertices[er.vbA].normal).normalized();
+        const QVector3D tMid = (mesh.vertices[er.vaA].tangent.toVector3D() + mesh.vertices[er.vbA].tangent.toVector3D()).normalized();
+        const float hand = (mesh.vertices[er.vaA].tangent.w() >= 0.0f) ? 1.0f : -1.0f;
+        const QVector3D bMid = QVector3D::crossProduct(nMid, tMid).normalized() * hand;
+        const QVector2D uvMid = 0.5f * (mesh.vertices[er.vaA].uv0 + mesh.vertices[er.vbA].uv0);
+        const QVector3D nTrue = sampleTrueNormal(uvMid, nMid, tMid, bMid);
+        const float devA = std::acos(std::clamp(QVector3D::dotProduct(nTrue, ta.faceN), -1.0f, 1.0f));
+        const float devB = std::acos(std::clamp(QVector3D::dotProduct(nTrue, tb.faceN), -1.0f, 1.0f));
+        if (std::min(devA, devB) < er.bendRad * kShareHard) {
+            er.hard = true;
+            tris[size_t(er.triA)].hasHardEdge = true;
+            tris[size_t(er.triB)].hasHardEdge = true;
+        }
+    }
+
+    // 4. Decode N_true and re-encode against the reference frame -> detail-only slopes (gx, gy)
+    std::vector<float> gx(nPix, 0.0f), gy(nPix, 0.0f);
+    std::vector<float> perTexelR(nPix, p.radius);
+    int coveredCount = 0;
+
+    for (int py = 0; py < h; ++py) {
+        const uchar* row = rgba.constScanLine(py);
+        for (int px = 0; px < w; ++px) {
+            const size_t idx = size_t(py) * size_t(w) + size_t(px);
+            const int t = triMap[idx];
+            if (t < 0) continue;
+            ++coveredCount;
+            const TriInfo& ti = tris[size_t(t)];
+            const float w1 = baryU[idx], w2 = baryV[idx], w0 = 1.0f - w1 - w2;
+            const PreviewVertex& v0 = mesh.vertices[ti.v[0]];
+            const PreviewVertex& v1 = mesh.vertices[ti.v[1]];
+            const PreviewVertex& v2 = mesh.vertices[ti.v[2]];
+
+            const QVector3D Nmesh = (v0.normal * w0 + v1.normal * w1 + v2.normal * w2).normalized();
+            QVector3D Tmesh = (v0.tangent.toVector3D() * w0 + v1.tangent.toVector3D() * w1 + v2.tangent.toVector3D() * w2);
+            Tmesh = (Tmesh - Nmesh * QVector3D::dotProduct(Tmesh, Nmesh)).normalized();
+            const float hand = (v0.tangent.w() >= 0.0f) ? 1.0f : -1.0f;
+            const QVector3D Bmesh = QVector3D::crossProduct(Nmesh, Tmesh).normalized() * hand;
+
+            // True object-space surface normal from normal map
+            const float nx = (row[px * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+            const float ny = ((row[px * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+            const float nz = std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f));
+            const QVector3D Ntrue = (Tmesh * nx + Bmesh * ny + Nmesh * nz).normalized();
+
+            // Reference frame: flat face normal on faces with detected hard-edge compensation; smooth vertex normal on curved surfaces
+            const QVector3D Nref = ti.hasHardEdge ? ti.faceN : Nmesh;
+            QVector3D Tref = (Tmesh - Nref * QVector3D::dotProduct(Tmesh, Nref));
+            if (Tref.lengthSquared() < 1e-6f) Tref = Tmesh;
+            else Tref.normalize();
+            const QVector3D Bref = QVector3D::crossProduct(Nref, Tref).normalized() * hand;
+
+            const float rx = QVector3D::dotProduct(Ntrue, Tref);
+            const float ry = QVector3D::dotProduct(Ntrue, Bref);
+            const float rz = std::max(QVector3D::dotProduct(Ntrue, Nref), 0.25f);
+            gx[idx] = std::clamp(-rx / rz, -4.0f, 4.0f);
+            gy[idx] = std::clamp(-ry / rz, -4.0f, 4.0f);
+
+            if (p.worldRadius && ti.island >= 0 && meanDens > 1e-4f) {
+                const float scale = std::clamp(islDens[size_t(ti.island)] / meanDens, 0.25f, 4.0f);
+                perTexelR[idx] = p.radius * scale;
+            }
+        }
+    }
+
+    if (coveredCount < 16)
+        return bakeOcclusionField(normalImg, p, radiusScale);
+
+    // Mute slopes within 2 texels of UV island borders (eliminates normal-map bake smear at seams)
+    std::vector<uint8_t> borderRing(nPix, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t idx = size_t(y) * size_t(w) + size_t(x);
+            const int isl = islandMap[idx];
+            if (isl < 0) continue;
+            bool nearEdge = false;
+            for (int dy = -2; dy <= 2 && !nearEdge; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= h) { nearEdge = true; break; }
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int nx = x + dx;
+                    if (nx < 0 || nx >= w || islandMap[size_t(ny) * size_t(w) + size_t(nx)] != isl) {
+                        nearEdge = true; break;
+                    }
+                }
+            }
+            if (nearEdge) borderRing[idx] = 1;
+        }
+    }
+    for (size_t i = 0; i < nPix; ++i) {
+        if (borderRing[i]) { gx[i] = 0.0f; gy[i] = 0.0f; }
+    }
+
+    // 5. Run GTAO horizon visibility on the detail-only slopes per UV island
+    BakedField out = runGtaoOnSlopes(gx, gy, w, h, p, radiusScale, &islandMap, p.worldRadius ? &perTexelR : nullptr);
+
+    // 6. Add analytical inside-corner wall occlusion from concave mesh creases (Bungo's Tools step 5)
+    if (p.insideCorners) {
+        for (const EdgeRec& er : edges) {
+            if (!er.concave || er.bendRad < kMinBendRad) continue;
+            const float wallShare = std::clamp((er.bendRad / 3.14159265f) * 0.65f, 0.0f, 0.65f);
+            auto paintCrease = [&](int triIdx, int va, int vb) {
+                const TriInfo& ti = tris[size_t(triIdx)];
+                const QVector2D& uA = mesh.vertices[va].uv0;
+                const QVector2D& uB = mesh.vertices[vb].uv0;
+                const float xA = uA.x() * float(w), yA = uA.y() * float(h);
+                const float xB = uB.x() * float(w), yB = uB.y() * float(h);
+                const float rPx = std::max(2.0f, ((p.worldRadius && ti.island >= 0 && meanDens > 1e-4f)
+                    ? (p.radius * std::clamp(islDens[size_t(ti.island)] / meanDens, 0.25f, 4.0f))
+                    : p.radius) * radiusScale);
+                const int minX = std::clamp(int(std::floor(std::min(xA, xB) - rPx)), 0, w - 1);
+                const int maxX = std::clamp(int(std::ceil(std::max(xA, xB) + rPx)), 0, w - 1);
+                const int minY = std::clamp(int(std::floor(std::min(yA, yB) - rPx)), 0, h - 1);
+                const int maxY = std::clamp(int(std::ceil(std::max(yA, yB) + rPx)), 0, h - 1);
+                const float abX = xB - xA, abY = yB - yA;
+                const float abLen2 = std::max(abX * abX + abY * abY, 1e-6f);
+                for (int py = minY; py <= maxY; ++py) {
+                    for (int px = minX; px <= maxX; ++px) {
+                        const size_t idx = size_t(py) * size_t(w) + size_t(px);
+                        if (islandMap[idx] != ti.island) continue;
+                        const float apX = (float(px) + 0.5f) - xA, apY = (float(py) + 0.5f) - yA;
+                        const float tProj = std::clamp((apX * abX + apY * abY) / abLen2, 0.0f, 1.0f);
+                        const float dPx = std::hypot(apX - abX * tProj, apY - abY * tProj);
+                        if (dPx < rPx) {
+                            const float falloff = 1.0f - (dPx / rPx);
+                            const float cornerOcc = wallShare * falloff * falloff;
+                            out.occ[idx] = std::min(1.0f, out.occ[idx] + cornerOcc * (1.0f - out.occ[idx]));
+                        }
+                    }
+                }
+            };
+            paintCrease(er.triA, er.vaA, er.vbA);
+            paintCrease(er.triB, er.vaB, er.vbB);
+        }
+    }
+
+    // 7. Dilate UV island borders (8 px gutter padding) so mipmaps never bleed empty UV background
+    std::vector<int> curMask = islandMap;
+    for (int pass = 0; pass < 8; ++pass) {
+        std::vector<int> nextMask = curMask;
+        std::vector<float> nextOcc = out.occ;
+        std::vector<float> nextCav = out.cav;
+        bool anyFilled = false;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const size_t idx = size_t(y) * size_t(w) + size_t(x);
+                if (curMask[idx] >= 0) continue;
+                float oSum = 0.0f, cSum = 0.0f;
+                int cnt = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = x + dx;
+                        if (nx < 0 || nx >= w) continue;
+                        const size_t nIdx = size_t(ny) * size_t(w) + size_t(nx);
+                        if (curMask[nIdx] >= 0) {
+                            oSum += out.occ[nIdx];
+                            cSum += out.cav[nIdx];
+                            ++cnt;
+                        }
+                    }
+                }
+                if (cnt > 0) {
+                    nextMask[idx] = 0;
+                    nextOcc[idx] = oSum / float(cnt);
+                    nextCav[idx] = cSum / float(cnt);
+                    anyFilled = true;
+                }
+            }
+        }
+        curMask.swap(nextMask);
+        out.occ.swap(nextOcc);
+        out.cav.swap(nextCav);
+        if (!anyFilled) break;
+    }
+
     return out;
 }
 
@@ -401,11 +832,12 @@ inline QImage applyStrengthToImage(const BakedField& f, float strength, float ca
 
 class NormalToAoDialog final : public QDialog {
 public:
-    NormalToAoDialog(const QImage& fullNormal, const QString& defaultOutputPath, bool defaultFlipGreen, QWidget* parent = nullptr)
-        : QDialog(parent), m_fullNormal(fullNormal)
+    NormalToAoDialog(const QImage& fullNormal, const QString& defaultOutputPath, bool defaultFlipGreen,
+                     const PreviewMesh& initialMesh = PreviewMesh(), QWidget* parent = nullptr)
+        : QDialog(parent), m_fullNormal(fullNormal), m_mesh(initialMesh)
     {
         setWindowTitle(tr("Generate Ambient Occlusion from Normal Map"));
-        resize(760, 500);
+        resize(800, 560);
 
         const int maxDim = std::max(fullNormal.width(), fullNormal.height());
         m_previewScale = (maxDim > 512) ? (512.0f / float(maxDim)) : 1.0f;
@@ -415,6 +847,10 @@ public:
                                 Qt::KeepAspectRatio, Qt::SmoothTransformation)
             : fullNormal;
         m_params.directX = !defaultFlipGreen;
+
+        const bool initialCleanMesh = m_mesh.isValid() && !m_mesh.sourcePath.isEmpty()
+            && !m_mesh.sourcePath.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive);
+        m_params.meshAware = initialCleanMesh;
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(10, 10, 10, 10);
@@ -444,7 +880,7 @@ public:
         mainRow->addWidget(previewWrap, 1);
 
         auto* ctrlWrap = new QWidget(this);
-        ctrlWrap->setFixedWidth(315);
+        ctrlWrap->setFixedWidth(340);
         auto* ctrlLay = new QVBoxLayout(ctrlWrap);
         ctrlLay->setContentsMargins(0, 0, 0, 0);
         ctrlLay->setSpacing(8);
@@ -452,6 +888,27 @@ public:
         auto* form = new QFormLayout();
         form->setHorizontalSpacing(8);
         form->setVerticalSpacing(6);
+
+        m_modeCombo = new QComboBox(ctrlWrap);
+        m_modeCombo->addItem(tr("Normal Map Only (No Mesh)"), false);
+        m_modeCombo->addItem(tr("Mesh-Normal Aware (FBX / glTF)"), true);
+        m_modeCombo->setCurrentIndex(m_params.meshAware ? 1 : 0);
+        form->addRow(tr("Mode"), m_modeCombo);
+
+        m_meshRowWidget = new QWidget(ctrlWrap);
+        auto* meshRow = new QHBoxLayout(m_meshRowWidget);
+        meshRow->setContentsMargins(0, 0, 0, 0);
+        meshRow->setSpacing(4);
+        m_meshPathEdit = new QLineEdit(ctrlWrap);
+        m_meshPathEdit->setReadOnly(true);
+        m_meshPathEdit->setPlaceholderText(tr("Select cleaned FBX or glTF/GLB mesh…"));
+        if (m_mesh.isValid() && !m_mesh.sourcePath.isEmpty())
+            m_meshPathEdit->setText(QFileInfo(m_mesh.sourcePath).fileName());
+        auto* pickMeshBtn = new QPushButton(tr("Browse…"), m_meshRowWidget);
+        meshRow->addWidget(m_meshPathEdit, 1);
+        meshRow->addWidget(pickMeshBtn);
+        m_meshLabel = new QLabel(tr("Mesh"), ctrlWrap);
+        form->addRow(m_meshLabel, m_meshRowWidget);
 
         auto makeNum = [&](double minV, double maxV, double step, double val, int dec, const QString& suffix = QString()) {
             auto* ed = new DragNumericEdit(ctrlWrap);
@@ -477,13 +934,16 @@ public:
 
         m_directXCheck = new QCheckBox(tr("DirectX Normal (FO4 Y-)"), ctrlWrap);
         m_directXCheck->setChecked(m_params.directX);
-        m_directXCheck->setToolTip(tr("Checked = DirectX / Fallout 4 (Y-). Uncheck for OpenGL (Y+)."));
         m_tileableCheck = new QCheckBox(tr("Tileable (Wrap UV)"), ctrlWrap);
         m_tileableCheck->setChecked(m_params.tileable);
-        m_tileableCheck->setToolTip(tr("Wrap Poisson height & horizon rays across edges for seamless textures."));
+        m_worldRadiusCheck = new QCheckBox(tr("World-space radius per island"), ctrlWrap);
+        m_worldRadiusCheck->setChecked(m_params.worldRadius);
+        m_worldRadiusCheck->setToolTip(tr("Scale search radius by each UV island's texel density for uniform world-space reach."));
+        m_insideCornersCheck = new QCheckBox(tr("Inside-corner mesh occlusion"), ctrlWrap);
+        m_insideCornersCheck->setChecked(m_params.insideCorners);
+        m_insideCornersCheck->setToolTip(tr("Add analytical wall occlusion along concave mesh creases."));
         m_16bitCheck = new QCheckBox(tr("Save 16-bit PNG"), ctrlWrap);
         m_16bitCheck->setChecked(m_params.sixteenBit);
-        m_16bitCheck->setToolTip(tr("Write a 16-bit Grayscale PNG to eliminate 8-bit gradient banding."));
 
         form->addRow(tr("Radius"), m_radiusEdit);
         form->addRow(tr("Strength"), m_strengthEdit);
@@ -492,16 +952,16 @@ public:
         form->addRow(tr("Slices"), m_slicesEdit);
         form->addRow(QString(), m_directXCheck);
         form->addRow(QString(), m_tileableCheck);
+        form->addRow(QString(), m_worldRadiusCheck);
+        form->addRow(QString(), m_insideCornersCheck);
         form->addRow(QString(), m_16bitCheck);
         ctrlLay->addLayout(form);
 
-        auto* note = new QLabel(
-            tr("Uses Bungo's Tools map-only algorithm (Frankot-Chellappa Poisson height + Jimenez 2016 GTAO horizon visibility). "
-               "Mesh-normal-aware baking is intentionally omitted here because raw .nif meshes require topology cleanup in Blender and re-import as FBX or glTF."),
-            ctrlWrap);
-        note->setObjectName(QStringLiteral("Muted"));
-        note->setWordWrap(true);
-        ctrlLay->addWidget(note);
+        m_warningLabel = new QLabel(ctrlWrap);
+        m_warningLabel->setWordWrap(true);
+        m_warningLabel->setStyleSheet(QStringLiteral(
+            "QLabel { background: #3a2d18; color: #f2c97d; border: 1px solid #8a6428; border-radius: 4px; padding: 6px; }"));
+        ctrlLay->addWidget(m_warningLabel);
         ctrlLay->addStretch(1);
 
         mainRow->addWidget(ctrlWrap);
@@ -526,34 +986,79 @@ public:
                 m_outputEdit->text().trimmed(), tr("PNG Image (*.png);;All Files (*.*)"));
             if (!picked.isEmpty()) m_outputEdit->setText(QDir::toNativeSeparators(picked));
         });
+        connect(pickMeshBtn, &QPushButton::clicked, this, [this] {
+            const QString startDir = !m_mesh.sourcePath.isEmpty() ? QFileInfo(m_mesh.sourcePath).absolutePath() : QString();
+            const QString picked = QFileDialog::getOpenFileName(this, tr("Select Cleaned Mesh (FBX / glTF)"), startDir,
+                tr("Cleaned Meshes (*.fbx *.gltf *.glb *.obj);;All Meshes (*.fbx *.gltf *.glb *.obj *.nif);;All Files (*.*)"));
+            if (picked.isEmpty()) return;
+            QString err;
+            PreviewMesh loaded = PreviewMeshes::loadStaticMesh(picked, &err);
+            if (!loaded.isValid()) {
+                QMessageBox::warning(this, tr("Mesh Load Failed"), err.isEmpty() ? tr("Could not load mesh.") : err);
+                return;
+            }
+            m_mesh = std::move(loaded);
+            m_meshPathEdit->setText(QFileInfo(m_mesh.sourcePath).fileName());
+            m_meshPathEdit->setToolTip(QDir::toNativeSeparators(m_mesh.sourcePath));
+            updateModeUi();
+            m_rebakeTimer->start();
+        });
         root->addWidget(btns);
 
-        // Geometry-dependent controls trigger a debounced rebake of the 512px preview field;
-        // Strength / Cavity / Split update instantaneously from the cached field!
         m_rebakeTimer = new QTimer(this);
         m_rebakeTimer->setSingleShot(true);
         m_rebakeTimer->setInterval(40);
         connect(m_rebakeTimer, &QTimer::timeout, this, [this] { rebakePreviewField(); });
 
         auto scheduleRebake = [this] { m_rebakeTimer->start(); };
+        connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+            updateModeUi();
+            m_rebakeTimer->start();
+        });
         connect(m_radiusEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
         connect(m_fadeEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
         connect(m_slicesEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
         connect(m_directXCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
         connect(m_tileableCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
+        connect(m_worldRadiusCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
+        connect(m_insideCornersCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
 
         connect(m_strengthEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshPreviewImage(); });
         connect(m_cavityEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshPreviewImage(); });
         connect(m_splitCheck, &QCheckBox::toggled, this, [this](bool) { refreshPreviewImage(); });
 
+        updateModeUi();
         rebakePreviewField();
     }
 
     QString savedPath() const { return m_savedPath; }
 
 private:
+    void updateModeUi()
+    {
+        const bool meshMode = m_modeCombo->currentData().toBool();
+        m_meshLabel->setVisible(meshMode);
+        m_meshRowWidget->setVisible(meshMode);
+        m_worldRadiusCheck->setVisible(meshMode);
+        m_insideCornersCheck->setVisible(meshMode);
+        m_tileableCheck->setVisible(!meshMode);
+
+        if (!meshMode) {
+            m_warningLabel->setVisible(false);
+        } else if (!m_mesh.isValid() || m_mesh.sourcePath.isEmpty()) {
+            m_warningLabel->setText(tr("No imported mesh loaded. Click Browse to load a cleaned FBX or glTF/GLB mesh (raw .nif geometry should be cleaned in Blender first)."));
+            m_warningLabel->setVisible(true);
+        } else if (m_mesh.sourcePath.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+            m_warningLabel->setText(tr("Warning: Raw .nif geometry often has split/uncleaned normals and topology. Clean up the mesh in Blender (or another 3D tool) and import as FBX or glTF/GLB for accurate Mesh-Normal Aware AO."));
+            m_warningLabel->setVisible(true);
+        } else {
+            m_warningLabel->setVisible(false);
+        }
+    }
+
     void syncParams()
     {
+        m_params.meshAware = m_modeCombo->currentData().toBool();
         m_params.radius = float(m_radiusEdit->value());
         m_params.strength = float(m_strengthEdit->value());
         m_params.cavity = float(m_cavityEdit->value());
@@ -561,13 +1066,18 @@ private:
         m_params.slices = int(std::lround(m_slicesEdit->value()));
         m_params.directX = m_directXCheck->isChecked();
         m_params.tileable = m_tileableCheck->isChecked();
+        m_params.worldRadius = m_worldRadiusCheck->isChecked();
+        m_params.insideCorners = m_insideCornersCheck->isChecked();
         m_params.sixteenBit = m_16bitCheck->isChecked();
     }
 
     void rebakePreviewField()
     {
         syncParams();
-        m_previewField = bakeOcclusionField(m_previewNormal, m_params, m_previewScale);
+        const bool useMesh = m_params.meshAware && m_mesh.isValid() && !m_mesh.sourcePath.isEmpty();
+        m_previewField = useMesh
+            ? bakeMeshAwareField(m_previewNormal, m_mesh, m_params, m_previewScale)
+            : bakeOcclusionField(m_previewNormal, m_params, m_previewScale);
         refreshPreviewImage();
     }
 
@@ -599,9 +1109,18 @@ private:
             QMessageBox::warning(this, tr("Missing Output Path"), tr("Choose a destination .png file path."));
             return;
         }
+        const bool useMesh = m_params.meshAware && m_mesh.isValid() && !m_mesh.sourcePath.isEmpty();
+        if (useMesh && m_mesh.sourcePath.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+            if (QMessageBox::warning(this, tr("Uncleaned .nif Geometry"),
+                    tr("The selected mesh is a raw .nif file. For accurate Mesh-Normal Aware AO, clean up the mesh in Blender and import it as FBX or glTF/GLB.\n\nContinue baking with this .nif anyway?"),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                return;
+        }
         QDir().mkpath(QFileInfo(outPath).absolutePath());
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const BakedField fullField = bakeOcclusionField(m_fullNormal, m_params, 1.0f);
+        const BakedField fullField = useMesh
+            ? bakeMeshAwareField(m_fullNormal, m_mesh, m_params, 1.0f)
+            : bakeOcclusionField(m_fullNormal, m_params, 1.0f);
         const QImage fullAo = applyStrengthToImage(fullField, m_params.strength, m_params.cavity, m_params.sixteenBit);
         const bool ok = !fullAo.isNull() && fullAo.save(outPath, "PNG", 90);
         QApplication::restoreOverrideCursor();
@@ -616,6 +1135,7 @@ private:
 
     QImage m_fullNormal;
     QImage m_previewNormal;
+    PreviewMesh m_mesh;
     float m_previewScale = 1.0f;
     BakedField m_previewField;
     Params m_params;
@@ -623,6 +1143,10 @@ private:
 
     QLabel* m_previewLabel = nullptr;
     QCheckBox* m_splitCheck = nullptr;
+    QComboBox* m_modeCombo = nullptr;
+    QLabel* m_meshLabel = nullptr;
+    QWidget* m_meshRowWidget = nullptr;
+    QLineEdit* m_meshPathEdit = nullptr;
     DragNumericEdit* m_radiusEdit = nullptr;
     DragNumericEdit* m_strengthEdit = nullptr;
     DragNumericEdit* m_cavityEdit = nullptr;
@@ -630,7 +1154,10 @@ private:
     DragNumericEdit* m_slicesEdit = nullptr;
     QCheckBox* m_directXCheck = nullptr;
     QCheckBox* m_tileableCheck = nullptr;
+    QCheckBox* m_worldRadiusCheck = nullptr;
+    QCheckBox* m_insideCornersCheck = nullptr;
     QCheckBox* m_16bitCheck = nullptr;
+    QLabel* m_warningLabel = nullptr;
     QLineEdit* m_outputEdit = nullptr;
     QTimer* m_rebakeTimer = nullptr;
 };

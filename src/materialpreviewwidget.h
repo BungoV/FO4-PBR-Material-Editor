@@ -678,6 +678,7 @@ public:
     QLabel* previewTitleLabel() const { return m_title; }
     QTabWidget* previewTabsWidget() const { return m_previewTabs; }
     QSplitter* previewSplitter() const { return m_previewSplitter; }
+    const PreviewMesh& activeMesh() const { return m_materialCanvas->mesh(); }
     QWidget* detachInspectorPanel();
     void attachInspectorPanel(QWidget* panel, bool abovePreview = false);
 

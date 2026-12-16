@@ -832,7 +832,8 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     const bool defFlip = nrmSlot.values.value(QStringLiteral("texSettings_geometry_normal")).toObject()
                         .value(QStringLiteral("flipGreen")).toBool(false);
 
-                    NormalToAo::NormalToAoDialog dlg(nrmImg, defOut, defFlip, this);
+                    const PreviewMesh activeMesh = m_preview ? m_preview->activeMesh() : PreviewMesh();
+                    NormalToAo::NormalToAoDialog dlg(nrmImg, defOut, defFlip, activeMesh, this);
                     if (dlg.exec() != QDialog::Accepted || dlg.savedPath().isEmpty()) return;
 
                     const QString aoAuthored = TextureImage::authoredPathForFile(dlg.savedPath(), m_textureRoot);
