@@ -1907,16 +1907,28 @@ void MainWindow::buildWindow()
                 t.colIdx = c;
                 t.targetPanel = hitPanel;
                 if (sp.x() < r.left() + sideW) {
+                    const int curCol = m_splitter->indexOf(draggedPanel);
+                    if (curCol >= 0 && (curCol == c - 1 || curCol == c)) return DropTarget{};
                     t.zone = DropZone::Left;
                     t.visualRect = QRect(colR.left(), colR.top(), std::max(44, colR.width() / 3), colR.height());
                 } else if (sp.x() > r.right() - sideW) {
+                    const int curCol = m_splitter->indexOf(draggedPanel);
+                    if (curCol >= 0 && (curCol == c + 1 || curCol == c)) return DropTarget{};
                     t.zone = DropZone::Right;
                     const int w = std::max(44, colR.width() / 3);
                     t.visualRect = QRect(colR.right() - w, colR.top(), w, colR.height());
                 } else if (sp.y() < r.center().y()) {
+                    if (auto* pSplit = qobject_cast<QSplitter*>(hitPanel->parentWidget());
+                        pSplit && pSplit == draggedPanel->parentWidget() && pSplit->orientation() == Qt::Vertical) {
+                        if (pSplit->indexOf(draggedPanel) == pSplit->indexOf(hitPanel) - 1) return DropTarget{};
+                    }
                     t.zone = DropZone::Above;
                     t.visualRect = QRect(r.left(), r.top(), r.width(), std::max(44, r.height() / 2));
                 } else {
+                    if (auto* pSplit = qobject_cast<QSplitter*>(hitPanel->parentWidget());
+                        pSplit && pSplit == draggedPanel->parentWidget() && pSplit->orientation() == Qt::Vertical) {
+                        if (pSplit->indexOf(draggedPanel) == pSplit->indexOf(hitPanel) + 1) return DropTarget{};
+                    }
                     t.zone = DropZone::Below;
                     t.visualRect = QRect(r.left(), r.center().y(), r.width(), std::max(44, r.height() / 2));
                 }
