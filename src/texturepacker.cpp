@@ -328,6 +328,10 @@ const QHash<QString, QString>& canonicalParameterTokens()
         {QStringLiteral("surface_state_mask_2"), QStringLiteral("ssm2")},
         {QStringLiteral("surface_state_mask_3"), QStringLiteral("ssm3")},
         {QStringLiteral("surface_state_mask_4"), QStringLiteral("ssm4")},
+        {QStringLiteral("foliage_sway"), QStringLiteral("fsw")},
+        {QStringLiteral("foliage_branch"), QStringLiteral("fbr")},
+        {QStringLiteral("foliage_flutter"), QStringLiteral("ffl")},
+        {QStringLiteral("foliage_phase"), QStringLiteral("fph")},
         {QStringLiteral("layer_coverage"), QStringLiteral("lc")},
     };
     return kTokens;
@@ -1688,6 +1692,21 @@ QVector<PackInput> extractInputsFromDocument(const Pbr::MaterialDocument& doc,
         const auto dyn = inspectSlot(QStringLiteral("primaryDynamicNormal"), w, h, resolved);
         if (dyn.enabled)
             appendChannelInput(dyn, resolved, w, h, QStringLiteral("swapR"), QStringLiteral("dynamic_normal"), QStringLiteral("rg"), 2, false, true);
+    }
+    // Foliage Wind Animation masks (Sway / Branch / Flutter / Phase)
+    {
+        int w = 0, h = 0; QString resolved;
+        const auto fa = inspectSlot(QStringLiteral("primaryFoliageAnim"), w, h, resolved);
+        if (fa.enabled) {
+            if (isSampled(fa, QStringLiteral("foliage_sway_override"), true))
+                appendChannelInput(fa, resolved, w, h, QStringLiteral("swapR"), QStringLiteral("foliage_sway"), QStringLiteral("r"), 1, false, false);
+            if (isSampled(fa, QStringLiteral("foliage_branch_override"), true))
+                appendChannelInput(fa, resolved, w, h, QStringLiteral("swapG"), QStringLiteral("foliage_branch"), QStringLiteral("g"), 1, false, false);
+            if (isSampled(fa, QStringLiteral("foliage_flutter_override"), true))
+                appendChannelInput(fa, resolved, w, h, QStringLiteral("swapB"), QStringLiteral("foliage_flutter"), QStringLiteral("b"), 1, false, false);
+            if (isSampled(fa, QStringLiteral("foliage_phase_override"), true))
+                appendChannelInput(fa, resolved, w, h, QStringLiteral("swapA"), QStringLiteral("foliage_phase"), QStringLiteral("a"), 1, false, false);
+        }
     }
     // User-defined Custom Texture inputs (primaryCustom_<name>)
     {

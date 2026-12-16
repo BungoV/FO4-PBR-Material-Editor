@@ -511,6 +511,9 @@ PbrPreviewGL::PbrPreviewGL(QWidget* parent) : QWidget(parent)
             m_wobbleVelocity += (-(omega * omega) * m_wobble - 2.0f * m_wobbleDamping * omega * m_wobbleVelocity) * step;
             m_wobble += m_wobbleVelocity * step;
         }
+        if (m_windSimEnabled && dt > 0.0) {
+            applyWindAnimation(m_previewTime);
+        }
         m_lastTickMs = now;
         update();
     });
@@ -740,8 +743,55 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     const bool gradientAnimated=gradient.enabled&&gradient.values.value(QStringLiteral("particle_gradient_driver")).toString(QStringLiteral("Particle Age"))!=QStringLiteral("Constant");
     const auto tintSlot=document.textureSlot(set, prefix+QStringLiteral("TintMask"));
     const bool tintAnimated=tintSlot.enabled&&tintAnimationMode(tintSlot.values)!=0&&tintAnimateMask(tintSlot.values)!=0;
+    // Foliage wind weights (UV0 primaryFoliageAnim: R=sway, G=branch, B=flutter, A=phase)
+    {
+        const auto foliageSlot = document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryFoliageAnim"));
+        const QJsonObject& fv = foliageSlot.values;
+        const bool hasBase = !foliageSlot.path.trimmed().isEmpty();
+        auto hasSwap = [&](const char* key) {
+            return hasBase || !fv.value(QLatin1String(key)).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+        };
+        m_foliageHasSwayTex = foliageSlot.enabled && hasSwap("swapR");
+        m_foliageHasBranchTex = foliageSlot.enabled && hasSwap("swapG");
+        m_foliageHasFlutterTex = foliageSlot.enabled && hasSwap("swapB");
+        m_foliageHasPhaseTex = foliageSlot.enabled && hasSwap("swapA");
+        m_foliageSwayActive = foliageSlot.enabled && fv.value(QStringLiteral("foliage_sway_enabled")).toBool(m_foliageHasSwayTex);
+        m_foliageBranchActive = foliageSlot.enabled && fv.value(QStringLiteral("foliage_branch_enabled")).toBool(m_foliageHasBranchTex);
+        m_foliageFlutterActive = foliageSlot.enabled && fv.value(QStringLiteral("foliage_flutter_enabled")).toBool(m_foliageHasFlutterTex);
+        m_foliagePhaseActive = foliageSlot.enabled && fv.value(QStringLiteral("foliage_phase_enabled")).toBool(m_foliageHasPhaseTex);
+        m_foliageSwayConst = numberValue(fv, QStringLiteral("foliage_sway"), 0.0f);
+        m_foliageBranchConst = numberValue(fv, QStringLiteral("foliage_branch"), 0.0f);
+        m_foliageFlutterConst = numberValue(fv, QStringLiteral("foliage_flutter"), 0.0f);
+        m_foliagePhaseConst = numberValue(fv, QStringLiteral("foliage_phase"), 0.0f);
+        if (m_foliageHasSwayTex || m_foliageHasBranchTex || m_foliageHasFlutterTex || m_foliageHasPhaseTex) {
+            QImage raw = loadTexture(foliageSlot, textureRoot);
+            if (!raw.isNull()) {
+                if (raw.width() > 256 || raw.height() > 256)
+                    raw = raw.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                m_foliageWeightsImg = (raw.format() == QImage::Format_RGBA8888) ? raw : raw.convertToFormat(QImage::Format_RGBA8888);
+            } else {
+                m_foliageWeightsImg = QImage();
+            }
+        } else {
+            m_foliageWeightsImg = QImage();
+        }
+        const QJsonObject vegMotion = document.settingGroup(QStringLiteral("Vegetation/Motion"));
+        const QJsonObject vegProfile = document.settingGroup(QStringLiteral("Vegetation/Profile"));
+        m_vegSwayAmount = float(vegMotion.value(QStringLiteral("swayAmount")).toDouble(0.0));
+        m_vegSwaySpeed = float(vegMotion.value(QStringLiteral("swaySpeed")).toDouble(1.0));
+        m_vegBranchAmount = float(vegMotion.value(QStringLiteral("branchAmount")).toDouble(0.0));
+        m_vegFlutterAmount = float(vegMotion.value(QStringLiteral("flutterAmount")).toDouble(0.0));
+        m_vegFlutterSpeed = float(vegMotion.value(QStringLiteral("flutterSpeed")).toDouble(2.0));
+        m_vegGustStrength = float(vegMotion.value(QStringLiteral("gustStrength")).toDouble(0.35));
+        m_vegTurbulence = float(vegMotion.value(QStringLiteral("turbulence")).toDouble(0.25));
+        m_vegDirectionDeg = float(vegProfile.value(QStringLiteral("direction")).toDouble(0.0));
+        m_vegStrength = float(vegProfile.value(QStringLiteral("strength")).toDouble(1.0));
+        m_vegTimeScale = float(vegProfile.value(QStringLiteral("timeScale")).toDouble(1.0));
+        m_vegGustFreq = float(vegProfile.value(QStringLiteral("gustFrequency")).toDouble(0.35));
+        m_vegGustPhase = float(vegProfile.value(QStringLiteral("gustPhase")).toDouble(0.0));
+    }
     const bool animated = !m_uvAnimation0.isNull() || !m_uvAnimation1.isNull() || !m_uvAnimation2.isNull() || dynamicDriven || gradientAnimated || tintAnimated
-        || m_particleActive || m_liquidEnabled || oscillating
+        || m_particleActive || m_liquidEnabled || oscillating || m_windSimEnabled
         || document.shaderMode()==Pbr::ShaderMode::WaterSurface;
     if (animated) { m_lastTickMs = m_previewClock.elapsed(); m_animationTimer->start(); } else m_animationTimer->stop();
     m_mirrorPrimaryUv = document.setting(QStringLiteral("UV1"), QStringLiteral("mirrorPrimary"), false).toBool();
@@ -1306,21 +1356,138 @@ void PbrPreviewGL::setMaterial(const Pbr::MaterialDocument& document, const QStr
     m_planeAspect = newPlaneAspect;
     if(m_displacementTessellation!=displacementTessellation || aspectChanged){
         m_displacementTessellation=displacementTessellation;
-        if(m_shape==Shape::Plane){m_mesh=m_displacementTessellation?PreviewMeshes::planeGrid(m_planeOrientation,64,m_planeAspect):PreviewMeshes::plane(m_planeOrientation,m_planeTwoSided,m_planeAspect);m_meshDirty=true;m_vkMeshDirty=true;}
+        if(m_shape==Shape::Plane){
+            const int subs = m_displacementTessellation ? std::max(64, m_planeSubdivisions) : m_planeSubdivisions;
+            setBaseMesh(subs > 1 ? PreviewMeshes::planeGrid(m_planeOrientation, subs, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect));
+        }
+    } else if (m_windSimEnabled) {
+        applyWindAnimation(m_previewTime);
     }
     m_texturesDirty = true; update();
+}
+
+void PbrPreviewGL::setBaseMesh(PreviewMesh mesh)
+{
+    m_baseMesh = std::move(mesh);
+    m_baseMinY = 1e9f;
+    m_baseMaxY = -1e9f;
+    for (const PreviewVertex& v : m_baseMesh.vertices) {
+        m_baseMinY = std::min(m_baseMinY, v.position.y());
+        m_baseMaxY = std::max(m_baseMaxY, v.position.y());
+    }
+    if (m_baseMinY > m_baseMaxY) { m_baseMinY = -1.0f; m_baseMaxY = 1.0f; }
+    m_mesh = m_baseMesh;
+    m_meshDirty = true;
+    m_vkMeshDirty = true;
+    m_bvhDirty = true;
+    m_accumSamples = 0;
+    if (m_windSimEnabled) applyWindAnimation(m_previewTime);
+}
+
+void PbrPreviewGL::applyWindAnimation(double timeSec)
+{
+    if (!m_baseMesh.isValid()) return;
+    if (m_mesh.vertices.size() != m_baseMesh.vertices.size()) m_mesh = m_baseMesh;
+
+    const float strength = std::max(0.0f, m_vegStrength * m_windSimStrength);
+    if (strength <= 1e-5f) {
+        m_mesh.vertices = m_baseMesh.vertices;
+        m_meshDirty = true; m_vkMeshDirty = true; m_bvhDirty = true; m_accumSamples = 0;
+        return;
+    }
+
+    const float t = float(timeSec) * std::max(0.0f, m_vegTimeScale);
+    const float dirRad = (m_vegDirectionDeg + m_windSimDirectionDeg) * 0.01745329252f;
+    const float wx = std::cos(dirRad), wz = std::sin(dirRad);
+    const float tx = -wz, tz = wx;
+
+    const bool anyDocMotion = (m_vegSwayAmount > 1e-4f) || (m_vegBranchAmount > 1e-4f) || (m_vegFlutterAmount > 1e-4f);
+    const float scale = std::max(0.25f, m_baseMesh.radius) * 0.22f * strength;
+    const float swayAmp = (anyDocMotion ? m_vegSwayAmount : 0.35f) * scale;
+    const float branchAmp = (anyDocMotion ? m_vegBranchAmount : 0.14f) * scale;
+    const float flutterAmp = (anyDocMotion ? m_vegFlutterAmount : 0.08f) * scale;
+    const float swaySpeed = std::max(0.05f, m_vegSwaySpeed);
+    const float flutterSpeed = std::max(0.1f, m_vegFlutterSpeed);
+    const float gustWave = 0.5f + 0.5f * std::sin(t * m_vegGustFreq * 6.2831853f + m_vegGustPhase)
+                         * std::cos(t * m_vegGustFreq * 4.5867253f + 1.1f);
+    const float gust = 1.0f + m_vegGustStrength * gustWave;
+    const float invH = 1.0f / std::max(m_baseMaxY - m_baseMinY, 1e-4f);
+
+    const bool hasImg = !m_foliageWeightsImg.isNull() && m_foliageWeightsImg.width() > 0 && m_foliageWeightsImg.height() > 0;
+    const int imgW = hasImg ? m_foliageWeightsImg.width() : 0;
+    const int imgH = hasImg ? m_foliageWeightsImg.height() : 0;
+    const uchar* imgBits = hasImg ? m_foliageWeightsImg.constBits() : nullptr;
+    const int imgStride = hasImg ? m_foliageWeightsImg.bytesPerLine() : 0;
+
+    const int nVerts = m_baseMesh.vertices.size();
+    const PreviewVertex* src = m_baseMesh.vertices.constData();
+    PreviewVertex* dst = m_mesh.vertices.data();
+
+    for (int i = 0; i < nVerts; ++i) {
+        const QVector3D& p = src[i].position;
+        const QVector3D& n = src[i].normal;
+        const float h = std::clamp((p.y() - m_baseMinY) * invH, 0.0f, 1.0f);
+
+        float wSway = m_foliageSwayActive ? m_foliageSwayConst : (h * h);
+        float wBranch = m_foliageBranchActive ? m_foliageBranchConst : (h * 0.65f);
+        float wFlutter = m_foliageFlutterActive ? m_foliageFlutterConst : h;
+        float phase = m_foliagePhaseConst;
+
+        if (hasImg) {
+            float u = src[i].uv0.x() - std::floor(src[i].uv0.x());
+            float v = src[i].uv0.y() - std::floor(src[i].uv0.y());
+            const int px = std::clamp(int(u * float(imgW)), 0, imgW - 1);
+            const int py = std::clamp(int(v * float(imgH)), 0, imgH - 1);
+            const uchar* texel = imgBits + py * imgStride + px * 4;
+            if (m_foliageHasSwayTex) wSway = texel[0] * (1.0f / 255.0f);
+            if (m_foliageHasBranchTex) wBranch = texel[1] * (1.0f / 255.0f);
+            if (m_foliageHasFlutterTex) wFlutter = texel[2] * (1.0f / 255.0f);
+            if (m_foliageHasPhaseTex) phase = texel[3] * (1.0f / 255.0f);
+        }
+
+        const float phaseRad = phase * 6.2831853f;
+        const float spatial = (p.x() * 0.55f + p.z() * 0.55f);
+
+        // 1. Primary trunk / canopy sway + gust lean + cross-wind turbulence
+        const float swayPrimary = std::sin(t * swaySpeed * 1.45f + spatial) * 0.65f
+                                + std::sin(t * swaySpeed * 0.67f + 0.7f) * 0.35f;
+        const float swayDisp = (swayPrimary + 0.30f * gust) * gust * swayAmp * wSway;
+        const float turbDisp = std::sin(t * swaySpeed * 1.93f + spatial * 1.7f + 1.4f) * m_vegTurbulence * swayAmp * wSway * 0.5f;
+
+        // 2. Secondary branch / frond bend with slight vertical droop
+        const float branchWave = std::sin(t * swaySpeed * 2.75f + phaseRad + p.y() * 1.35f);
+        const float branchDisp = branchWave * gust * branchAmp * wBranch;
+
+        // 3. High-frequency leaf-edge flutter along surface normal
+        const float flutterWave = std::sin(t * flutterSpeed * 6.4f + phaseRad * 3.0f + (p.x() + p.y() + p.z()) * 4.5f) * 0.7f
+                                + std::cos(t * flutterSpeed * 9.7f + phaseRad * 5.0f - p.y() * 3.2f) * 0.3f;
+        const float flutterDisp = flutterWave * gust * flutterAmp * wFlutter;
+
+        const float dx = wx * (swayDisp + branchDisp * 0.65f) + tx * (turbDisp + branchDisp * 0.45f) + n.x() * flutterDisp;
+        const float dy = -std::abs(branchDisp) * 0.32f - std::abs(swayDisp) * 0.12f + n.y() * flutterDisp;
+        const float dz = wz * (swayDisp + branchDisp * 0.65f) + tz * (turbDisp + branchDisp * 0.45f) + n.z() * flutterDisp;
+
+        dst[i].position = QVector3D(p.x() + dx, p.y() + dy, p.z() + dz);
+    }
+
+    m_meshDirty = true;
+    m_vkMeshDirty = true;
+    m_bvhDirty = true;
+    m_accumSamples = 0;
 }
 
 void PbrPreviewGL::setShape(Shape shape)
 {
     m_shape = shape;
-    if (shape == Shape::Plane) m_mesh = m_displacementTessellation
-        ? PreviewMeshes::planeGrid(m_planeOrientation, 64, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect);
-    else if (shape == Shape::Cube) m_mesh = PreviewMeshes::cube();
-    else if (shape == Shape::BeveledCube) m_mesh = PreviewMeshes::beveledCube(m_cubeBevel);
-    else if (shape == Shape::Sphere) m_mesh = PreviewMeshes::sphere();
+    if (shape == Shape::Plane) {
+        const int subs = m_displacementTessellation ? std::max(64, m_planeSubdivisions) : m_planeSubdivisions;
+        setBaseMesh(subs > 1 ? PreviewMeshes::planeGrid(m_planeOrientation, subs, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect));
+    }
+    else if (shape == Shape::Cube) setBaseMesh(PreviewMeshes::cube());
+    else if (shape == Shape::BeveledCube) setBaseMesh(PreviewMeshes::beveledCube(m_cubeBevel));
+    else if (shape == Shape::Sphere) setBaseMesh(PreviewMeshes::sphere());
     else if (!m_mesh.isValid()) return;
-    m_meshDirty = true; m_vkMeshDirty = true; m_submesh = 0; frameObject(); update();
+    m_submesh = 0; frameObject(); update();
 }
 
 void PbrPreviewGL::setCubeBevel(float bevel)
@@ -1329,9 +1496,7 @@ void PbrPreviewGL::setCubeBevel(float bevel)
     if (std::abs(clamped - m_cubeBevel) < 1e-5f) return;
     m_cubeBevel = clamped;
     if (m_shape == Shape::BeveledCube) {
-        m_mesh = PreviewMeshes::beveledCube(m_cubeBevel);
-        m_meshDirty = true;
-        m_vkMeshDirty = true;
+        setBaseMesh(PreviewMeshes::beveledCube(m_cubeBevel));
         update();
     }
 }
@@ -1342,11 +1507,51 @@ void PbrPreviewGL::setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, 
     if (m_shape == Shape::Plane) setShape(Shape::Plane);
 }
 
+void PbrPreviewGL::setPlaneSubdivisions(int subdivisions)
+{
+    const int clamped = std::clamp(subdivisions, 1, 64);
+    if (clamped == m_planeSubdivisions) return;
+    m_planeSubdivisions = clamped;
+    if (m_shape == Shape::Plane) {
+        const int subs = m_displacementTessellation ? std::max(64, m_planeSubdivisions) : m_planeSubdivisions;
+        setBaseMesh(subs > 1 ? PreviewMeshes::planeGrid(m_planeOrientation, subs, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect));
+        update();
+    }
+}
+
+void PbrPreviewGL::setFoliageWindSimulation(bool enabled, float strength, float directionDeg)
+{
+    const bool wasEnabled = m_windSimEnabled;
+    m_windSimEnabled = enabled;
+    m_windSimStrength = std::clamp(strength, 0.0f, 5.0f);
+    m_windSimDirectionDeg = std::clamp(directionDeg, -180.0f, 180.0f);
+    if (m_windSimEnabled) {
+        applyWindAnimation(m_previewTime);
+        if (!m_animationTimer->isActive()) {
+            m_lastTickMs = m_previewClock.elapsed();
+            m_animationTimer->start();
+        }
+    } else if (wasEnabled) {
+        if (m_baseMesh.isValid()) {
+            m_mesh = m_baseMesh;
+            m_meshDirty = true;
+            m_vkMeshDirty = true;
+            m_bvhDirty = true;
+            m_accumSamples = 0;
+        }
+        setMaterial(m_document, m_textureRoot);
+        return;
+    }
+    update();
+}
+
 bool PbrPreviewGL::loadCustomMesh(const QString& path, QString* error)
 {
     PreviewMesh imported = PreviewMeshes::loadStaticMesh(path, error);
     if (!imported.isValid()) return false;
-    m_mesh = std::move(imported); m_shape = Shape::Custom; m_meshDirty = true; m_vkMeshDirty = true; m_submesh = 0; m_hiddenSubmeshes.clear(); m_primarySelectedSubmesh = -1; m_secondarySelectedSubmeshes.clear(); m_outlineCacheKey.clear(); m_companions.clear(); m_companionsDirty = true;
+    m_shape = Shape::Custom;
+    setBaseMesh(std::move(imported));
+    m_submesh = 0; m_hiddenSubmeshes.clear(); m_primarySelectedSubmesh = -1; m_secondarySelectedSubmeshes.clear(); m_outlineCacheKey.clear(); m_companions.clear(); m_companionsDirty = true;
     frameObject(); update(); return true;
 }
 
@@ -1387,6 +1592,7 @@ void PbrPreviewGL::setTimeValue(double seconds)
 {
     m_previewTime=std::max(0.0,seconds);
     m_lastTickMs=m_previewClock.elapsed();
+    if (m_windSimEnabled) applyWindAnimation(m_previewTime);
     update();
 }
 
@@ -5380,6 +5586,10 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_planeOptions=new QWidget(scene);auto* planeRow=new QHBoxLayout(m_planeOptions);planeRow->setContentsMargins(0,0,0,0);planeRow->setSpacing(6);
     m_planeOrientation=new QComboBox(m_planeOptions);m_planeOrientation->addItems({tr("Facing Camera (XY)"),tr("Ground Plane (XZ)"),tr("Side Plane (YZ)")});planeRow->addWidget(m_planeOrientation,1);
     m_twoSided=new QCheckBox(tr("Two-sided"),m_planeOptions);m_twoSided->setChecked(true);planeRow->addWidget(m_twoSided);sceneForm->addRow(m_planeOptionsLabel,m_planeOptions);
+    m_planeSubdivisionsLabel=new QLabel(tr("Plane subdivisions"),scene);
+    m_planeSubdivisions=new DragNumericEdit(scene);m_planeSubdivisions->setRange(1,64);m_planeSubdivisions->setSingleStep(1);m_planeSubdivisions->setDecimals(0);m_planeSubdivisions->setDragSensitivity(0.25);m_planeSubdivisions->setValue(16);
+    m_planeSubdivisions->setToolTip(tr("Grid subdivisions on the Plane preview mesh (1 = single quad, 16-64 = smooth foliage wind bending & displacement)."));
+    sceneForm->addRow(m_planeSubdivisionsLabel,m_planeSubdivisions);
     m_uvSetLabel=new QLabel(tr("Material layers"),scene);
     m_uvSet=new QComboBox(scene);m_uvSet->setObjectName(QStringLiteral("PreviewMaterialLayers"));m_uvSet->addItems({tr("Primary Material (UV0)"),tr("Secondary Material (UV1)"),tr("Tertiary Material (UV2)"),tr("Combined Material (All Layers)")});m_uvSet->setToolTip(tr("Choose which authored material layer and mesh UV set to preview."));sceneForm->addRow(m_uvSetLabel,m_uvSet);
     m_uvTiling=new DragNumericEdit(scene);m_uvTiling->setRange(0.25,8.0);m_uvTiling->setSingleStep(0.25);m_uvTiling->setDecimals(2);m_uvTiling->setDragSensitivity(0.05);m_uvTiling->setValue(1.0);m_uvTiling->setSuffix(QStringLiteral("x"));
@@ -5472,12 +5682,37 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     });
     connect(timeValue,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double seconds){m_materialCanvas->setTimeValue(seconds);});
     connect(timeSpeed,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this,timePause](double scale){m_materialCanvas->setTimePlayback(timePause->isChecked(),float(scale));});
+
+    addHeading(sceneForm,tr("Foliage Wind Simulation"));
+    m_windSimEnabled=new QCheckBox(tr("Simulate wind"),scene);
+    m_windSimEnabled->setToolTip(tr("Deform the preview mesh in real time using the Foliage Sway, Branch Bend, Flutter, and Phase weight maps (or height gradient fallback)."));
+    m_windSimStrength=new DragNumericEdit(scene);m_windSimStrength->setRange(0.0,5.0);m_windSimStrength->setSingleStep(0.05);m_windSimStrength->setDecimals(2);m_windSimStrength->setDragSensitivity(0.02);m_windSimStrength->setValue(1.0);m_windSimStrength->setSuffix(QStringLiteral("x"));m_windSimStrength->setEnabled(false);
+    m_windSimStrength->setToolTip(tr("Preview wind strength multiplier."));
+    m_windSimDirection=new DragNumericEdit(scene);m_windSimDirection->setRange(-180.0,180.0);m_windSimDirection->setSingleStep(5.0);m_windSimDirection->setDecimals(0);m_windSimDirection->setDragSensitivity(0.5);m_windSimDirection->setValue(0.0);m_windSimDirection->setSuffix(tr("°"));m_windSimDirection->setEnabled(false);
+    m_windSimDirection->setToolTip(tr("Preview wind heading offset in degrees."));
+    sceneForm->addRow(QString(),m_windSimEnabled);
+    sceneForm->addRow(tr("Wind strength"),m_windSimStrength);
+    sceneForm->addRow(tr("Wind direction"),m_windSimDirection);
+    const auto applyWindSim=[this]{
+        const bool on = m_windSimEnabled->isChecked();
+        m_windSimStrength->setEnabled(on);
+        m_windSimDirection->setEnabled(on);
+        m_materialCanvas->setFoliageWindSimulation(on, float(m_windSimStrength->value()), float(m_windSimDirection->value()));
+        savePreviewSettings();
+    };
+    connect(m_windSimEnabled,&QCheckBox::toggled,this,[applyWindSim](bool){applyWindSim();});
+    connect(m_windSimStrength,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[applyWindSim](double){applyWindSim();});
+    connect(m_windSimDirection,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[applyWindSim](double){applyWindSim();});
     {
         // The model, its submeshes, the material layer and the landscape layer say WHAT is
         // previewed rather than how; a reset leaves them alone.
         TabResets r;r.label=tr("Scene");
         r.add(m_planeOrientation,[this]{m_planeOrientation->setCurrentIndex(0);});
         r.add(m_twoSided,[this]{m_twoSided->setChecked(true);});
+        r.add(m_planeSubdivisions,[this]{m_planeSubdivisions->setValue(16);});
+        r.add(m_windSimStrength,[this]{m_windSimStrength->setValue(1.0);});
+        r.add(m_windSimDirection,[this]{m_windSimDirection->setValue(0.0);});
+        r.add(m_windSimEnabled,[this]{m_windSimEnabled->setChecked(false);});
         r.add(m_uvTiling,[this]{m_uvTiling->setValue(1.0);});
         r.add(m_ground,[this]{m_ground->setChecked(true);});
         r.add(m_groundColor,[this]{m_groundColor->setColor(QColor(0x7f,0x7f,0x7f));});
@@ -5855,6 +6090,12 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     auto updatePlane=[this]{m_materialCanvas->setPlaneOptions(static_cast<PreviewMeshes::PlaneOrientation>(m_planeOrientation->currentIndex()),m_twoSided->isChecked());savePreviewSettings();};
     connect(m_planeOrientation,qOverload<int>(&QComboBox::currentIndexChanged),this,[updatePlane](int){updatePlane();});connect(m_twoSided,&QCheckBox::toggled,this,[updatePlane](bool){updatePlane();});
+    connect(m_planeSubdivisions,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){
+        m_materialCanvas->setPlaneSubdivisions(int(std::lround(v)));
+        m_referenceCanvas->setPlaneSubdivisions(int(std::lround(v)));
+        refreshMeshControls();
+        savePreviewSettings();
+    });
     connect(m_cubeBevel,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){
         m_materialCanvas->setCubeBevel(float(v));
         m_referenceCanvas->setCubeBevel(float(v));
@@ -6047,7 +6288,7 @@ void MaterialPreviewWidget::refreshMeshControls()
     rebuildSceneOutliner();
     const QString uvHint=mesh.hasUv1?tr("Uses the mesh's authored UV1 coordinates."):tr("This mesh has no distinct UV1 coordinates; UV1 mirrors UV0 for preview.");
     m_uvSet->setItemData(1,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(2,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(3,uvHint,Qt::ToolTipRole);
-    const bool showPlaneOptions=curShape==PbrPreviewGL::Shape::Plane;m_planeOptionsLabel->setVisible(showPlaneOptions);m_planeOptions->setVisible(showPlaneOptions);
+    const bool showPlaneOptions=curShape==PbrPreviewGL::Shape::Plane;m_planeOptionsLabel->setVisible(showPlaneOptions);m_planeOptions->setVisible(showPlaneOptions);m_planeSubdivisionsLabel->setVisible(showPlaneOptions);m_planeSubdivisions->setVisible(showPlaneOptions);
     const bool showBevelOptions=curShape==PbrPreviewGL::Shape::BeveledCube;m_cubeBevelLabel->setVisible(showBevelOptions);m_cubeBevel->setVisible(showBevelOptions);
     QString status=mesh.sourcePath.isEmpty()?tr("Built-in mesh: %1 vertices, %2 triangles.").arg(mesh.vertices.size()).arg(mesh.indices.size()/3):mesh.diagnostics.join(QStringLiteral(" "));
     m_shape->setToolTip(status);m_importStatus->setText(status);m_importStatus->setToolTip(mesh.sourcePath);m_importStatus->setVisible(curShape==PbrPreviewGL::Shape::Custom);m_materialCanvas->setSubmesh(m_submesh->currentIndex(),m_allSubmeshes->isChecked());
@@ -6727,6 +6968,25 @@ void MaterialPreviewWidget::loadPreviewSettings()
         m_referenceCanvas->setCubeBevel(float(m_cubeBevel->value()));
     }
     m_planeOrientation->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/planeOrientation"),0).toInt(),0,2));m_twoSided->setChecked(s.value(QStringLiteral("Preview/twoSided"),true).toBool());
+    {
+        QSignalBlocker sb(m_planeSubdivisions);
+        const int subs = std::clamp(s.value(QStringLiteral("Preview/planeSubdivisions"), 16).toInt(), 1, 64);
+        m_planeSubdivisions->setValue(subs);
+        m_materialCanvas->setPlaneSubdivisions(subs);
+        m_referenceCanvas->setPlaneSubdivisions(subs);
+    }
+    {
+        QSignalBlocker we(m_windSimEnabled), ws(m_windSimStrength), wd(m_windSimDirection);
+        const bool windOn = s.value(QStringLiteral("Preview/windSimEnabled"), false).toBool();
+        const double windStr = std::clamp(s.value(QStringLiteral("Preview/windSimStrength"), 1.0).toDouble(), 0.0, 5.0);
+        const double windDir = std::clamp(s.value(QStringLiteral("Preview/windSimDirection"), 0.0).toDouble(), -180.0, 180.0);
+        m_windSimEnabled->setChecked(windOn);
+        m_windSimStrength->setValue(windStr);
+        m_windSimDirection->setValue(windDir);
+        m_windSimStrength->setEnabled(windOn);
+        m_windSimDirection->setEnabled(windOn);
+        m_materialCanvas->setFoliageWindSimulation(windOn, float(windStr), float(windDir));
+    }
     m_projection->setCurrentIndex(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convProjection")
         :QStringLiteral("Preview/projection"),0).toInt(),0,1));m_background->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/background"),0).toInt(),0,4));const int debugIndex=m_debug->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),0).toInt(),0,24));m_debug->setCurrentIndex(debugIndex>=0?debugIndex:0);
     m_ground->setChecked(s.value(QStringLiteral("Preview/ground"),true).toBool());
@@ -6877,6 +7137,10 @@ void MaterialPreviewWidget::writePreviewSettingsNow() const
     s.setValue(QStringLiteral("Preview/rimIntensity"),m_rimIntensity->value());
     s.setValue(QStringLiteral("Preview/rimColor"),m_rimColor->color().name());
     s.setValue(QStringLiteral("Preview/rimYaw"),m_rimYaw->value());
+    s.setValue(QStringLiteral("Preview/planeSubdivisions"),int(std::lround(m_planeSubdivisions->value())));
+    s.setValue(QStringLiteral("Preview/windSimEnabled"),m_windSimEnabled->isChecked());
+    s.setValue(QStringLiteral("Preview/windSimStrength"),m_windSimStrength->value());
+    s.setValue(QStringLiteral("Preview/windSimDirection"),m_windSimDirection->value());
     s.setValue(QStringLiteral("Preview/rimPitch"),m_rimPitch->value());
 }
 

@@ -117,6 +117,8 @@ public:
     void setCubeBevel(float bevel);
     void setSyncTextureLoading(bool sync) { m_syncTextureLoading = sync; }
     void setPlaneOptions(PreviewMeshes::PlaneOrientation orientation, bool twoSided);
+    void setPlaneSubdivisions(int subdivisions);
+    void setFoliageWindSimulation(bool enabled, float strength, float directionDeg);
     bool loadCustomMesh(const QString& path, QString* error = nullptr);
     const PreviewMesh& mesh() const { return m_mesh; }
     void setUvSet(int uvSet);
@@ -372,12 +374,27 @@ private:
     Pbr::MaterialDocument m_document;
     QString m_textureRoot;
     PreviewMesh m_mesh;
+    PreviewMesh m_baseMesh;
+    float m_baseMinY = -1.0f, m_baseMaxY = 1.0f;
+    void setBaseMesh(PreviewMesh mesh);
+    void applyWindAnimation(double timeSec);
     Shape m_shape = Shape::Plane;
     float m_cubeBevel = 0.12f;
     PreviewMeshes::PlaneOrientation m_planeOrientation = PreviewMeshes::PlaneOrientation::XY;
     bool m_planeTwoSided = true;
+    int m_planeSubdivisions = 16;
     float m_planeAspect = 1.0f;
     bool m_displacementTessellation = false;
+    bool m_windSimEnabled = false;
+    float m_windSimStrength = 1.0f;
+    float m_windSimDirectionDeg = 0.0f;
+    QImage m_foliageWeightsImg;
+    bool m_foliageHasSwayTex = false, m_foliageHasBranchTex = false, m_foliageHasFlutterTex = false, m_foliageHasPhaseTex = false;
+    bool m_foliageSwayActive = false, m_foliageBranchActive = false, m_foliageFlutterActive = false, m_foliagePhaseActive = false;
+    float m_foliageSwayConst = 0.0f, m_foliageBranchConst = 0.0f, m_foliageFlutterConst = 0.0f, m_foliagePhaseConst = 0.0f;
+    float m_vegSwayAmount = 0.0f, m_vegSwaySpeed = 1.0f, m_vegBranchAmount = 0.0f, m_vegFlutterAmount = 0.0f;
+    float m_vegFlutterSpeed = 2.0f, m_vegGustStrength = 0.35f, m_vegTurbulence = 0.25f;
+    float m_vegDirectionDeg = 0.0f, m_vegStrength = 1.0f, m_vegTimeScale = 1.0f, m_vegGustFreq = 0.35f, m_vegGustPhase = 0.0f;
     int m_uvSet = 0;
     int m_landscapeLayer = 0;
     int m_submesh = 0;
@@ -724,6 +741,11 @@ private:
     QWidget* m_planeOptions = nullptr;
     QComboBox* m_planeOrientation = nullptr;
     QCheckBox* m_twoSided = nullptr;
+    QLabel* m_planeSubdivisionsLabel = nullptr;
+    DragNumericEdit* m_planeSubdivisions = nullptr;
+    QCheckBox* m_windSimEnabled = nullptr;
+    DragNumericEdit* m_windSimStrength = nullptr;
+    DragNumericEdit* m_windSimDirection = nullptr;
     QPushButton* m_loadMesh = nullptr;
     QComboBox* m_submesh = nullptr;
     QWidget* m_submeshOptions = nullptr;

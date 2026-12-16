@@ -3424,7 +3424,8 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         registerPage(QStringLiteral("Material"), [this] { return createMaterialPage(); });
 
     const bool all = mode == Pbr::ShaderMode::AllFeatures;
-    if (all) registerPage(QStringLiteral("Vegetation"), [this] { return createVegetationPage(); });
+    const bool hasFoliageAnim = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryFoliageAnim")).enabled;
+    if (all || hasFoliageAnim) registerPage(QStringLiteral("Vegetation"), [this] { return createVegetationPage(); });
     if (mode == Pbr::ShaderMode::UnlitEffect || mode == Pbr::ShaderMode::SimpleLitEffect || mode == Pbr::ShaderMode::PhysicallyLitEffect || all)
         registerPage(QStringLiteral("Particles"), [this] { return createParticlesPage(); });
     if (landscape || all) registerPage(QStringLiteral("Landscape"), [this] { return createLandscapePage(); });

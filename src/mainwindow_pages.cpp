@@ -580,6 +580,15 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 sk("Distortion"), {}, {}, true, true, 0.0, 0.0, 2.0, 0.005, QStringLiteral("#8080FF"), false},
             {QStringLiteral("fresnel_rim_mask"), tr("Fresnel Rim"), tr("Linear mask for view-angle rim / center gradient effects"), QStringLiteral("RIM"), QColor(96, 134, 188),
                 sk("FresnelRim"), QStringLiteral("swapR"), QStringLiteral("fresnel_rim_mask_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            // Foliage Wind Animation (Source 2-style vertex-displacement weight masks -> packs into BC4/BC5/BC7)
+            {QStringLiteral("foliage_sway"), tr("Foliage Sway"), tr("Linear trunk/canopy wind sway weight [0..1]"), QStringLiteral("FSW"), QColor(98, 152, 92),
+                sk("FoliageAnim"), QStringLiteral("swapR"), QStringLiteral("foliage_sway_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("foliage_branch"), tr("Foliage Branch Bend"), tr("Linear secondary branch bend weight [0..1]"), QStringLiteral("FBR"), QColor(90, 142, 86),
+                sk("FoliageAnim"), QStringLiteral("swapG"), QStringLiteral("foliage_branch_override"), false, false, 0.5, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("foliage_flutter"), tr("Foliage Flutter"), tr("Linear high-frequency leaf/edge flutter weight [0..1]"), QStringLiteral("FFL"), QColor(108, 162, 98),
+                sk("FoliageAnim"), QStringLiteral("swapB"), QStringLiteral("foliage_flutter_override"), false, false, 1.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
+            {QStringLiteral("foliage_phase"), tr("Foliage Phase"), tr("Linear per-leaf/frond oscillation phase offset [0..1]"), QStringLiteral("FPH"), QColor(84, 134, 96),
+                sk("FoliageAnim"), QStringLiteral("swapA"), QStringLiteral("foliage_phase_override"), false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
             // Tint Masks 1..4 (individual scalar masks -> auto-packed into BC4/BC5/BC7)
             {QStringLiteral("tint_mask_1"), tr("Tint Mask 1"), tr("Linear tint mask channel 1 [0..1]"), QStringLiteral("TM1"), QColor(168, 92, 92),
                 sk("TintMask"), QStringLiteral("swapR"), {}, false, false, 0.0, 0.0, 1.0, 0.005, QStringLiteral("#FFFFFF"), false},
@@ -902,6 +911,23 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     : (ch == QLatin1String("3")) ? QStringLiteral("maskB") : QStringLiteral("maskA");
                 addSettingField(QStringLiteral("SurfaceResponse"),
                     textField(key.toUtf8().constData(), "State name", "", "Runtime state name (e.g. Blood, Frost, Dust) driven by this mask."));
+            } else if (pid == QLatin1String("foliage_sway") && !secondary && !tertiary) {
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("swayAmount", "Sway amount", 0.0, 0.0, 4.0, 0.01, "Whole-plant / canopy sway displacement amplitude."));
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("swaySpeed", "Sway speed", 1.0, 0.0, 10.0, 0.02, "Primary wind sway frequency multiplier."));
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("gustStrength", "Gust strength", 0.35, 0.0, 4.0, 0.01, "Low-frequency wind gust modulation strength."));
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("turbulence", "Turbulence", 0.25, 0.0, 4.0, 0.01, "Cross-wind directional turbulence."));
+            } else if (pid == QLatin1String("foliage_branch") && !secondary && !tertiary) {
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("branchAmount", "Branch bend", 0.0, 0.0, 4.0, 0.01, "Secondary limb and frond bending amplitude."));
+            } else if (pid == QLatin1String("foliage_flutter") && !secondary && !tertiary) {
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("flutterAmount", "Flutter amount", 0.0, 0.0, 4.0, 0.01, "High-frequency leaf-edge flutter displacement."));
+                addSettingField(QStringLiteral("Vegetation/Motion"),
+                    numberField("flutterSpeed", "Flutter speed", 2.0, 0.0, 20.0, 0.05, "Leaf-edge flutter frequency multiplier."));
             } else if (pid.startsWith(QLatin1String("custom_"))) {
                 const QString slotKey = card->spec().slotKey;
                 card->setRemovable(!isCompiledReadOnly());
@@ -982,6 +1008,14 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 {"_fresnel_rim_mask", "fresnel_rim_mask"},
                 {"_fresnel", "fresnel_rim_mask"},
                 {"_rim", "fresnel_rim_mask"},
+                {"_foliage_sway", "foliage_sway"},
+                {"_foliage_branch", "foliage_branch"},
+                {"_foliage_flutter", "foliage_flutter"},
+                {"_foliage_phase", "foliage_phase"},
+                {"_sway", "foliage_sway"},
+                {"_branch", "foliage_branch"},
+                {"_flutter", "foliage_flutter"},
+                {"_phase", "foliage_phase"},
                 {"_subsurface_thickness", "subsurface_thickness"},
                 {"_thin_film_thickness", "thin_film_thickness"},
                 {"_specular_roughness", "specular_roughness"},
