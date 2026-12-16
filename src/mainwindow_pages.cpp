@@ -213,6 +213,30 @@ QWidget* MainWindow::createGeometryGroupPage()
 QWidget* MainWindow::createMaterialInfoPage()
 {
     auto page = createPage(tr("Overview — %1").arg(Pbr::shaderModeName(m_document.shaderMode())), Pbr::shaderModeDescription(m_document.shaderMode()));
+    {
+        const QString legacySrc = m_document.setting(QStringLiteral("LegacySource"), QStringLiteral("file"), QString()).toString().trimmed();
+        if (!legacySrc.isEmpty()) {
+            auto* linkCard = new QFrame(page.page);
+            linkCard->setObjectName(QStringLiteral("Card"));
+            auto* lay = new QHBoxLayout(linkCard);
+            lay->setContentsMargins(10, 7, 10, 7);
+            lay->setSpacing(8);
+            auto* lbl = new QLabel(tr("Linked Legacy Source"), linkCard);
+            lbl->setObjectName(QStringLiteral("SectionTitle"));
+            lay->addWidget(lbl);
+            auto* pathEd = new QLineEdit(QDir::toNativeSeparators(legacySrc), linkCard);
+            pathEd->setReadOnly(true);
+            lay->addWidget(pathEd, 1);
+            auto* openBtn = new QPushButton(tr("Open Source"), linkCard);
+            openBtn->setToolTip(tr("Open the linked %1 in a tab.").arg(QFileInfo(legacySrc).fileName()));
+            connect(openBtn, &QPushButton::clicked, this, [this, legacySrc] {
+                if (QFileInfo::exists(legacySrc)) openLegacyBgsmTab(legacySrc);
+                else QMessageBox::warning(this, tr("Missing Legacy Source"), tr("Could not find:\n%1").arg(QDir::toNativeSeparators(legacySrc)));
+            });
+            lay->addWidget(openBtn);
+            page.content->addWidget(linkCard);
+        }
+    }
     if (m_document.shaderMode() == Pbr::ShaderMode::LandscapeSurface) {
         addInfoCard(page.content, tr("Landscape workflow"),
             tr("Author terrain resources entirely in Landscape. LAND weights choose LTEX/TXST layers; texture arrays supply base color, normal/height, and RMAOS. Primary and Secondary UV are intentionally hidden."));

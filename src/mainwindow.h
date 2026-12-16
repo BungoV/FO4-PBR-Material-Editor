@@ -182,6 +182,7 @@ private:
     void hideLegacyBgsmView();
     void compileLegacyMaterial(bool askOutputPath);
     void decompileLegacyMaterial();
+    void convertLegacySourceToPbr();
     std::shared_ptr<Bgsm::Material> m_activeLegacyMat;
     QString m_activeLegacyPath;
     QString m_activeLegacyTexRoot;
