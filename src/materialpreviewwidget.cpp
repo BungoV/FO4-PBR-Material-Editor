@@ -4874,12 +4874,10 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                         const int ix = opt.rect.left() + (opt.rect.width() - isz.width()) / 2;
                         opt.icon.paint(painter, QRect(ix, iy, isz.width(), isz.height()));
                     } else {
-                        if (isSelected) {
-                            painter->setRenderHint(QPainter::Antialiasing, true);
-                            painter->setBrush(Qt::NoBrush);
-                            painter->setPen(QPen(QColor(0x9a, 0xb2, 0xd8, 175), 0.95));
-                            painter->drawRoundedRect(QRectF(x + 0.75, iy + 0.75, isz.width() - 1.5, isz.height() - 1.5), 3.0, 3.0);
-                        }
+                        painter->setRenderHint(QPainter::Antialiasing, true);
+                        painter->setBrush(Qt::NoBrush);
+                        painter->setPen(QPen(QColor(0x9a, 0xb2, 0xd8, isSelected ? 175 : 130), 0.95));
+                        painter->drawRoundedRect(QRectF(x + 0.75, iy + 0.75, isz.width() - 1.5, isz.height() - 1.5), 3.0, 3.0);
                         opt.icon.paint(painter, QRect(x, iy, isz.width(), isz.height()));
                         x += isz.width() + 5;
                     }
