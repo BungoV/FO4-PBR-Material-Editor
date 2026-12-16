@@ -1781,28 +1781,34 @@ void MainWindow::buildWindow()
             if (ev->type() == QEvent::MouseButtonPress) {
                 auto* me = static_cast<QMouseEvent*>(ev);
                 if (me->button() != Qt::LeftButton) return false;
+                bool onTabOrBtn = false;
                 if (h.emptySpaceOnly) {
                     if (auto* tw = qobject_cast<QTabWidget*>(h.handle)) {
                         QTabBar* tb = tw->tabBar();
                         const QPoint pt = me->position().toPoint();
-                        if (!tb || pt.y() > tb->height() + 4) return false;
-                        if (tb->tabAt(tb->mapFrom(tw, pt)) >= 0) return false;
+                        if (!tb || pt.y() > tb->height() + 6) return false;
+                        onTabOrBtn = (tb->tabAt(tb->mapFrom(tw, pt)) >= 0);
                     } else if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
-                        if (tb->tabAt(me->position().toPoint()) >= 0) return false;
+                        onTabOrBtn = (tb->tabAt(me->position().toPoint()) >= 0);
                     } else if (QWidget* ch = h.handle->childAt(me->position().toPoint())) {
-                        if (qobject_cast<QAbstractButton*>(ch)) return false;
+                        onTabOrBtn = (qobject_cast<QAbstractButton*>(ch) != nullptr);
                     }
                 }
                 m_pressing = true;
                 m_dragging = false;
+                m_fromTab = onTabOrBtn;
                 m_dragHandleIdx = hIdx;
                 m_pressGlobal = me->globalPosition().toPoint();
-                return true;
+                return !onTabOrBtn;
             }
             if (ev->type() == QEvent::MouseMove && m_pressing && m_dragHandleIdx == hIdx) {
                 auto* me = static_cast<QMouseEvent*>(ev);
                 const QPoint gp = me->globalPosition().toPoint();
-                if (!m_dragging && (gp - m_pressGlobal).manhattanLength() >= 10) {
+                const QPoint delta = gp - m_pressGlobal;
+                const bool thresholdMet = m_fromTab
+                    ? (std::abs(delta.y()) >= 18)
+                    : (delta.manhattanLength() >= 10);
+                if (!m_dragging && thresholdMet) {
                     m_dragging = true;
                     QApplication::setOverrideCursor(Qt::ClosedHandCursor);
                 }
@@ -2071,6 +2077,7 @@ void MainWindow::buildWindow()
         QVector<HandleEntry> m_handles;
         bool m_pressing = false;
         bool m_dragging = false;
+        bool m_fromTab = false;
         int m_dragHandleIdx = -1;
         QPoint m_pressGlobal;
     };
