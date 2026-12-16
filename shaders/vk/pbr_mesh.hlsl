@@ -48,6 +48,8 @@
     float4 uFillColor;          // rgb = fill color (linear), w = 0
     float4 uRimDirIntensity;    // xyz = dir to rim/back light, w = intensity (0 = off)
     float4 uRimColor;           // rgb = rim color (linear), w = 0
+    float4 uUvTransform;        // xy = uvScale (incl. tiling + osc), zw = uvOffset (incl. scroll + osc)
+    float4 uUvAnimExtra;        // x = uvRotRad, y = texFlags3 (20-bit mask), z = oscEmissiveMul, w = oscOpacityMul
 };
 
 [[vk::binding(1, 0)]] Texture2D<float4> uBaseTex;
@@ -69,6 +71,13 @@
 [[vk::binding(17, 0)]] Texture2D<float4> uDetailNormalTex;
 [[vk::binding(18, 0)]] Texture2D<float4> uBentNormalTex;
 [[vk::binding(19, 0)]] Texture2D<float4> uExtraMasksTex;
+[[vk::binding(20, 0)]] Texture2D<float4> uTransmissionTex;
+[[vk::binding(21, 0)]] Texture2D<float4> uTxScatterTex;
+[[vk::binding(22, 0)]] Texture2D<float4> uCoatColorTex;
+[[vk::binding(23, 0)]] Texture2D<float4> uFuzzColorTex;
+[[vk::binding(24, 0)]] Texture2D<float4> uSssParamsTex;
+[[vk::binding(25, 0)]] Texture2D<float4> uMiscParamsTex;
+[[vk::binding(26, 0)]] Texture2D<float4> uMiscParams2Tex;
 
 struct VSIn {
     [[vk::location(0)]] float3 position  : POSITION;
@@ -100,7 +109,10 @@ VSOut VSMain(VSIn input) {
     o.worldN = normalize(mul(nMat, input.normal));
     o.worldT = normalize(mul(nMat, input.tangent.xyz));
     o.worldB = cross(o.worldN, o.worldT) * input.tangent.w;
-    o.uv0 = input.uv0 * max(uPreviewExtra.x, 0.01);
+    float2 uvCentered = input.uv0 - 0.5;
+    float rotC = cos(uUvAnimExtra.x), rotS = sin(uUvAnimExtra.x);
+    float2 uvRot = float2(uvCentered.x * rotC - uvCentered.y * rotS, uvCentered.x * rotS + uvCentered.y * rotC) + 0.5;
+    o.uv0 = uvRot * max(uUvTransform.xy, float2(0.01, 0.01)) + uUvTransform.zw;
     o.color = input.color;
     o.lightPos = mul(uLightViewProj, wp);
     return o;
@@ -274,10 +286,16 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     bool isBorder = borderU || borderV;
 
     int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
+    int texFlags3 = int(uUvAnimExtra.y + 0.5);
+    float4 misc1Sample = (!isBorder && ((texFlags3 & (4096 | 8192 | 16384 | 32768)) != 0))
+        ? uMiscParamsTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(1.0, 0.0, 1.0, 0.2);
+    float4 misc2Sample = (!isBorder && ((texFlags3 & (65536 | 131072 | 262144 | 524288)) != 0))
+        ? uMiscParams2Tex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(0.3, 1.0, 0.0, 0.5);
     float4 baseSample = isBorder ? float4(0.0, 0.0, 0.0, 1.0) : uBaseTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy);
+    float baseWeightEff = ((texFlags3 & 4096) != 0) ? misc1Sample.r : uBaseColorWeight.w;
     float3 baseColor = (uFlags0.x > 0.5 ? srgbToLinear(baseSample.rgb) : srgbToLinear(uBaseColorWeight.rgb))
-                     * srgbToLinear(uBaseTintOpacity.rgb) * uBaseColorWeight.w;
-    float opacity = ((texFlags2 & 4) != 0) ? baseSample.a : uBaseTintOpacity.w;
+                     * srgbToLinear(uBaseTintOpacity.rgb) * baseWeightEff;
+    float opacity = saturate((((texFlags2 & 4) != 0) ? baseSample.a : uBaseTintOpacity.w) * uUvAnimExtra.w);
     int alphaField = int(uViewportSize.w + 0.5);
     int alphaMode = alphaField & 7;
     bool ditherCutout = (alphaField & 8) != 0;
@@ -397,8 +415,9 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float4 sfxSample = isBorder ? float4(1.0, 1.0, 0.5, 1.0) : uSurfaceFxTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy);
     float filmW = clamp(((texFlags2 & 2048) != 0) ? sfxSample.a : uFilmFuzzWeights.y, 0.0, 1.0);
     float filmThick = ((texFlags2 & 1024) != 0) ? (sfxSample.b * 3.0) : uFilmFuzzWeights.z;
+    float filmIor = ((texFlags3 & 32768) != 0) ? lerp(1.0, 3.0, misc1Sample.a) : uFilmFuzzWeights.w;
     if (filmW > 0.001) {
-        float3 filmTint = lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, uFilmFuzzWeights.w) * 2.0, filmW);
+        float3 filmTint = lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIor) * 2.0, filmW);
         F0 *= filmTint;
     }
 
@@ -433,7 +452,7 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float G = gSmith(nDotV, nDotL, roughness);
     float3 F = lerp(fresnelSchlick(vDotH, dielectricF0), fresnelF82(vDotH, baseColor, specTint), metalness);
     if (filmW > 0.001) {
-        F *= lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, uFilmFuzzWeights.w) * 2.0, filmW);
+        F *= lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIor) * 2.0, filmW);
     }
     float3 specDirect = (D * G * F) / max(4.0 * nDotV * nDotL, 1e-4);
 
@@ -448,11 +467,13 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         specDirect += glintsW * gSpec * F * 8.0;
     }
 
-    // Retroreflection lobe (backscatter when V aligns with L + retroreflection_weight map)
+    // Retroreflection lobe (backscatter when V aligns with L + retroreflection_weight & retroreflection_roughness maps)
+    float4 txScatSample = (!isBorder && ((texFlags3 & (4 | 8)) != 0))
+        ? uTxScatterTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(0.0, 0.0, 0.0, 0.25);
     float retroW = clamp(((customFlags & 64) != 0) ? extraM.b : uCustomEffects0.y, 0.0, 1.0);
     float3 retroIbl = float3(0.0, 0.0, 0.0);
     if (retroW > 0.001) {
-        float retroR = clamp(uCustomEffects0.z, 0.08, 1.0);
+        float retroR = clamp(((texFlags3 & 8) != 0) ? txScatSample.a : uCustomEffects0.z, 0.08, 1.0);
         float vDotL = max(dot(V, L), 0.0);
         float retroD = dGgx(vDotL, retroR);
         specDirect += retroW * retroD * (1.0 - metalness) * baseColor * 1.5;
@@ -461,7 +482,7 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
 
     // OpenPBR glossy-diffuse energy split + Oren-Nayar diffuse roughness
     float3 kD = (1.0 - F) * (1.0 - metalness);
-    float diffRough = clamp(uSubsurfaceParams.z, 0.0, 1.0);
+    float diffRough = clamp(((texFlags3 & 8192) != 0) ? misc1Sample.g : uSubsurfaceParams.z, 0.0, 1.0);
     float onFactor = 1.0;
     if (diffRough > 0.001) {
         float sigma2 = diffRough * diffRough;
@@ -479,7 +500,8 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float3 emissiveBase = ((hFlags & 4) != 0)
         ? (srgbToLinear(uEmissiveColorLum.rgb) * emSample.a)
         : ((uFlags0.w > 0.5 ? srgbToLinear(emSample.rgb) : srgbToLinear(uEmissiveColorLum.rgb)) * emMask);
-    float3 emissive = emissiveBase * uEmissiveColorLum.w
+    float emLumEff = ((texFlags3 & 16384) != 0) ? (misc1Sample.b * max(uEmissiveColorLum.w, 1.0)) : uEmissiveColorLum.w;
+    float3 emissive = emissiveBase * emLumEff * uUvAnimExtra.z
                     + srgbToLinear(uStateGlowColor.rgb) * uStateParams.z;
 
     // OpenPBR Subsurface (both Thin-Walled AND Thick Diffusion — no early return so Coat/Fuzz/Rim still compose!)
@@ -514,11 +536,18 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float3 specIbl = samplePrefiltered(reflect(-V, N), roughness * uEnvParams.y) * (F0 * brdf.x + f90 * brdf.y) * specOcc * lerp(1.0, iblShadow, 0.65);
     float3 diffIbl = (1.0 - fIbl) * (1.0 - metalness) * baseColor * samplePrefiltered(bentN, uEnvParams.y) * ao * iblShadow;
 
-    float sssScale = clamp(uSubsurfaceExtra.x, 0.0, 10.0);
-    float sssThickAtten = clamp(uTransmissionScatter.w, 0.05, 1.0);
+    float4 sssParamSample = (!isBorder && ((texFlags3 & (256 | 512 | 1024 | 2048)) != 0))
+        ? uSssParamsTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(1.0, 0.5, 0.5, 1.0);
+    float sssRadiusEff = ((texFlags3 & 256) != 0) ? sssParamSample.r : 1.0;
+    float sssScaleEff = ((texFlags3 & 2048) != 0) ? (sssParamSample.a * max(uSubsurfaceExtra.x, 1.0)) : uSubsurfaceExtra.x;
+    float sssScale = clamp(sssScaleEff * sssRadiusEff, 0.0, 10.0);
+    float sssThickAtten = ((texFlags3 & 512) != 0)
+        ? clamp(1.0 - 0.75 * sssParamSample.g, 0.15, 1.0)
+        : clamp(uTransmissionScatter.w, 0.05, 1.0);
+    float sssAnisoEff = ((texFlags3 & 1024) != 0) ? clamp(sssParamSample.b * 2.0 - 1.0, -1.0, 1.0) : clamp(uSubsurfaceParams.y, -1.0, 1.0);
     if (sssW > 0.001 && sssScale > 0.001 && uSubsurfaceParams.x > 0.5) {
         // Thin-walled OpenPBR subsurface (v1.1.2 eq. 84-85) scaled by subsurface_scale * subsurface_radius & attenuated by subsurface_thickness
-        float g = clamp(uSubsurfaceParams.y, -1.0, 1.0);
+        float g = sssAnisoEff;
         float nDotLBack = max(dot(-N, L), 0.0);
         float3 frontSss = 0.5 * sssColor * (1.0 - g) * (nDotL / PI);
         float3 backSss  = 0.5 * sssColor * (1.0 + g) * (nDotLBack / PI) * sssScale * sssThickAtten;
@@ -549,20 +578,23 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         }
     }
 
-    // OpenPBR Transmission (dielectric glass refraction + Beer-Lambert tint + volumetric scatter)
-    float txW = clamp(uTransmissionParams.x, 0.0, 1.0);
+    // OpenPBR Transmission (dielectric glass refraction + Beer-Lambert tint + volumetric scatter + texture maps)
+    float4 txSample = (!isBorder && ((texFlags3 & (1 | 2)) != 0))
+        ? uTransmissionTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(1.0, 1.0, 1.0, 1.0);
+    float txW = clamp(((texFlags3 & 2) != 0) ? txSample.a : uTransmissionParams.x, 0.0, 1.0);
     if (txW > 0.001 && metalness < 0.999) {
         float eta = 1.0 / max(ior, 1.01);
         float3 Rtx = refract(-V, N, eta);
         if (dot(Rtx, Rtx) < 1e-4) Rtx = reflect(-V, N);
-        float3 txTint = srgbToLinear(uTransmissionColor.rgb);
-        if (uTransmissionParams.y > 0.001) {
-            txTint = pow(max(txTint, float3(1e-4, 1e-4, 1e-4)), 1.0 / max(uTransmissionParams.y, 0.05));
+        float3 txTint = ((texFlags3 & 1) != 0) ? srgbToLinear(txSample.rgb) : srgbToLinear(uTransmissionColor.rgb);
+        float txDepth = ((texFlags3 & 262144) != 0) ? (misc2Sample.b * max(uTransmissionParams.y, 1.0)) : uTransmissionParams.y;
+        if (txDepth > 0.001) {
+            txTint = pow(max(txTint, float3(1e-4, 1e-4, 1e-4)), 1.0 / max(txDepth, 0.05));
         }
         float3 txIbl = (1.0 - fIbl) * (1.0 - metalness) * txTint * samplePrefiltered(normalize(Rtx), roughness * uEnvParams.y);
-        float3 txScat = srgbToLinear(uTransmissionScatter.rgb);
+        float3 txScat = ((texFlags3 & 4) != 0) ? srgbToLinear(txScatSample.rgb) : srgbToLinear(uTransmissionScatter.rgb);
         if (dot(txScat, txScat) > 1e-6) {
-            float gTx = clamp(uTransmissionParams.z, -0.95, 0.95);
+            float gTx = clamp(((texFlags3 & 524288) != 0) ? (misc2Sample.a * 2.0 - 1.0) : uTransmissionParams.z, -0.95, 0.95);
             float cosTheta = dot(V, -L);
             float denom = max(1.0 + gTx * gTx - 2.0 * gTx * cosTheta, 1e-3);
             float hgPhase = (1.0 - gTx * gTx) / (4.0 * PI * denom * sqrt(denom));
@@ -593,7 +625,7 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
             color += (diff2 + spec2) * rad2 * nDotL2;
         }
         if (sssW > 0.001 && sssScale > 0.001 && uSubsurfaceParams.x > 0.5) {
-            float g2 = clamp(uSubsurfaceParams.y, -1.0, 1.0);
+            float g2 = sssAnisoEff;
             float nDotLBack2 = max(dot(-N, L2), 0.0);
             float3 backSss2 = 0.5 * sssColor * (1.0 + g2) * (nDotLBack2 / PI) * sssScale * sssThickAtten;
             color += (1.0 - metalness) * sssW * backSss2 * rad2;
@@ -628,12 +660,14 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         float cNdotL = max(dot(coatN, L), 0.0);
         float cNdotH = max(dot(coatN, H), 0.0);
         float coatRough = clamp(((texFlags2 & 128) != 0) ? coatSample.b : uCoatParams.y, 0.025, 1.0);
-        float coatIor = max(uCoatParams.z, 1.0);
+        float coatIor = max(((texFlags3 & 65536) != 0) ? lerp(1.0, 3.0, misc2Sample.r) : uCoatParams.z, 1.0);
         float coatF0 = pow((coatIor - 1.0) / (coatIor + 1.0), 2.0);
         float coatF = coatF0 + (1.0 - coatF0) * pow(1.0 - vDotH, 5.0);
         float coatA = coatRough * coatRough;
         float coatD = dGgx(cNdotH, coatA);
-        float coatAniso = clamp(uTransmissionParams.w, 0.0, 0.98);
+        float4 coatColSample = (!isBorder && ((texFlags3 & (16 | 32)) != 0))
+            ? uCoatColorTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(1.0, 1.0, 1.0, 0.0);
+        float coatAniso = clamp(((texFlags3 & 32) != 0) ? coatColSample.a : uTransmissionParams.w, 0.0, 0.98);
         if (coatAniso > 0.001) {
             float cAspect = sqrt(1.0 - 0.9 * coatAniso);
             float cAx = max(coatA / cAspect, 0.001);
@@ -647,8 +681,10 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         }
         float coatG = gSmith(cNdotV, cNdotL, coatRough);
         float coatSpec = (coatD * coatG * coatF) / max(4.0 * cNdotV * cNdotL, 1e-4);
-        float3 coatTint = pow(max(srgbToLinear(uCoatColorAbs.rgb), 1e-4), uCoatColorAbs.w);
-        float3 coatTrans = lerp(float3(1.0, 1.0, 1.0), coatTint * (1.0 - 0.25 * uCoatParams.w), coatW);
+        float3 coatBaseCol = ((texFlags3 & 16) != 0) ? srgbToLinear(coatColSample.rgb) : srgbToLinear(uCoatColorAbs.rgb);
+        float coatDark = ((texFlags3 & 131072) != 0) ? misc2Sample.g : uCoatParams.w;
+        float3 coatTint = pow(max(coatBaseCol, 1e-4), uCoatColorAbs.w);
+        float3 coatTrans = lerp(float3(1.0, 1.0, 1.0), coatTint * (1.0 - 0.25 * coatDark), coatW);
         coatEmissionTransmittance *= coatTrans;
         color *= coatTrans;
         float2 coatBrdf = uBrdfLutTex.SampleLevel(uLinearClamp, float2(cNdotV, coatRough), 0.0).rg;
@@ -656,11 +692,14 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         color += coatW * (coatSpec * keyRadiance * cNdotL + coatIbl);
     }
 
-    // Fuzz layer (OpenPBR fuzz_weight / fuzz_color / fuzz_roughness + fuzz_weight map)
+    // Fuzz layer (OpenPBR fuzz_weight / fuzz_color / fuzz_roughness + texture maps)
     float fuzzW = clamp(((texFlags2 & 512) != 0) ? sfxSample.r : uFilmFuzzWeights.x, 0.0, 1.0);
     if (fuzzW > 0.001) {
-        float grazing = pow(1.0 - nDotV, lerp(5.0, 1.5, uFuzzColorRough.w));
-        float3 fuzzCol = srgbToLinear(uFuzzColorRough.rgb);
+        float4 fuzzSample = (!isBorder && ((texFlags3 & (64 | 128)) != 0))
+            ? uFuzzColorTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy) : float4(1.0, 1.0, 1.0, 0.5);
+        float fuzzRough = clamp(((texFlags3 & 128) != 0) ? fuzzSample.a : uFuzzColorRough.w, 0.0, 1.0);
+        float grazing = pow(1.0 - nDotV, lerp(5.0, 1.5, fuzzRough));
+        float3 fuzzCol = ((texFlags3 & 64) != 0) ? srgbToLinear(fuzzSample.rgb) : srgbToLinear(uFuzzColorRough.rgb);
         color = color * (1.0 - fuzzW * grazing * 0.5) + fuzzW * grazing * fuzzCol * (keyRadiance * nDotL + samplePrefiltered(N, uEnvParams.y));
     }
 

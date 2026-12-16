@@ -236,13 +236,15 @@ bool VkPreviewRenderer::initialize(QString* error)
                                          VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
     });
 
-    // Default solid fallback textures (0..12)
-    const QColor defaults[13] = {
+    // Default solid fallback textures (0..19)
+    const QColor defaults[kSlotTextureCount] = {
         Qt::white, QColor(128, 128, 255), QColor(128, 0, 255, 255), Qt::black, Qt::white,
         QColor(128, 128, 128), Qt::white, QColor(128, 128, 25, 255), QColor(255, 255, 128, 255),
-        QColor(0, 0, 0, 0), QColor(128, 128, 255, 255), QColor(128, 128, 255, 255), QColor(255, 0, 255, 255)
+        QColor(0, 0, 0, 0), QColor(128, 128, 255, 255), QColor(128, 128, 255, 255), QColor(255, 0, 255, 255),
+        QColor(255, 255, 255, 255), QColor(0, 0, 0, 64), QColor(255, 255, 255, 0), QColor(255, 255, 255, 128),
+        QColor(255, 255, 128, 255), QColor(255, 0, 255, 51), QColor(77, 255, 0, 128)
     };
-    for (int i = 0; i < 13; ++i) {
+    for (int i = 0; i < kSlotTextureCount; ++i) {
         if (!ctx.uploadSolid2D(defaults[i], m_slotTextures[i])) {
             m_lastError = QStringLiteral("Failed to upload fallback Vulkan texture %1.").arg(i);
             if (error) *error = m_lastError;
@@ -264,7 +266,7 @@ bool VkPreviewRenderer::initialize(QString* error)
     // Descriptor pool + layouts
     std::vector<VkDescriptorPoolSize> poolSizes{
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8 + kMaxCompanionSlots},
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 128 + 2 * kGlareSetCount + 16 * kMaxCompanionSlots},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256 + 2 * kGlareSetCount + 24 * kMaxCompanionSlots},
         {VK_DESCRIPTOR_TYPE_SAMPLER, 32 + kGlareSetCount + 3 * kMaxCompanionSlots},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 40 + kGlareSetCount},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
@@ -284,14 +286,14 @@ bool VkPreviewRenderer::initialize(QString* error)
         return false;
     }
 
-    // Mesh descriptor set layout (binding 0 = UBO, 1..8 = sampled images, 9..11 = samplers, 12..19 = extra sampled images)
-    std::array<VkDescriptorSetLayoutBinding, 20> meshBindings{};
+    // Mesh descriptor set layout (binding 0 = UBO, 1..8 = sampled images, 9..11 = samplers, 12..26 = extra sampled images)
+    std::array<VkDescriptorSetLayoutBinding, 27> meshBindings{};
     meshBindings[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (uint32_t i = 1; i <= 8; ++i)
         meshBindings[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (uint32_t i = 9; i <= 11; ++i)
         meshBindings[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    for (uint32_t i = 12; i <= 19; ++i)
+    for (uint32_t i = 12; i <= 26; ++i)
         meshBindings[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 
     VkDescriptorSetLayoutCreateInfo meshLayoutInfo{};
@@ -384,7 +386,7 @@ bool VkPreviewRenderer::initialize(QString* error)
 
     // Optional Ray Query Path Tracer descriptor set layout + set
     if (ctx.supportsRayQuery()) {
-        std::array<VkDescriptorSetLayoutBinding, 23> ptBindings{{
+        std::array<VkDescriptorSetLayoutBinding, 31> ptBindings{{
             {0,  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {1,  VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {2,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -408,6 +410,14 @@ bool VkPreviewRenderer::initialize(QString* error)
             {20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {21, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {22, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {23, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {24, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {25, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {26, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {29, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {30, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         }};
         VkDescriptorSetLayoutCreateInfo ptLayoutInfo{};
         ptLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -672,7 +682,7 @@ void VkPreviewRenderer::shutdown()
         ctx.destroyImage(m_brdfLut);
         ctx.destroyImage(m_envSource);
         ctx.destroyImage(m_envPrefilter);
-        for (int i = 0; i < 13; ++i) ctx.destroyImage(m_slotTextures[i]);
+        for (int i = 0; i < kSlotTextureCount; ++i) ctx.destroyImage(m_slotTextures[i]);
         for (auto& cs : m_companionSlots) {
             ctx.destroyBuffer(cs.ubo);
             for (int t = 0; t < 4; ++t) ctx.destroyImage(cs.tex[t]);
@@ -1512,7 +1522,14 @@ void VkPreviewRenderer::setTextures(const QImage& base, const QColor& baseFallba
                                     const QImage& tintMask, const QColor& tintMaskFallback,
                                     const QImage& detailNormal, const QColor& detailNormalFallback,
                                     const QImage& bentNormal, const QColor& bentNormalFallback,
-                                    const QImage& extraMasks, const QColor& extraMasksFallback)
+                                    const QImage& extraMasks, const QColor& extraMasksFallback,
+                                    const QImage& transmission, const QColor& transmissionFallback,
+                                    const QImage& txScatter, const QColor& txScatterFallback,
+                                    const QImage& coatColor, const QColor& coatColorFallback,
+                                    const QImage& fuzzColor, const QColor& fuzzColorFallback,
+                                    const QImage& sssParams, const QColor& sssParamsFallback,
+                                    const QImage& miscParams, const QColor& miscParamsFallback,
+                                    const QImage& miscParams2, const QColor& miscParams2Fallback)
 {
     if (!m_ready) return;
     updateTextureSlot(0, base, baseFallback, false);
@@ -1528,6 +1545,13 @@ void VkPreviewRenderer::setTextures(const QImage& base, const QColor& baseFallba
     updateTextureSlot(10, detailNormal, detailNormalFallback, false);
     updateTextureSlot(11, bentNormal, bentNormalFallback, false);
     updateTextureSlot(12, extraMasks, extraMasksFallback, false);
+    updateTextureSlot(13, transmission, transmissionFallback, false);
+    updateTextureSlot(14, txScatter, txScatterFallback, false);
+    updateTextureSlot(15, coatColor, coatColorFallback, false);
+    updateTextureSlot(16, fuzzColor, fuzzColorFallback, false);
+    updateTextureSlot(17, sssParams, sssParamsFallback, false);
+    updateTextureSlot(18, miscParams, miscParamsFallback, false);
+    updateTextureSlot(19, miscParams2, miscParams2Fallback, false);
 }
 
 void VkPreviewRenderer::setCompanionMaterials(const QVector<CompanionMaterialData>& companions)
@@ -1650,7 +1674,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             {VK_NULL_HANDLE, m_envPrefilter.view,    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_shadowDepth.view,     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
         }};
-        std::array<VkDescriptorImageInfo, 8> extraInfos{{
+        std::array<VkDescriptorImageInfo, 15> extraInfos{{
             {VK_NULL_HANDLE, m_slotTextures[5].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_slotTextures[6].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_slotTextures[7].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -1659,19 +1683,26 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             {VK_NULL_HANDLE, m_slotTextures[10].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_slotTextures[11].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, m_slotTextures[12].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[13].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[14].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[15].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[16].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[17].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[18].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[19].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         }};
         std::array<VkDescriptorImageInfo, 3> sampInfos{{
             {m_linearWrap,   VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
             {m_linearClamp,  VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
             {m_nearestClamp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
         }};
-        std::array<VkWriteDescriptorSet, 20> writes{};
+        std::array<VkWriteDescriptorSet, 27> writes{};
         writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_meshDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
         for (uint32_t i = 0; i < 8; ++i)
             writes[1 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_meshDescSet, 1 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &imgInfos[i], nullptr, nullptr};
         for (uint32_t i = 0; i < 3; ++i)
             writes[9 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_meshDescSet, 9 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampInfos[i], nullptr, nullptr};
-        for (uint32_t i = 0; i < 8; ++i)
+        for (uint32_t i = 0; i < 15; ++i)
             writes[12 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_meshDescSet, 12 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &extraInfos[i], nullptr, nullptr};
         vkUpdateDescriptorSets(dev, uint32_t(writes.size()), writes.data(), 0, nullptr);
 
@@ -1710,7 +1741,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 {VK_NULL_HANDLE, cs.envCube.view ? cs.envCube.view : m_envPrefilter.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, m_shadowDepth.view,     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
             }};
-            std::array<VkDescriptorImageInfo, 8> extraInfos{{
+            std::array<VkDescriptorImageInfo, 15> extraInfos{{
                 {VK_NULL_HANDLE, m_slotTextures[5].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, m_slotTextures[6].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, m_slotTextures[7].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -1719,14 +1750,21 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 {VK_NULL_HANDLE, m_slotTextures[10].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, m_slotTextures[11].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, m_slotTextures[12].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[13].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[14].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[15].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[16].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[17].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[18].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, m_slotTextures[19].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             }};
-            std::array<VkWriteDescriptorSet, 20> cw{};
+            std::array<VkWriteDescriptorSet, 27> cw{};
             cw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cUboInfo, nullptr};
             for (uint32_t i = 0; i < 8; ++i)
                 cw[1 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 1 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &imgInfos[i], nullptr, nullptr};
             for (uint32_t i = 0; i < 3; ++i)
                 cw[9 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 9 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampInfos[i], nullptr, nullptr};
-            for (uint32_t i = 0; i < 8; ++i)
+            for (uint32_t i = 0; i < 15; ++i)
                 cw[12 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cs.descSet, 12 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &extraInfos[i], nullptr, nullptr};
             vkUpdateDescriptorSets(dev, uint32_t(cw.size()), cw.data(), 0, nullptr);
         }
@@ -1826,6 +1864,8 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         gUbo.uTintColorR[3] = 0.0f; gUbo.uTintColorG[3] = 0.0f; gUbo.uTintColorB[3] = 0.0f; gUbo.uTintColorA[3] = 0.0f;
         gUbo.uDetailBentParams[0] = 0.0f; gUbo.uDetailBentParams[1] = 1.0f; gUbo.uDetailBentParams[2] = 0.0f; gUbo.uDetailBentParams[3] = 0.0f;
         gUbo.uSubsurfaceExtra[0] = 1.0f; gUbo.uSubsurfaceExtra[1] = 0.0f; gUbo.uSubsurfaceExtra[2] = 0.0f; gUbo.uSubsurfaceExtra[3] = 0.0f;
+        gUbo.uUvTransform[0] = 1.0f; gUbo.uUvTransform[1] = 1.0f; gUbo.uUvTransform[2] = 0.0f; gUbo.uUvTransform[3] = 0.0f;
+        gUbo.uUvAnimExtra[0] = 0.0f; gUbo.uUvAnimExtra[1] = 0.0f; gUbo.uUvAnimExtra[2] = 1.0f; gUbo.uUvAnimExtra[3] = 1.0f;
         std::memcpy(m_groundUbo.mapped, &gUbo, sizeof(gUbo));
     }
 
@@ -1877,6 +1917,8 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
         cUbo.uDetailBentParams[0] = 0.0f; cUbo.uDetailBentParams[2] = 0.0f; cUbo.uDetailBentParams[3] = 0.0f;
         cUbo.uSubsurfaceExtra[0] = 1.0f; cUbo.uSubsurfaceExtra[1] = 0.0f; cUbo.uSubsurfaceExtra[2] = 0.0f; cUbo.uSubsurfaceExtra[3] = 0.0f;
+        cUbo.uUvTransform[0] = cd.uvTransform.x(); cUbo.uUvTransform[1] = cd.uvTransform.y(); cUbo.uUvTransform[2] = cd.uvTransform.z(); cUbo.uUvTransform[3] = cd.uvTransform.w();
+        cUbo.uUvAnimExtra[0] = cd.uvRotation * 0.01745329252f; cUbo.uUvAnimExtra[1] = 0.0f; cUbo.uUvAnimExtra[2] = 1.0f; cUbo.uUvAnimExtra[3] = 1.0f;
         std::memcpy(cs.ubo.mapped, &cUbo, sizeof(cUbo));
     }
 
@@ -2495,7 +2537,18 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
             {VK_NULL_HANDLE, m_slotTextures[12].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         }};
 
-        std::array<VkWriteDescriptorSet, 23> writes{};
+        std::array<VkDescriptorImageInfo, 8> ptExtraTex2{{
+            {VK_NULL_HANDLE, m_slotTextures[5].view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[13].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[14].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[15].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[16].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[17].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[18].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, m_slotTextures[19].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        }};
+
+        std::array<VkWriteDescriptorSet, 31> writes{};
         writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
         writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &asWrite, m_ptDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, nullptr, nullptr, nullptr};
         writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &vbInfo, nullptr};
@@ -2510,6 +2563,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
             writes[14 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 14 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ptExtraTex[i], nullptr, nullptr};
         writes[21] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 21, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &albedoInfo, nullptr, nullptr};
         writes[22] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 22, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &normalInfo, nullptr, nullptr};
+        for (uint32_t i = 0; i < 8; ++i)
+            writes[23 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 23 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ptExtraTex2[i], nullptr, nullptr};
         vkUpdateDescriptorSets(dev, uint32_t(writes.size()), writes.data(), 0, nullptr);
 
         // Bind the 5 A-Trous denoiser passes (0: Accum->A, 1: A->B, 2: B->A, 3: A->B, 4: B->PostOut)
@@ -2577,6 +2632,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         gUbo.uTintColorR[3] = 0.0f; gUbo.uTintColorG[3] = 0.0f; gUbo.uTintColorB[3] = 0.0f; gUbo.uTintColorA[3] = 0.0f;
         gUbo.uDetailBentParams[0] = 0.0f; gUbo.uDetailBentParams[1] = 1.0f; gUbo.uDetailBentParams[2] = 0.0f; gUbo.uDetailBentParams[3] = 0.0f;
         gUbo.uSubsurfaceExtra[0] = 1.0f; gUbo.uSubsurfaceExtra[1] = 0.0f; gUbo.uSubsurfaceExtra[2] = 0.0f; gUbo.uSubsurfaceExtra[3] = 0.0f;
+        gUbo.uUvTransform[0] = 1.0f; gUbo.uUvTransform[1] = 1.0f; gUbo.uUvTransform[2] = 0.0f; gUbo.uUvTransform[3] = 0.0f;
+        gUbo.uUvAnimExtra[0] = 0.0f; gUbo.uUvAnimExtra[1] = 0.0f; gUbo.uUvAnimExtra[2] = 1.0f; gUbo.uUvAnimExtra[3] = 1.0f;
         std::memcpy(m_groundUbo.mapped, &gUbo, sizeof(gUbo));
     }
 
@@ -2628,6 +2685,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
         cUbo.uDetailBentParams[0] = 0.0f; cUbo.uDetailBentParams[2] = 0.0f; cUbo.uDetailBentParams[3] = 0.0f;
         cUbo.uSubsurfaceExtra[0] = 1.0f; cUbo.uSubsurfaceExtra[1] = 0.0f; cUbo.uSubsurfaceExtra[2] = 0.0f; cUbo.uSubsurfaceExtra[3] = 0.0f;
+        cUbo.uUvTransform[0] = cd.uvTransform.x(); cUbo.uUvTransform[1] = cd.uvTransform.y(); cUbo.uUvTransform[2] = cd.uvTransform.z(); cUbo.uUvTransform[3] = cd.uvTransform.w();
+        cUbo.uUvAnimExtra[0] = cd.uvRotation * 0.01745329252f; cUbo.uUvAnimExtra[1] = 0.0f; cUbo.uUvAnimExtra[2] = 1.0f; cUbo.uUvAnimExtra[3] = 1.0f;
         std::memcpy(cs.ubo.mapped, &cUbo, sizeof(cUbo));
     }
 

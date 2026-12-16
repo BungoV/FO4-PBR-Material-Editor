@@ -3881,8 +3881,13 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         m_vkEnvDirty = false;
     }
 
-    const auto slot = [this](const QString& suffix) {
-        return m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primary") + suffix);
+    const int soloLayer = (m_uvSet <= 2) ? m_uvSet : 0;
+    const QString activeUvSet = (soloLayer == 1) ? QStringLiteral("UV1")
+        : ((soloLayer == 2) ? QStringLiteral("UV2") : QStringLiteral("UV0"));
+    const QString activePrefix = (soloLayer == 1) ? QStringLiteral("secondary")
+        : ((soloLayer == 2) ? QStringLiteral("tertiary") : QStringLiteral("primary"));
+    const auto slot = [this, &activeUvSet, &activePrefix](const QString& suffix) {
+        return m_document.textureSlot(activeUvSet, activePrefix + suffix);
     };
     const auto specSlot = slot(QStringLiteral("SpecularColor"));
     const QColor specFallback = specSlot.enabled
@@ -4001,11 +4006,163 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
             }
         }
     }
+    // Extended texture maps (slots 13..19) for all 20 scalar-only OpenPBR inputs
+    auto hasSwapPathExt = [](const Pbr::TextureSlotState& st, const QString& swapKey) {
+        return !st.values.value(swapKey).toObject().value(QStringLiteral("path")).toString().trimmed().isEmpty();
+    };
+    auto loadSlotImg = [&](const Pbr::TextureSlotState& st) -> QImage {
+        return loadTexture(st, m_textureRoot);
+    };
+    auto packChannel = [](const QImage& a, int aCh, uchar aDef,
+                          const QImage& b, int bCh, uchar bDef,
+                          const QImage& c, int cCh, uchar cDef,
+                          const QImage& d, int dCh, uchar dDef) -> QImage {
+        const int w = std::max({a.width(), b.width(), c.width(), d.width(), 0});
+        const int h = std::max({a.height(), b.height(), c.height(), d.height(), 0});
+        if (w <= 0 || h <= 0) return {};
+        auto prep = [w, h](const QImage& img) -> QImage {
+            if (img.isNull()) return {};
+            QImage r = (img.width() == w && img.height() == h) ? img : img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            return (r.format() == QImage::Format_RGBA8888) ? r : r.convertToFormat(QImage::Format_RGBA8888);
+        };
+        const QImage pa = prep(a), pb = prep(b), pc = prep(c), pd = prep(d);
+        QImage out(w, h, QImage::Format_RGBA8888);
+        for (int y = 0; y < h; ++y) {
+            uchar* dst = out.scanLine(y);
+            const uchar* sa = pa.isNull() ? nullptr : pa.constScanLine(y);
+            const uchar* sb = pb.isNull() ? nullptr : pb.constScanLine(y);
+            const uchar* sc = pc.isNull() ? nullptr : pc.constScanLine(y);
+            const uchar* sd = pd.isNull() ? nullptr : pd.constScanLine(y);
+            for (int x = 0; x < w; ++x) {
+                dst[x * 4 + 0] = sa ? sa[x * 4 + aCh] : aDef;
+                dst[x * 4 + 1] = sb ? sb[x * 4 + bCh] : bDef;
+                dst[x * 4 + 2] = sc ? sc[x * 4 + cCh] : cDef;
+                dst[x * 4 + 3] = sd ? sd[x * 4 + dCh] : dDef;
+            }
+        }
+        return out;
+    };
+    const auto txSlotExt = slot(QStringLiteral("Transmission"));
+    const auto txScatSlotExt = slot(QStringLiteral("TransmissionScatter"));
+    const auto txParamsSlotExt = slot(QStringLiteral("TransmissionParams"));
+    const auto coatColSlotExt = slot(QStringLiteral("CoatColor"));
+    const auto coatParamsSlotExt = slot(QStringLiteral("CoatParams"));
+    const auto fuzzColSlotExt = slot(QStringLiteral("FuzzColor"));
+    const auto sssParamsSlotExt = slot(QStringLiteral("SubsurfaceParams"));
+    const auto baseExtrasSlotExt = slot(QStringLiteral("BaseExtras"));
+    const auto emParamsSlotExt = slot(QStringLiteral("EmissiveParams"));
+    const auto tfParamsSlotExt = slot(QStringLiteral("ThinFilmParams"));
+    const auto retroSlotExt = slot(QStringLiteral("Retroreflection"));
+
+    const QImage txImg = loadSlotImg(txSlotExt);
+    const QImage txScatRaw = loadSlotImg(txScatSlotExt);
+    const QImage retroRaw = loadSlotImg(retroSlotExt);
+    const QImage coatColRaw = loadSlotImg(coatColSlotExt);
+    const QImage coatParamsRaw = loadSlotImg(coatParamsSlotExt);
+    const QImage fuzzColImg = loadSlotImg(fuzzColSlotExt);
+    const QImage sssParamsImg = loadSlotImg(sssParamsSlotExt);
+    const QImage baseExtrasRaw = loadSlotImg(baseExtrasSlotExt);
+    const QImage emParamsRaw = loadSlotImg(emParamsSlotExt);
+    const QImage tfParamsRaw = loadSlotImg(tfParamsSlotExt);
+    const QImage txParamsRaw = loadSlotImg(txParamsSlotExt);
+
+    // Cache composite extended slots by source cache keys
+    static qint64 s_extKeys[10] = {};
+    static QImage s_txScatPacked, s_coatColPacked, s_misc1Packed, s_misc2Packed;
+    const qint64 curExtKeys[10] = {
+        txScatRaw.isNull() ? 0 : txScatRaw.cacheKey(),
+        retroRaw.isNull() ? 0 : retroRaw.cacheKey(),
+        coatColRaw.isNull() ? 0 : coatColRaw.cacheKey(),
+        coatParamsRaw.isNull() ? 0 : coatParamsRaw.cacheKey(),
+        baseExtrasRaw.isNull() ? 0 : baseExtrasRaw.cacheKey(),
+        emParamsRaw.isNull() ? 0 : emParamsRaw.cacheKey(),
+        tfParamsRaw.isNull() ? 0 : tfParamsRaw.cacheKey(),
+        txParamsRaw.isNull() ? 0 : txParamsRaw.cacheKey(),
+        0, 0
+    };
+    if (std::memcmp(s_extKeys, curExtKeys, sizeof(s_extKeys)) != 0) {
+        std::memcpy(s_extKeys, curExtKeys, sizeof(s_extKeys));
+        s_txScatPacked = packChannel(txScatRaw, 0, 0, txScatRaw, 1, 0, txScatRaw, 2, 0, retroRaw, 1, 64);
+        s_coatColPacked = packChannel(coatColRaw, 0, 255, coatColRaw, 1, 255, coatColRaw, 2, 255, coatParamsRaw, 2, 0);
+        s_misc1Packed = packChannel(baseExtrasRaw, 0, 255, baseExtrasRaw, 1, 0, emParamsRaw, 0, 255, tfParamsRaw, 0, 51);
+        s_misc2Packed = packChannel(coatParamsRaw, 0, 77, coatParamsRaw, 1, 255, txParamsRaw, 0, 0, txParamsRaw, 1, 128);
+    }
+
+    // Combined Material (m_uvSet == 3): composite UV1 & UV2 over UV0 on CPU (cached by image keys)
+    QImage effectiveBaseImg = m_baseImage;
+    QImage effectiveRmaosImg = m_rmaosImage;
+    QImage effectiveEmissiveImg = m_emissiveImage;
+    if (m_uvSet == 3 && (m_secondaryLayerActive || m_tertiaryLayerActive)) {
+        auto compositeLayer = [](const QImage& baseImg, const QColor& baseDef,
+                                 const QImage& overImg, const QColor& overDef,
+                                 const QImage& covImg, float constCov, float bias, float contrast, float softness,
+                                 bool isNormal) -> QImage {
+            if (overImg.isNull() && overDef == baseDef && constCov <= 1e-4f) return baseImg;
+            const int w = std::max({baseImg.width(), overImg.width(), covImg.width(), 64});
+            const int h = std::max({baseImg.height(), overImg.height(), covImg.height(), 64});
+            auto prep = [w, h](const QImage& img) -> QImage {
+                if (img.isNull()) return {};
+                QImage r = (img.width() == w && img.height() == h) ? img : img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                return (r.format() == QImage::Format_RGBA8888) ? r : r.convertToFormat(QImage::Format_RGBA8888);
+            };
+            const QImage pb = prep(baseImg), po = prep(overImg), pc = prep(covImg);
+            QImage out(w, h, QImage::Format_RGBA8888);
+            const uchar bDef[4] = {uchar(baseDef.red()), uchar(baseDef.green()), uchar(baseDef.blue()), uchar(baseDef.alpha())};
+            const uchar oDef[4] = {uchar(overDef.red()), uchar(overDef.green()), uchar(overDef.blue()), uchar(overDef.alpha())};
+            const float soft = std::max(softness, 1e-3f);
+            for (int y = 0; y < h; ++y) {
+                uchar* dst = out.scanLine(y);
+                const uchar* sb = pb.isNull() ? nullptr : pb.constScanLine(y);
+                const uchar* so = po.isNull() ? nullptr : po.constScanLine(y);
+                const uchar* sc = pc.isNull() ? nullptr : pc.constScanLine(y);
+                for (int x = 0; x < w; ++x) {
+                    const float rawCov = sc ? (sc[x * 4 + 0] / 255.0f) : constCov;
+                    float t = (rawCov - 0.5f) * contrast + 0.5f + bias;
+                    t = std::clamp((t - (0.5f - soft * 0.5f)) / soft, 0.0f, 1.0f);
+                    t = t * t * (3.0f - 2.0f * t);
+                    for (int c = 0; c < 4; ++c) {
+                        const float bv = sb ? sb[x * 4 + c] : bDef[c];
+                        const float ov = so ? so[x * 4 + c] : oDef[c];
+                        const float v = (isNormal && c == 3) ? bv : (bv + (ov - bv) * t);
+                        dst[x * 4 + c] = uchar(std::clamp(v + 0.5f, 0.0f, 255.0f));
+                    }
+                }
+            }
+            return out;
+        };
+        if (m_secondaryLayerActive) {
+            const float cCov = m_hasLayerCoverage ? m_layerCoverageFallback : m_constantCoverage;
+            effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_secondaryBaseImage, m_secondaryBaseColor,
+                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
+            effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_secondaryNormalImage, m_secondaryNormalColor,
+                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, true);
+            effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
+                m_secondaryRmaosImage, QColor::fromRgbF(m_secondaryRoughness, m_secondaryMetallic, m_secondaryAo, m_secondarySpecularWeight),
+                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
+            if (!m_secondaryEmissiveImage.isNull() || m_secondaryEmissiveIntensity > 1e-4f)
+                effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_secondaryEmissiveImage, m_secondaryEmissiveColor,
+                    m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
+        }
+        if (m_tertiaryLayerActive) {
+            const float cCov = m_hasTertiaryCoverage ? m_tertiaryCoverageFallback : m_tConstantCoverage;
+            effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_tertiaryBaseImage, m_tertiaryBaseColor,
+                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+            effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_tertiaryNormalImage, m_tertiaryNormalColor,
+                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, true);
+            effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
+                m_tertiaryRmaosImage, QColor::fromRgbF(m_tertiaryRoughness, m_tertiaryMetallic, m_tertiaryAo, m_tertiarySpecularWeight),
+                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+            if (!m_tertiaryEmissiveImage.isNull() || m_tertiaryEmissiveIntensity > 1e-4f)
+                effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_tertiaryEmissiveImage, m_tertiaryEmissiveColor,
+                    m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+        }
+    }
+
     m_vkRenderer->setTextures(
-        m_baseImage, m_baseColor,
+        effectiveBaseImg, m_baseColor,
         effectiveNormalImg, m_normalColor,
-        m_rmaosImage, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
-        m_emissiveImage, m_emissiveColor,
+        effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
+        effectiveEmissiveImg, m_emissiveColor,
         m_specialImages[SpecularColorLayer], specFallback,
         m_heightImage, QColor(hVal, hVal, hVal),
         m_specialImages[SubsurfaceLayer], Qt::white,
@@ -4014,7 +4171,14 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         m_specialImages[TintMaskLayer], QColor(0, 0, 0, 0),
         m_specialImages[DetailNormalLayer], QColor(128, 128, 255, 255),
         bentAndDistImg, QColor(128, 128, 128, 128),
-        extraMasksImg, QColor(255, 0, 255, 255));
+        extraMasksImg, QColor(255, 0, 255, 255),
+        txImg, QColor(255, 255, 255, 255),
+        s_txScatPacked, QColor(0, 0, 0, 64),
+        s_coatColPacked, QColor(255, 255, 255, 0),
+        fuzzColImg, QColor(255, 255, 255, 128),
+        sssParamsImg, QColor(255, 255, 128, 255),
+        s_misc1Packed, QColor(255, 0, 255, 51),
+        s_misc2Packed, QColor(77, 255, 0, 128));
 
     if (m_companionsDirty && m_vkRenderer) {
         QVector<VkPreviewRenderer::CompanionMaterialData> vkComp;
@@ -4466,12 +4630,68 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     p.uniforms.uSurfaceDataExtra[2] = poroOn ? float(rmaosSlotVk.values.value(QStringLiteral("porosity")).toDouble(0.5)) : 0.0f;
     p.uniforms.uSurfaceDataExtra[3] = hasPoroMap ? 2.0f : (poroOn ? 1.0f : 0.0f);
 
-    p.uniforms.uFlags0[0] = (m_hasBase && !m_overrideBaseColor) ? 1.0f : 0.0f;
-    p.uniforms.uFlags0[1] = ((m_hasNormal && !m_overrideNormal) || dynOn) ? 1.0f : 0.0f;
-    p.uniforms.uFlags0[2] = m_hasRmaos ? 1.0f : 0.0f;
+    p.uniforms.uFlags0[0] = ((m_hasBase && !m_overrideBaseColor) || (m_uvSet == 3 && !effectiveBaseImg.isNull())) ? 1.0f : 0.0f;
+    p.uniforms.uFlags0[1] = ((m_hasNormal && !m_overrideNormal) || dynOn || (m_uvSet == 3 && !effectiveNormalImg.isNull())) ? 1.0f : 0.0f;
+    p.uniforms.uFlags0[2] = (m_hasRmaos || (m_uvSet == 3 && !effectiveRmaosImg.isNull())) ? 1.0f : 0.0f;
     const auto emSlotFlag = slot(QStringLiteral("Emissive"));
     p.uniforms.uFlags0[3] = (inputOn(emSlotFlag, QStringLiteral("emission_color")) && m_hasEmissive && !emSlotFlag.path.trimmed().isEmpty()
         && !emSlotFlag.values.value(QStringLiteral("emission_color_override")).toBool(false)) ? 1.0f : 0.0f;
+
+    // Extended texture flags (texFlags3: 20-bit bitmask for slots 13..19) + UV transform/animation/oscillation
+    const auto hasMapDirect = [&](const Pbr::TextureSlotState& st, const QString& param, const QImage& img, const QString& swapKey = QString()) -> bool {
+        if (!inputOn(st, param) || img.isNull()) return false;
+        if (st.values.value(param + QStringLiteral("_override")).toBool(false)) return false;
+        return swapKey.isEmpty() ? !st.path.trimmed().isEmpty() : hasSwapPathExt(st, swapKey);
+    };
+    const int texFlags3 =
+        (hasMapDirect(txSlotExt, QStringLiteral("transmission_color"), txImg) ? (1 << 0) : 0) |
+        (hasMapDirect(txSlotExt, QStringLiteral("transmission_weight"), txImg, QStringLiteral("swapA")) ? (1 << 1) : 0) |
+        (hasMapDirect(txScatSlotExt, QStringLiteral("transmission_scatter"), s_txScatPacked) ? (1 << 2) : 0) |
+        (hasMapDirect(retroSlotExt, QStringLiteral("retroreflection_roughness"), s_txScatPacked, QStringLiteral("swapG")) ? (1 << 3) : 0) |
+        (hasMapDirect(coatColSlotExt, QStringLiteral("coat_color"), s_coatColPacked) ? (1 << 4) : 0) |
+        (hasMapDirect(coatParamsSlotExt, QStringLiteral("coat_roughness_anisotropy"), s_coatColPacked, QStringLiteral("swapB")) ? (1 << 5) : 0) |
+        (hasMapDirect(fuzzColSlotExt, QStringLiteral("fuzz_color"), fuzzColImg) ? (1 << 6) : 0) |
+        (hasMapDirect(fuzzColSlotExt, QStringLiteral("fuzz_roughness"), fuzzColImg, QStringLiteral("swapA")) ? (1 << 7) : 0) |
+        (hasMapDirect(sssParamsSlotExt, QStringLiteral("subsurface_radius"), sssParamsImg, QStringLiteral("swapR")) ? (1 << 8) : 0) |
+        (hasMapDirect(sssParamsSlotExt, QStringLiteral("subsurface_thickness"), sssParamsImg, QStringLiteral("swapG")) ? (1 << 9) : 0) |
+        (hasMapDirect(sssParamsSlotExt, QStringLiteral("subsurface_scatter_anisotropy"), sssParamsImg, QStringLiteral("swapB")) ? (1 << 10) : 0) |
+        (hasMapDirect(sssParamsSlotExt, QStringLiteral("subsurface_scale"), sssParamsImg, QStringLiteral("swapA")) ? (1 << 11) : 0) |
+        (hasMapDirect(baseExtrasSlotExt, QStringLiteral("base_weight"), s_misc1Packed, QStringLiteral("swapR")) ? (1 << 12) : 0) |
+        (hasMapDirect(baseExtrasSlotExt, QStringLiteral("base_diffuse_roughness"), s_misc1Packed, QStringLiteral("swapG")) ? (1 << 13) : 0) |
+        (hasMapDirect(emParamsSlotExt, QStringLiteral("emission_luminance"), s_misc1Packed, QStringLiteral("swapR")) ? (1 << 14) : 0) |
+        (hasMapDirect(tfParamsSlotExt, QStringLiteral("thin_film_ior"), s_misc1Packed, QStringLiteral("swapR")) ? (1 << 15) : 0) |
+        (hasMapDirect(coatParamsSlotExt, QStringLiteral("coat_ior"), s_misc2Packed, QStringLiteral("swapR")) ? (1 << 16) : 0) |
+        (hasMapDirect(coatParamsSlotExt, QStringLiteral("coat_darkening"), s_misc2Packed, QStringLiteral("swapG")) ? (1 << 17) : 0) |
+        (hasMapDirect(txParamsSlotExt, QStringLiteral("transmission_depth"), s_misc2Packed, QStringLiteral("swapR")) ? (1 << 18) : 0) |
+        (hasMapDirect(txParamsSlotExt, QStringLiteral("transmission_scatter_anisotropy"), s_misc2Packed, QStringLiteral("swapG")) ? (1 << 19) : 0);
+
+    // Evaluate UV transform + scroll/rotate animation + oscillation ("breathing") for active layer
+    const QVector4D uvXform = (soloLayer == 1) ? m_uvTransform1 : ((soloLayer == 2) ? m_uvTransform2 : m_uvTransform0);
+    const QVector4D uvAnim = (soloLayer == 1) ? m_uvAnimation1 : ((soloLayer == 2) ? m_uvAnimation2 : m_uvAnimation0);
+    const float uvRotDeg = (soloLayer == 1) ? m_uvRotation1 : ((soloLayer == 2) ? m_uvRotation2 : m_uvRotation0);
+    const int oscIdx = std::clamp(soloLayer, 0, 2);
+    float oscWaveVal = 0.0f;
+    if (m_oscFreq[oscIdx] > 1e-5f) {
+        const double cyc = std::fmod(m_previewTime * double(m_oscFreq[oscIdx]) + double(m_oscPhase[oscIdx]), 1.0);
+        const float ph = float(cyc < 0.0 ? cyc + 1.0 : cyc);
+        if (m_oscWave[oscIdx] == 1) oscWaveVal = 1.0f - 4.0f * std::abs(ph - 0.5f); // Triangle
+        else if (m_oscWave[oscIdx] == 2) oscWaveVal = (ph < m_oscDuty[oscIdx]) ? 1.0f : -1.0f; // Pulse
+        else if (m_oscWave[oscIdx] == 3) { const float s = 0.5f - 0.5f * std::cos(ph * 6.2831853f); oscWaveVal = (s * s * (3.0f - 2.0f * s)) * 2.0f - 1.0f; } // Breathing
+        else oscWaveVal = std::sin(ph * 6.2831853f); // Sine
+    }
+    const float tAnim = float(m_previewTime) + uvAnim.w();
+    const float scaleOsc = std::max(0.05f, 1.0f + m_oscScaleAmp[oscIdx] * oscWaveVal);
+    const float uvTileMul = m_flatView ? 1.0f : std::max(m_uvTiling, 0.01f);
+    p.uniforms.uUvTransform[0] = uvXform.x() * uvTileMul * scaleOsc;
+    p.uniforms.uUvTransform[1] = uvXform.y() * uvTileMul * scaleOsc;
+    p.uniforms.uUvTransform[2] = uvXform.z() + uvAnim.x() * tAnim + m_oscOffsetAmp[oscIdx].x() * oscWaveVal;
+    p.uniforms.uUvTransform[3] = uvXform.w() + uvAnim.y() * tAnim + m_oscOffsetAmp[oscIdx].y() * oscWaveVal;
+    p.uniforms.uUvAnimExtra[0] = qDegreesToRadians(uvRotDeg + uvAnim.z() * tAnim + m_oscRotAmp[oscIdx] * oscWaveVal);
+    p.uniforms.uUvAnimExtra[1] = float(texFlags3);
+    p.uniforms.uUvAnimExtra[2] = std::max(0.0f, 1.0f + m_oscEmissiveAmp[oscIdx] * oscWaveVal);
+    p.uniforms.uUvAnimExtra[3] = std::clamp(1.0f + m_oscCoverageAmp[oscIdx] * oscWaveVal, 0.0f, 2.0f);
+    if (m_oscNormalAmp[oscIdx] > 1e-4f)
+        p.uniforms.uSubsurfaceParams[3] = std::max(0.0f, m_normalStrength * (1.0f + m_oscNormalAmp[oscIdx] * oscWaveVal));
 
     p.uniforms.uFlags1[0] = float(int(m_debugView));
     p.uniforms.uFlags1[1] = float(int(m_debugViewLeft));

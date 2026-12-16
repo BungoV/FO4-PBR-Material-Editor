@@ -65,6 +65,8 @@ struct VkPbrFrameUniforms {
     float uFillColor[4];           // rgb = fill light color (linear), w = 0
     float uRimDirIntensity[4];     // xyz = dir to rim/back light, w = rim intensity (0 = off)
     float uRimColor[4];            // rgb = rim light color (linear), w = 0
+    float uUvTransform[4];         // xy = uvScale (incl. tiling + osc), zw = uvOffset (incl. scroll + osc)
+    float uUvAnimExtra[4];         // x = uvRotRad, y = texFlags3 (20-bit mask), z = oscEmissiveMul, w = oscOpacityMul
 };
 
 struct VkPbrVertex {
@@ -105,7 +107,14 @@ public:
                      const QImage& tintMask = QImage(), const QColor& tintMaskFallback = QColor(0, 0, 0, 0),
                      const QImage& detailNormal = QImage(), const QColor& detailNormalFallback = QColor(128, 128, 255, 255),
                      const QImage& bentNormal = QImage(), const QColor& bentNormalFallback = QColor(128, 128, 255, 255),
-                     const QImage& extraMasks = QImage(), const QColor& extraMasksFallback = QColor(255, 0, 255, 255));
+                     const QImage& extraMasks = QImage(), const QColor& extraMasksFallback = QColor(255, 0, 255, 255),
+                     const QImage& transmission = QImage(), const QColor& transmissionFallback = QColor(255, 255, 255, 255),
+                     const QImage& txScatter = QImage(), const QColor& txScatterFallback = QColor(0, 0, 0, 64),
+                     const QImage& coatColor = QImage(), const QColor& coatColorFallback = QColor(255, 255, 255, 0),
+                     const QImage& fuzzColor = QImage(), const QColor& fuzzColorFallback = QColor(255, 255, 255, 128),
+                     const QImage& sssParams = QImage(), const QColor& sssParamsFallback = QColor(255, 255, 128, 255),
+                     const QImage& miscParams = QImage(), const QColor& miscParamsFallback = QColor(255, 0, 255, 51),
+                     const QImage& miscParams2 = QImage(), const QColor& miscParams2Fallback = QColor(77, 255, 0, 128));
 
     struct CompanionMaterialData {
         QString cacheKey;
@@ -349,9 +358,10 @@ private:
     bool m_blasDirty = true;
     bool m_tlasDirty = true;
 
-    // Textures (0=base, 1=normal, 2=rmaos, 3=emissive, 4=specColor, 5=height, 6=subsurface, 7=coat, 8=surfaceFx, 9=tintMask, 10=detailNormal, 11=bentNormal, 12=extraMasks)
-    VkImageHandle m_slotTextures[13];
-    QPair<qint64, QRgb> m_slotKeys[13];
+    // Textures (0..12 core + 13..19 extended scalar/color maps)
+    static constexpr int kSlotTextureCount = 20;
+    VkImageHandle m_slotTextures[kSlotTextureCount];
+    QPair<qint64, QRgb> m_slotKeys[kSlotTextureCount];
     VkImageHandle m_brdfLut;
     VkImageHandle m_envSource;
     VkImageHandle m_envPrefilter;
