@@ -2516,14 +2516,14 @@ void MainWindow::buildMenus()
     auto* edit = addBarMenu(tr("&Edit"));
     edit->addAction(m_undoStack->createUndoAction(this, tr("&Undo")));
     edit->addAction(m_undoStack->createRedoAction(this, tr("&Redo")));
-
-    auto* settings = addBarMenu(tr("&Settings"));
-    auto* openSettingsAct = settings->addAction(tr("Settings…"), this, [this] { showSettingsDialog(0); });
+    edit->addSeparator();
+    auto* openSettingsAct = edit->addAction(tr("Settings…"), this, [this] { showSettingsDialog(0); });
     openSettingsAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
-    settings->addSeparator();
-    settings->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
-    settings->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
-    settings->addAction(tr("Texture Browser…"), this, [this] { TextureBrowserDialog(m_textureRoot, this).exec(); });
+
+    auto* tools = addBarMenu(tr("&Tools"));
+    tools->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
+    tools->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
+    tools->addAction(tr("Texture Browser…"), this, [this] { TextureBrowserDialog(m_textureRoot, this).exec(); });
 
     auto* view = addBarMenu(tr("&View"));
     auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
