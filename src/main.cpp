@@ -660,12 +660,16 @@ int main(int argc, char* argv[])
         startupFile = argument;
         break;
     }
-    if (!startupFile.isEmpty()) window.openFile(startupFile);
-    else window.restoreLastSession();
-    window.ensureWorkspaceBuilt();
-    if (profileStartup) qInfo("startup: session+workspace %lld ms", startupTimer.elapsed());
     window.showMaximized();
     if (profileStartup) qInfo("startup: showMaximized %lld ms", startupTimer.elapsed());
+    // Restore tabs and build the active editor page on the first event-loop tick
+    // so the main window appears immediately before thumbnails and the 3D viewport load.
+    QTimer::singleShot(0, &window, [&window, startupFile, profileStartup, startupTimer] {
+        if (!startupFile.isEmpty()) window.openFile(startupFile);
+        else window.restoreLastSession();
+        window.ensureWorkspaceBuilt();
+        if (profileStartup) qInfo("startup: session+workspace %lld ms", startupTimer.elapsed());
+    });
     const int smokeIndex = application.arguments().indexOf(QStringLiteral("--ui-smoke"));
     if (smokeIndex >= 0 && smokeIndex + 1 < application.arguments().size()) {
         const QString output = application.arguments().at(smokeIndex + 1);

@@ -6641,8 +6641,11 @@ void MaterialPreviewWidget::loadPreviewSettings()
     m_keyColor->setColor(QColor(s.value(QStringLiteral("Preview/keyColor"),temperatureColor(m_temperature->currentData().toInt()).name()).toString()));
     m_materialCanvas->setPlaneOptions(static_cast<PreviewMeshes::PlaneOrientation>(m_planeOrientation->currentIndex()),m_twoSided->isChecked());
     const auto restoredShape = static_cast<PbrPreviewGL::Shape>(m_shape->currentData().toInt());
-    if(restoredShape==PbrPreviewGL::Shape::Custom){const QString path=s.value(QStringLiteral("Preview/customMesh"),s.value(QStringLiteral("Preview/customFbx"))).toString();QString error;if(!m_materialCanvas->loadCustomMesh(path,&error)){m_shape->setCurrentIndex(0);m_materialCanvas->setShape(PbrPreviewGL::Shape::Plane);}}
-    else m_materialCanvas->setShape(restoredShape);
+    const QString deferredMeshPath = (restoredShape == PbrPreviewGL::Shape::Custom)
+        ? s.value(QStringLiteral("Preview/customMesh"), s.value(QStringLiteral("Preview/customFbx"))).toString()
+        : QString();
+    if (restoredShape != PbrPreviewGL::Shape::Custom)
+        m_materialCanvas->setShape(restoredShape);
     // After the shape restore, never before: flat view switches the shape to a
     // plane, and the line above would put the mesh straight back.
     // The converter opens flat — conversion work is judging maps against each
@@ -6682,7 +6685,22 @@ void MaterialPreviewWidget::loadPreviewSettings()
                                       rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));
      m_referenceCanvas->setExtraLights(fOn,float(m_fillIntensity->value()),m_fillColor->color(),float(m_fillYaw->value()),float(m_fillPitch->value()),
                                        rOn,float(m_rimIntensity->value()),m_rimColor->color(),float(m_rimYaw->value()),float(m_rimPitch->value()));}
-    m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));reloadPreviewCubemaps();refreshMeshControls();if(needsSave)savePreviewSettings();
+    m_materialCanvas->setLighting(float(m_keyIntensity->value()),m_keyColor->color(),float(m_keyYaw->value()),float(m_keyPitch->value()),float(m_environmentIntensity->value()),float(m_environmentYaw->value()),float(m_exposure->value()));m_materialCanvas->setShadows(m_shadows->isChecked(),float(m_shadowIntensity->value()));
+    if (needsSave) savePreviewSettings();
+    // Defer heavy 3D startup loads (custom NIF mesh + submesh textures + EXR HDRI decode/prefilter)
+    // until right after the main window is visible and interactive on screen.
+    QTimer::singleShot(25, this, [this, deferredMeshPath] {
+        if (!deferredMeshPath.isEmpty()) {
+            QString error;
+            if (!m_materialCanvas->loadCustomMesh(deferredMeshPath, &error)) {
+                QSignalBlocker sb(m_shape);
+                m_shape->setCurrentIndex(0);
+                m_materialCanvas->setShape(PbrPreviewGL::Shape::Plane);
+            }
+        }
+        reloadPreviewCubemaps();
+        refreshMeshControls();
+    });
 }
 
 MaterialPreviewWidget::~MaterialPreviewWidget()
