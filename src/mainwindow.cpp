@@ -2524,35 +2524,6 @@ void MainWindow::buildMenus()
     settings->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
     settings->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
     settings->addAction(tr("Texture Browser…"), this, [this] { TextureBrowserDialog(m_textureRoot, this).exec(); });
-    settings->addSeparator();
-
-    auto* addFeature = settings->addMenu(tr("Add Feature…"));
-    const auto exposeFeature = [this](const QString& page) {
-        if (!m_pageByName.contains(page)) {
-            QMessageBox::information(this, tr("Feature unavailable"),
-                tr("%1 is not available for the selected shader type.").arg(page));
-            return;
-        }
-        if (!m_advancedInterface) setAdvancedInterface(true);
-        showPage(page);
-    };
-    addFeature->addAction(tr("Dynamic Normals"), this, [this] {
-        if (!m_pageByName.contains(QStringLiteral("Geometry"))) {
-            QMessageBox::information(this, tr("Feature unavailable"),
-                tr("Dynamic Normals is not available for the selected shader type."));
-            return;
-        }
-        showPage(QStringLiteral("Geometry"));
-        if (auto* tabs = qobject_cast<QTabWidget*>(m_pageByName.value(QStringLiteral("Geometry")))) {
-            for (int i = 0; i < tabs->count(); ++i) {
-                if (tabs->tabText(i) == tr("Dynamic Normals")) {
-                    tabs->setCurrentIndex(i);
-                    break;
-                }
-            }
-        }
-    });
-    addFeature->addAction(tr("Advanced Rendering"), this, [exposeFeature] { exposeFeature(QStringLiteral("Advanced")); });
 
     auto* view = addBarMenu(tr("&View"));
     auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
