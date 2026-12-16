@@ -5309,20 +5309,20 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
         auto* btn = new QToolButton(parent);
         btn->setObjectName(QStringLiteral("PaneCloseButton"));
         btn->setAutoRaise(true);
-        btn->setFixedSize(20, 20);
+        btn->setFixedSize(18, 18);
         btn->setToolTip(tip);
-        QPixmap pm(24, 24);
+        QPixmap pm(20, 20);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         {
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
-            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.3, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.5, 2.5), QPointF(7.5, 7.5));
+            p.drawLine(QPointF(7.5, 2.5), QPointF(2.5, 7.5));
         }
         btn->setIcon(QIcon(pm));
-        btn->setIconSize(QSize(12, 12));
+        btn->setIconSize(QSize(10, 10));
         return btn;
     };
     auto* titleRow = new QHBoxLayout();
@@ -5844,22 +5844,27 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     auto* inspCloseBtn = new QToolButton(tabs);
     inspCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
     inspCloseBtn->setAutoRaise(true);
-    inspCloseBtn->setFixedSize(20, 20);
+    inspCloseBtn->setFixedSize(18, 18);
     inspCloseBtn->setToolTip(tr("Close Preview Inspector (F10)"));
     {
-        QPixmap pm(24, 24);
+        QPixmap pm(20, 20);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         QPainter p(&pm);
         p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
-        p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+        p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.3, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(2.5, 2.5), QPointF(7.5, 7.5));
+        p.drawLine(QPointF(7.5, 2.5), QPointF(2.5, 7.5));
         inspCloseBtn->setIcon(QIcon(pm));
-        inspCloseBtn->setIconSize(QSize(12, 12));
+        inspCloseBtn->setIconSize(QSize(10, 10));
     }
     connect(inspCloseBtn, &QToolButton::clicked, this, &MaterialPreviewWidget::closeInspectorRequested);
-    tabs->setCornerWidget(inspCloseBtn, Qt::TopRightCorner);
+    auto* inspCorner = new QWidget(tabs);
+    auto* inspCornerLay = new QHBoxLayout(inspCorner);
+    inspCornerLay->setContentsMargins(0, 0, 0, 6);
+    inspCornerLay->setSpacing(0);
+    inspCornerLay->addWidget(inspCloseBtn, 0, Qt::AlignTop);
+    tabs->setCornerWidget(inspCorner, Qt::TopRightCorner);
     // The tab pages outgrew the fixed panel height; scrolling beats letting
     // the form layout compress and clip its rows.
     const auto wrapSettingsTab=[tabs](QWidget* page){

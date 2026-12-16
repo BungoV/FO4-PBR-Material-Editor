@@ -1106,20 +1106,20 @@ void MainWindow::buildWindow()
         auto* btn = new QToolButton(parent);
         btn->setObjectName(QStringLiteral("PaneCloseButton"));
         btn->setAutoRaise(true);
-        btn->setFixedSize(20, 20);
+        btn->setFixedSize(18, 18);
         btn->setToolTip(tip);
-        QPixmap pm(24, 24);
+        QPixmap pm(20, 20);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         {
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
-            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.3, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.5, 2.5), QPointF(7.5, 7.5));
+            p.drawLine(QPointF(7.5, 2.5), QPointF(2.5, 7.5));
         }
         btn->setIcon(QIcon(pm));
-        btn->setIconSize(QSize(12, 12));
+        btn->setIconSize(QSize(10, 10));
         return btn;
     };
     auto* browserHead = new QHBoxLayout();
@@ -4685,24 +4685,24 @@ void MainWindow::rebuildNavigation()
         auto* editorCloseBtn = new QToolButton(m_navBar);
         editorCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
         editorCloseBtn->setAutoRaise(true);
-        editorCloseBtn->setFixedSize(20, 20);
+        editorCloseBtn->setFixedSize(18, 18);
         editorCloseBtn->setToolTip(tr("Close Material Editor (F8)"));
         {
-            QPixmap pm(24, 24);
+            QPixmap pm(20, 20);
             pm.setDevicePixelRatio(2.0);
             pm.fill(Qt::transparent);
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
-            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.3, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.5, 2.5), QPointF(7.5, 7.5));
+            p.drawLine(QPointF(7.5, 2.5), QPointF(2.5, 7.5));
             editorCloseBtn->setIcon(QIcon(pm));
-            editorCloseBtn->setIconSize(QSize(12, 12));
+            editorCloseBtn->setIconSize(QSize(10, 10));
         }
         connect(editorCloseBtn, &QToolButton::clicked, this, [this] {
             if (m_editorAction) m_editorAction->setChecked(false);
         });
-        m_navBarLayout->addWidget(editorCloseBtn, 0, Qt::AlignVCenter);
+        m_navBarLayout->addWidget(editorCloseBtn, 0, Qt::AlignTop);
     }
 }
 
@@ -6383,24 +6383,24 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         auto* legCloseBtn = new QToolButton(navStrip);
         legCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
         legCloseBtn->setAutoRaise(true);
-        legCloseBtn->setFixedSize(20, 20);
+        legCloseBtn->setFixedSize(18, 18);
         legCloseBtn->setToolTip(tr("Close Material Editor (F8)"));
-        QPixmap pm(24, 24);
+        QPixmap pm(20, 20);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         {
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
-            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.3, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(2.5, 2.5), QPointF(7.5, 7.5));
+            p.drawLine(QPointF(7.5, 2.5), QPointF(2.5, 7.5));
         }
         legCloseBtn->setIcon(QIcon(pm));
-        legCloseBtn->setIconSize(QSize(12, 12));
+        legCloseBtn->setIconSize(QSize(10, 10));
         connect(legCloseBtn, &QToolButton::clicked, this, [this] {
             if (m_editorAction) m_editorAction->setChecked(false);
         });
-        navLay->addWidget(legCloseBtn, 0, Qt::AlignVCenter);
+        navLay->addWidget(legCloseBtn, 0, Qt::AlignTop);
     }
     matBtn->setChecked(true);
     stack->setCurrentIndex(1);
