@@ -1070,13 +1070,36 @@ struct UpscaleModelMapping {
     QString modelPath;
 };
 
+inline QStringList upscaleSourceFormats()
+{
+    return {
+        QStringLiteral("Any"),
+        QStringLiteral("Uncompressed"),
+        QStringLiteral("BC7"),
+        QStringLiteral("BC5 / ATI2"),
+        QStringLiteral("BC4 / ATI1"),
+        QStringLiteral("BC3 / DXT5"),
+        QStringLiteral("BC1 / DXT1"),
+        QStringLiteral("JPEG")
+    };
+}
+
 inline QString classifySourceFormat(const QString& sourceFormat)
 {
     const QString fmt = sourceFormat.trimmed().toUpper();
-    if (fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1"))
+    if (fmt.startsWith(QLatin1String("BC1")) || fmt.startsWith(QLatin1String("DXT1")))
         return QStringLiteral("BC1 / DXT1");
-    if (fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI")))
-        return QStringLiteral("BC7 / BC5");
+    if (fmt.startsWith(QLatin1String("BC2")) || fmt.startsWith(QLatin1String("BC3"))
+        || fmt.startsWith(QLatin1String("DXT3")) || fmt.startsWith(QLatin1String("DXT5")))
+        return QStringLiteral("BC3 / DXT5");
+    if (fmt.startsWith(QLatin1String("BC4")) || fmt.startsWith(QLatin1String("ATI1")))
+        return QStringLiteral("BC4 / ATI1");
+    if (fmt.startsWith(QLatin1String("BC5")) || fmt.startsWith(QLatin1String("ATI2")))
+        return QStringLiteral("BC5 / ATI2");
+    if (fmt.startsWith(QLatin1String("BC7")) || fmt.startsWith(QLatin1String("BC6")))
+        return QStringLiteral("BC7");
+    if (fmt == QLatin1String("JPG") || fmt == QLatin1String("JPEG"))
+        return QStringLiteral("JPEG");
     return QStringLiteral("Uncompressed");
 }
 
@@ -1095,6 +1118,7 @@ inline QVector<UpscaleModelMapping> loadUpscaleMappings(const QSettings& st)
                 m.paramName = p;
                 m.format = o.value(QStringLiteral("format")).toString(QStringLiteral("Any")).trimmed();
                 if (m.format.isEmpty()) m.format = QStringLiteral("Any");
+                if (m.format == QLatin1String("BC7 / BC5")) m.format = QStringLiteral("BC7");
                 m.modelPath = o.value(QStringLiteral("model")).toString().trimmed();
                 out.append(m);
             }
@@ -1109,7 +1133,7 @@ inline QVector<UpscaleModelMapping> loadUpscaleMappings(const QSettings& st)
     };
     migrateKey(QStringLiteral("Upscaler/albedoModel"), QStringLiteral("base_color"), QStringLiteral("Any"));
     migrateKey(QStringLiteral("Upscaler/normalModelRaw"), QStringLiteral("geometry_normal"), QStringLiteral("Uncompressed"));
-    migrateKey(QStringLiteral("Upscaler/normalModelBc7"), QStringLiteral("geometry_normal"), QStringLiteral("BC7 / BC5"));
+    migrateKey(QStringLiteral("Upscaler/normalModelBc7"), QStringLiteral("geometry_normal"), QStringLiteral("BC7"));
     migrateKey(QStringLiteral("Upscaler/normalModelBc1"), QStringLiteral("geometry_normal"), QStringLiteral("BC1 / DXT1"));
     migrateKey(QStringLiteral("Upscaler/scalarModel"), QStringLiteral("specular_roughness"), QStringLiteral("Any"));
     migrateKey(QStringLiteral("Upscaler/opacityModel"), QStringLiteral("geometry_opacity"), QStringLiteral("Any"));
@@ -1135,17 +1159,24 @@ inline QString resolveUpscaleModel(const QSettings& st, const QString& paramName
 {
     const QVector<UpscaleModelMapping> mappings = loadUpscaleMappings(st);
     const QString fmtBucket = classifySourceFormat(sourceFormat);
+    auto findExact = [&](const QString& fmt) -> QString {
+        for (const UpscaleModelMapping& m : mappings) {
+            if (m.paramName == paramName && m.format == fmt && !m.modelPath.isEmpty())
+                return m.modelPath;
+        }
+        return {};
+    };
     // 1. Exact (paramName, sourceFormat) match
-    for (const UpscaleModelMapping& m : mappings) {
-        if (m.paramName == paramName && m.format == fmtBucket && !m.modelPath.isEmpty())
-            return m.modelPath;
+    if (const QString hit = findExact(fmtBucket); !hit.isEmpty()) return hit;
+    // 2. Smart compression-family fallbacks (BC5 -> BC7 for 4x-Normal-RG0-BC7; BC3 -> BC1 for shared RGB565 blocks)
+    if (fmtBucket == QLatin1String("BC5 / ATI2")) {
+        if (const QString hit = findExact(QStringLiteral("BC7")); !hit.isEmpty()) return hit;
+    } else if (fmtBucket == QLatin1String("BC3 / DXT5")) {
+        if (const QString hit = findExact(QStringLiteral("BC1 / DXT1")); !hit.isEmpty()) return hit;
     }
-    // 2. Fallback to (paramName, Any)
-    for (const UpscaleModelMapping& m : mappings) {
-        if (m.paramName == paramName && m.format == QLatin1String("Any") && !m.modelPath.isEmpty())
-            return m.modelPath;
-    }
-    // 3. Fallback to any configured model for this exact paramName
+    // 3. Fallback to (paramName, Any)
+    if (const QString hit = findExact(QStringLiteral("Any")); !hit.isEmpty()) return hit;
+    // 4. Fallback to any configured model for this exact paramName
     for (const UpscaleModelMapping& m : mappings) {
         if (m.paramName == paramName && !m.modelPath.isEmpty())
             return m.modelPath;
@@ -1299,10 +1330,10 @@ public:
         m_filterEdit->setPlaceholderText(tr("Filter inputs (e.g. normal, base_color, roughness, foliage)…"));
         m_filterEdit->setClearButtonEnabled(true);
         auto* presetBtn = new QPushButton(tr("+ 4x-Normal-RG0 Preset"), this);
-        presetBtn->setToolTip(tr("Add Uncompressed, BC7 / BC5, and BC1 / DXT1 rows to Geometry Normal."));
+        presetBtn->setToolTip(tr("Add Uncompressed, BC7 (also used for BC5/ATI2), and BC1 / DXT1 rows to Geometry Normal."));
         connect(presetBtn, &QPushButton::clicked, this, [this] {
             auto& list = m_assigned[QStringLiteral("geometry_normal")];
-            for (const QString& fmt : {QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")}) {
+            for (const QString& fmt : {QStringLiteral("Uncompressed"), QStringLiteral("BC7"), QStringLiteral("BC1 / DXT1")}) {
                 bool found = false;
                 for (const auto& e : list) if (e.format == fmt) { found = true; break; }
                 if (!found) list.append({fmt, QString()});
@@ -1448,7 +1479,7 @@ private:
                 connect(addVarBtn, &QToolButton::clicked, this, [this, p = info.paramName] {
                     auto& list = m_assigned[p];
                     QString nextFmt = QStringLiteral("Any");
-                    for (const QString& cand : {QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1"), QStringLiteral("Any")}) {
+                    for (const QString& cand : upscaleSourceFormats()) {
                         bool used = false;
                         for (const auto& e : list) if (e.format == cand) { used = true; break; }
                         if (!used) { nextFmt = cand; break; }
@@ -1467,7 +1498,7 @@ private:
 
                     auto* fmtCombo = new QComboBox(card);
                     fmtCombo->setFixedWidth(122);
-                    fmtCombo->addItems({QStringLiteral("Any"), QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")});
+                    fmtCombo->addItems(upscaleSourceFormats());
                     const int fIdx = fmtCombo->findText(entries[idx].format);
                     fmtCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 0);
                     connect(fmtCombo, &QComboBox::currentTextChanged, this, [this, p = info.paramName, idx](const QString& txt) {
