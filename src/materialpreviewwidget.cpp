@@ -5425,10 +5425,6 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     outlinerTree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     outlinerTree->setContextMenuPolicy(Qt::CustomContextMenu);
     outlinerTree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    outlinerTree->setStyleSheet(QStringLiteral(
-        "QTreeWidget { padding: 6px; }"
-        "QTreeWidget::item:selected { background: #334d80; }"
-        "QTreeWidget::branch:selected { background: #334d80; }"));
     class OutlinerSelectionDelegate final : public QStyledItemDelegate {
     public:
         explicit OutlinerSelectionDelegate(QTreeWidget* tree) : QStyledItemDelegate(tree), m_tree(tree) {}

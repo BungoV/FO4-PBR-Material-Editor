@@ -1349,7 +1349,6 @@ void MainWindow::buildWindow()
     m_materialBrowser->setEditTriggers(QAbstractItemView::NoEditTriggers);
     auto* browserDelegate = new BlenderSelectionDelegate(m_materialBrowser);
     m_materialBrowser->setItemDelegate(browserDelegate);
-    m_materialBrowser->setStyleSheet(QStringLiteral("QTreeWidget::item:selected { background: #2d4866; }"));
     m_materialBrowser->setContextMenuPolicy(Qt::CustomContextMenu);
     browserLayout->addWidget(m_materialBrowser, 1);
 

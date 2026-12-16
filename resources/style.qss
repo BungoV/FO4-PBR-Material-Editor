@@ -270,11 +270,11 @@ QTreeView, QTreeWidget {
     color: #e6e8eb;
     border: 1px solid #4d5056;
     border-radius: 4px;
-    padding: 2px;
+    padding: 6px;
     outline: none;
 }
 QTreeView::item { min-height: 22px; }
-QTreeView::item:selected { background: #3d6f9f; color: #ffffff; }
+QTreeView::item:selected, QTreeView::branch:selected { background: #334d80; color: #ffffff; }
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
     border-image: none;
