@@ -1293,9 +1293,16 @@ void MainWindow::buildWindow()
                 const bool isPrimary = (m_tree && index == m_tree->currentIndex());
                 painter->save();
                 painter->fillRect(opt.rect, QColor(0x2d, 0x48, 0x66));
+                int x = opt.rect.left() + 4;
+                if (!opt.icon.isNull()) {
+                    const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);
+                    const int iy = opt.rect.top() + (opt.rect.height() - isz.height()) / 2;
+                    opt.icon.paint(painter, QRect(x, iy, isz.width(), isz.height()), Qt::AlignCenter, QIcon::Selected);
+                    x += isz.width() + 5;
+                }
                 painter->setPen(isPrimary ? QColor(0xff, 0xaa, 0x40) : QColor(0xe0, 0x6c, 0x44));
                 painter->setFont(opt.font);
-                const QRect textRect = opt.rect.adjusted(4, 0, -4, 0);
+                const QRect textRect(x, opt.rect.top(), std::max(0, opt.rect.right() - x - 4), opt.rect.height());
                 const QString elided = painter->fontMetrics().elidedText(opt.text, Qt::ElideRight, textRect.width());
                 painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
                 painter->restore();
@@ -3385,6 +3392,7 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         }
     }
 
+    m_pages->setUpdatesEnabled(false);
     while (m_pages->count() > 0) {
         QWidget* page = m_pages->widget(0);
         m_pages->removeWidget(page);
@@ -3463,6 +3471,7 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
     }
     filterCurrentPage(m_search->text());
     logRw("filterCurrentPage");
+    m_pages->setUpdatesEnabled(true);
     m_preview->setMaterial(m_document);
     logRw("previewSetMaterial");
     QTimer::singleShot(200, this, &MainWindow::updateTextureWatcher);
@@ -4341,7 +4350,8 @@ void MainWindow::switchToTab(int index)
     }
     hideLegacyBgsmView();
     m_document = m_tabs[m_activeTab].document;
-    if (const QString inferred = inferTextureRootForMaterial(m_document.fileName()); !inferred.isEmpty()) {
+    if (const QString inferred = inferTextureRootForMaterial(m_document.fileName());
+        !inferred.isEmpty() && inferred.compare(m_textureRoot, Qt::CaseInsensitive) != 0) {
         m_textureRoot = inferred;
         if (m_preview) m_preview->setTextureRoot(m_textureRoot);
     }
@@ -4494,7 +4504,8 @@ bool MainWindow::openFile(const QString& fileName)
 
     updateRecentDirectory(fileName);
     addRecentFile(fileName);
-    if (const QString inferred = inferTextureRootForMaterial(fileName); !inferred.isEmpty()) {
+    if (const QString inferred = inferTextureRootForMaterial(fileName);
+        !inferred.isEmpty() && inferred.compare(m_textureRoot, Qt::CaseInsensitive) != 0) {
         m_textureRoot = inferred;
         if (m_preview) m_preview->setTextureRoot(m_textureRoot);
     }
@@ -4505,7 +4516,7 @@ bool MainWindow::openFile(const QString& fileName)
         m_undoStack->setClean();
     }
     m_document.setModified(wasModified);
-    rebuildWorkspace();
+    rebuildWorkspace(QStringLiteral("Primary UV Textures"));
     m_preview->showFullMaterial();
     updateWindowTitle();
     saveOpenTabsSession();

@@ -7014,7 +7014,17 @@ void MaterialPreviewWidget::setRenderModeLeft(PbrPreviewGL::DebugView view)
     m_materialCanvas->setDebugViewLeft(view);
 }
 
-void MaterialPreviewWidget::setTextureRoot(const QString& root){m_textureRoot=root;m_materialCanvas->setMaterial(m_document,m_textureRoot);reloadPreviewCubemaps();}
+void MaterialPreviewWidget::setTextureRoot(const QString& root)
+{
+    const QString cleanNew = QDir::cleanPath(QDir::fromNativeSeparators(root));
+    const QString cleanOld = QDir::cleanPath(QDir::fromNativeSeparators(m_textureRoot));
+    if (cleanNew.compare(cleanOld, Qt::CaseInsensitive) == 0) return;
+    m_textureRoot = root;
+    // Only reload preview cubemaps if no environment is loaded yet or the active cubemap is relative (mod-local).
+    const QString curEnv = m_cubemap ? m_cubemap->currentData().toString() : QString();
+    if (curEnv.isEmpty() || (!curEnv.startsWith(QLatin1String(":/")) && !QFileInfo(curEnv).isAbsolute()))
+        reloadPreviewCubemaps();
+}
 void MaterialPreviewWidget::previewSlotInput(const QString& descriptor)
 {
     const QStringList parts = descriptor.split(QLatin1Char('|'));
