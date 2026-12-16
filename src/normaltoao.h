@@ -1062,8 +1062,8 @@ class AiUpscalerConfigDialog final : public QDialog {
 public:
     explicit AiUpscalerConfigDialog(QWidget* parent = nullptr) : QDialog(parent)
     {
-        setWindowTitle(tr("Configure External AI Upscaler"));
-        resize(660, 350);
+        setWindowTitle(tr("Configure Per-Input AI Upscaler Models"));
+        resize(680, 400);
         QSettings s;
 
         auto* lay = new QVBoxLayout(this);
@@ -1071,8 +1071,8 @@ public:
         lay->setSpacing(8);
 
         auto* intro = new QLabel(
-            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and model weights. "
-               "Normal maps auto-select the matching model by source format: "
+            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and per-input trained model weights. "
+               "Normal maps auto-select by source compression: "
                "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0\">4x-Normal-RG0</a> (uncompressed), "
                "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC7\">4x-Normal-RG0-BC7</a> (BC7/BC5), "
                "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC1\">4x-Normal-RG0-BC1</a> (BC1/DXT1). "
@@ -1096,7 +1096,7 @@ public:
             row->setContentsMargins(0, 0, 0, 0);
             row->setSpacing(4);
             edit = new QLineEdit(s.value(key).toString(), rowW);
-            edit->setPlaceholderText(tr("Path to .pth / .onnx / .safetensors / model directory…"));
+            edit->setPlaceholderText(tr("Path to trained .pth / .onnx / .safetensors / model file…"));
             auto* btn = new QPushButton(tr("Browse…"), rowW);
             connect(btn, &QPushButton::clicked, this, [this, edit] {
                 const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), edit->text().trimmed(),
@@ -1107,10 +1107,12 @@ public:
             row->addWidget(btn);
             form->addRow(label, rowW);
         };
+        addModelRow(tr("Base Color / Albedo"), QStringLiteral("Upscaler/albedoModel"), m_albedoEdit);
         addModelRow(tr("Normal (Uncompressed)"), QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit);
         addModelRow(tr("Normal (BC7 / BC5)"), QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit);
         addModelRow(tr("Normal (BC1 / DXT1)"), QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit);
-        addModelRow(tr("General / Color"), QStringLiteral("Upscaler/colorModel"), m_colorModelEdit);
+        addModelRow(tr("Roughness / Scalar"), QStringLiteral("Upscaler/scalarModel"), m_scalarEdit);
+        addModelRow(tr("Opacity / Alpha Mask"), QStringLiteral("Upscaler/opacityModel"), m_opacityEdit);
 
         m_reconstructZ = new QCheckBox(tr("Reconstruct & normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
         m_reconstructZ->setChecked(s.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool());
@@ -1122,10 +1124,12 @@ public:
         connect(btns, &QDialogButtonBox::accepted, this, [this] {
             QSettings st;
             st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/albedoModel"), m_albedoEdit->text().trimmed());
             st.setValue(QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit->text().trimmed());
             st.setValue(QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit->text().trimmed());
             st.setValue(QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/colorModel"), m_colorModelEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/scalarModel"), m_scalarEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/opacityModel"), m_opacityEdit->text().trimmed());
             st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
             accept();
         });
@@ -1134,10 +1138,12 @@ public:
 
 private:
     QLineEdit* m_cmdEdit = nullptr;
+    QLineEdit* m_albedoEdit = nullptr;
     QLineEdit* m_normalRawEdit = nullptr;
     QLineEdit* m_normalBc7Edit = nullptr;
     QLineEdit* m_normalBc1Edit = nullptr;
-    QLineEdit* m_colorModelEdit = nullptr;
+    QLineEdit* m_scalarEdit = nullptr;
+    QLineEdit* m_opacityEdit = nullptr;
     QCheckBox* m_reconstructZ = nullptr;
 };
 

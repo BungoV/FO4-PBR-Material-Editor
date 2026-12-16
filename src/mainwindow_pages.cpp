@@ -1522,29 +1522,29 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     if (ok) assignGeneratedFile(QDir::cleanPath(outPath), title);
                 };
 
-                QAction* actUp2x = menu.addAction(tr("Upscale 2x (Built-in)…"), this, [=] {
-                    runQuickEdit(tr("Upscale 2x"), QStringLiteral("_2x"),
-                                 [isN = spec.isNormal](const QImage& img) { return NormalToAo::resizeTexture(img, 2.0, isN); });
-                });
-                actUp2x->setEnabled(hasCurTex);
-
                 QAction* actAiUp = menu.addAction(spec.isNormal
-                    ? tr("Upscale with AI Model (4x-Normal-RG0 / BC7 / BC1)…")
-                    : tr("Upscale with External AI Model…"), this, [=] {
+                    ? tr("AI Upscale Normal (4x-Normal-RG0 / BC7 / BC1)…")
+                    : tr("AI Upscale (%1 Model)…").arg(spec.title), this, [=, this] {
                     const QString resolved = TextureImage::resolvePath(curTexPath, m_textureRoot);
                     const QString absSrc = resolved.isEmpty() ? curTexPath : resolved;
                     const TextureImage::Diagnostics diag = TextureImage::inspect(absSrc, m_textureRoot);
                     auto pickModel = [&](const QSettings& st) -> QString {
-                        if (!spec.isNormal) return st.value(QStringLiteral("Upscaler/colorModel")).toString().trimmed();
-                        const QString raw = st.value(QStringLiteral("Upscaler/normalModelRaw")).toString().trimmed();
-                        const QString bc7 = st.value(QStringLiteral("Upscaler/normalModelBc7")).toString().trimmed();
-                        const QString bc1 = st.value(QStringLiteral("Upscaler/normalModelBc1")).toString().trimmed();
-                        const QString fmt = diag.format.toUpper();
-                        if ((fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1")) && !bc1.isEmpty()) return bc1;
-                        if ((fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI"))) && !bc7.isEmpty()) return bc7;
-                        if (!raw.isEmpty()) return raw;
-                        if (!bc7.isEmpty()) return bc7;
-                        return bc1;
+                        if (spec.isNormal) {
+                            const QString raw = st.value(QStringLiteral("Upscaler/normalModelRaw")).toString().trimmed();
+                            const QString bc7 = st.value(QStringLiteral("Upscaler/normalModelBc7")).toString().trimmed();
+                            const QString bc1 = st.value(QStringLiteral("Upscaler/normalModelBc1")).toString().trimmed();
+                            const QString fmt = diag.format.toUpper();
+                            if ((fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1")) && !bc1.isEmpty()) return bc1;
+                            if ((fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI"))) && !bc7.isEmpty()) return bc7;
+                            if (!raw.isEmpty()) return raw;
+                            if (!bc7.isEmpty()) return bc7;
+                            return bc1;
+                        }
+                        if (paramName == QLatin1String("geometry_opacity"))
+                            return st.value(QStringLiteral("Upscaler/opacityModel")).toString().trimmed();
+                        if (spec.isColor)
+                            return st.value(QStringLiteral("Upscaler/albedoModel")).toString().trimmed();
+                        return st.value(QStringLiteral("Upscaler/scalarModel")).toString().trimmed();
                     };
                     QSettings st;
                     QString cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
@@ -1585,7 +1585,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 });
                 actAiUp->setEnabled(hasCurTex);
 
-                QAction* actDown = menu.addAction(tr("Downscale 1/2x…"), this, [=] {
+                QAction* actDown = menu.addAction(tr("Downscale 1/2x…"), this, [=, this] {
                     runQuickEdit(tr("Downscale 1/2x"), QStringLiteral("_half"),
                                  [isN = spec.isNormal](const QImage& img) { return NormalToAo::resizeTexture(img, 0.5, isN); });
                 });
