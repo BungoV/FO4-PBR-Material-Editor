@@ -802,58 +802,6 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     addSettingField(QStringLiteral("Shading/Core"),
                         numberField("specularAaStrength", "Specular AA scale", 1.0, 0.0, 4.0, 0.01, "Scales specular anti-aliasing."));
                 }
-            } else if (pid == QLatin1String("ambient_occlusion")) {
-                auto* genBtn = new QPushButton(tr("Generate from Normal…"), grid);
-                genBtn->setToolTip(tr("Generate a normal-map-based Ambient Occlusion PNG from this layer's Geometry Normal (no mesh bake required)."));
-                connect(genBtn, &QPushButton::clicked, this, [this, uvSet, sk, pageTitle] {
-                    const Pbr::TextureSlotState nrmSlot = m_document.textureSlot(uvSet, sk("Normal"));
-                    QString nrmPath = nrmSlot.path.trimmed();
-                    if (nrmPath.isEmpty()) {
-                        nrmPath = QFileDialog::getOpenFileName(this, tr("Select Normal Map for AO Generation"), m_recentDirectory,
-                            tr("Textures (*.png *.tga *.dds *.tif *.tiff *.jpg *.webp *.bmp);;All Files (*.*)"));
-                        if (nrmPath.isEmpty()) return;
-                    }
-                    const QString resolved = TextureImage::resolvePath(nrmPath, m_textureRoot);
-                    const QImage nrmImg = TextureImage::load(resolved.isEmpty() ? nrmPath : resolved, m_textureRoot);
-                    if (nrmImg.isNull()) {
-                        QMessageBox::warning(this, tr("Normal Map Unavailable"),
-                            tr("Could not load normal map:\n%1").arg(QDir::toNativeSeparators(nrmPath)));
-                        return;
-                    }
-                    const QFileInfo nfi(resolved.isEmpty() ? nrmPath : resolved);
-                    QString stem = nfi.completeBaseName();
-                    for (const QString& suf : {QStringLiteral("_geometry_normal"), QStringLiteral("_normal"), QStringLiteral("_norm"), QStringLiteral("_nrm"), QStringLiteral("_n")}) {
-                        if (stem.endsWith(suf, Qt::CaseInsensitive) && stem.size() > suf.size()) {
-                            stem.chop(suf.size());
-                            break;
-                        }
-                    }
-                    const QString defOut = QDir::cleanPath(nfi.absoluteDir().filePath(stem + QStringLiteral("_ambient_occlusion.png")));
-                    const bool defFlip = nrmSlot.values.value(QStringLiteral("texSettings_geometry_normal")).toObject()
-                        .value(QStringLiteral("flipGreen")).toBool(false);
-
-                    const PreviewMesh activeMesh = m_preview ? m_preview->activeMesh() : PreviewMesh();
-                    NormalToAo::NormalToAoDialog dlg(nrmImg, defOut, defFlip, activeMesh, this);
-                    if (dlg.exec() != QDialog::Accepted || dlg.savedPath().isEmpty()) return;
-
-                    const QString aoAuthored = TextureImage::authoredPathForFile(dlg.savedPath(), m_textureRoot);
-                    applyDocumentChange(tr("Generate Ambient Occlusion from Normal"), [this, uvSet, sk, aoAuthored] {
-                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, sk("Rmaos"));
-                        s.enabled = true;
-                        s.values.insert(QStringLiteral("ambient_occlusion_enabled"), true);
-                        s.values.insert(QStringLiteral("ambient_occlusion_override"), false);
-                        s.values.insert(QStringLiteral("swapB"), QJsonObject{
-                            {QStringLiteral("path"), aoAuthored},
-                            {QStringLiteral("channel"), QStringLiteral("R")}
-                        });
-                        m_document.setTextureSlot(uvSet, sk("Rmaos"), s);
-                    });
-                    statusBar()->showMessage(tr("Generated AO -> %1").arg(QFileInfo(dlg.savedPath()).fileName()), 5000);
-                    QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
-                });
-                auto* lbl = new QLabel(tr("Generator"), grid);
-                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
-                form->addRow(lbl, genBtn);
             } else if (pid == QLatin1String("geometry_height")) {
                 if (!secondary) {
                     addSettingField(QStringLiteral("Geometry/Source"), toggleField("invert", "Invert height", false, "Reverses high and low values."));
@@ -1258,7 +1206,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             else inactiveSpecs.append(spec);
         }
 
-        auto buildCard = [this, uvSet, allSpecs, isSrcFile, pageWidget = page.page, attachCardExtras, fillMatchingMaps](const OpenPbrInputSpec& spec) -> OpenPbrInputCard* {
+        auto buildCard = [this, uvSet, sk, pageTitle, allSpecs, isSrcFile, pageWidget = page.page, attachCardExtras, fillMatchingMaps](const OpenPbrInputSpec& spec) -> OpenPbrInputCard* {
             const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, spec.slotKey);
             auto* card = new OpenPbrInputCard(spec, st, m_textureRoot, isSrcFile, pageWidget);
             attachCardExtras(card);
@@ -1432,6 +1380,259 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 m_preview->inspectTexture(spec.title, path, chs, spec.badgeColor);
             });
             connect(card, &OpenPbrInputCard::fillMatchingRequested, this, fillMatchingMaps);
+            connect(card, &OpenPbrInputCard::toolsRequested, this, [this, uvSet, sk, spec, pageTitle](const QString& slotKey, const QString& paramName, const QPoint& globalPos) {
+                QMenu menu(this);
+                const Pbr::TextureSlotState curSlot = m_document.textureSlot(uvSet, slotKey);
+                const QString curTexPath = !spec.swapKey.isEmpty()
+                    ? curSlot.values.value(spec.swapKey).toObject().value(QStringLiteral("path")).toString().trimmed()
+                    : curSlot.path.trimmed();
+                const bool hasCurTex = !curTexPath.isEmpty();
+
+                auto assignGeneratedFile = [this, uvSet, spec, slotKey, paramName, pageTitle](const QString& absOut, const QString& undoTitle) {
+                    const QString authored = TextureImage::authoredPathForFile(absOut, m_textureRoot);
+                    applyDocumentChange(undoTitle, [this, uvSet, spec, slotKey, paramName, authored] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                        s.enabled = true;
+                        s.values.insert(paramName + QStringLiteral("_enabled"), true);
+                        if (!spec.overrideKey.isEmpty())
+                            s.values.insert(spec.overrideKey, false);
+                        if (spec.swapKey.isEmpty()) {
+                            s.path = authored;
+                        } else {
+                            s.values.insert(spec.swapKey, QJsonObject{{QStringLiteral("path"), authored}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                            if (paramName == QLatin1String("geometry_height"))
+                                s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
+                            if (paramName == QLatin1String("curvature"))
+                                s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
+                        }
+                        m_document.setTextureSlot(uvSet, slotKey, s);
+                    });
+                    statusBar()->showMessage(tr("%1 -> %2").arg(undoTitle, QFileInfo(absOut).fileName()), 5000);
+                    QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
+                };
+
+                auto loadNormalSource = [this, uvSet, sk](QString* outPath, bool* outFlipGreen) -> QImage {
+                    const Pbr::TextureSlotState nrmSlot = m_document.textureSlot(uvSet, sk("Normal"));
+                    QString nrmPath = nrmSlot.path.trimmed();
+                    if (nrmPath.isEmpty()) {
+                        nrmPath = QFileDialog::getOpenFileName(this, tr("Select Source Normal Map"), m_recentDirectory,
+                            tr("Textures (*.png *.tga *.dds *.tif *.tiff *.jpg *.webp *.bmp);;All Files (*.*)"));
+                        if (nrmPath.isEmpty()) return {};
+                    }
+                    const QString resolved = TextureImage::resolvePath(nrmPath, m_textureRoot);
+                    if (outPath) *outPath = resolved.isEmpty() ? nrmPath : resolved;
+                    if (outFlipGreen) *outFlipGreen = nrmSlot.values.value(QStringLiteral("texSettings_geometry_normal")).toObject().value(QStringLiteral("flipGreen")).toBool(false);
+                    return TextureImage::load(resolved.isEmpty() ? nrmPath : resolved, m_textureRoot);
+                };
+
+                auto deriveOutPath = [](const QString& srcAbs, const QString& suffix) -> QString {
+                    const QFileInfo fi(srcAbs);
+                    QString stem = fi.completeBaseName();
+                    for (const QString& suf : {QStringLiteral("_geometry_normal"), QStringLiteral("_normal"), QStringLiteral("_norm"), QStringLiteral("_nrm"), QStringLiteral("_n"), QStringLiteral("_base_color"), QStringLiteral("_height")}) {
+                        if (stem.endsWith(suf, Qt::CaseInsensitive) && stem.size() > suf.size()) {
+                            stem.chop(suf.size());
+                            break;
+                        }
+                    }
+                    return QDir::cleanPath(fi.absoluteDir().filePath(stem + suffix + QStringLiteral(".png")));
+                };
+
+                // 1. Contextual Generators
+                if (paramName == QLatin1String("ambient_occlusion")) {
+                    menu.addAction(tr("Generate AO from Normal Map…"), this, [=] {
+                        QString nrmAbs; bool flipG = false;
+                        const QImage nrmImg = loadNormalSource(&nrmAbs, &flipG);
+                        if (nrmImg.isNull()) return;
+                        const PreviewMesh activeMesh = m_preview ? m_preview->activeMesh() : PreviewMesh();
+                        NormalToAo::NormalToAoDialog dlg(nrmImg, deriveOutPath(nrmAbs, QStringLiteral("_ambient_occlusion")), flipG, activeMesh, this);
+                        if (dlg.exec() == QDialog::Accepted && !dlg.savedPath().isEmpty())
+                            assignGeneratedFile(dlg.savedPath(), tr("Generate Ambient Occlusion"));
+                    });
+                } else if (paramName == QLatin1String("geometry_height")) {
+                    menu.addAction(tr("Generate Height from Normal Map…"), this, [=] {
+                        QString nrmAbs; bool flipG = false;
+                        const QImage nrmImg = loadNormalSource(&nrmAbs, &flipG);
+                        if (nrmImg.isNull()) return;
+                        const QString outPath = QFileDialog::getSaveFileName(this, tr("Save Generated Height Map"),
+                            deriveOutPath(nrmAbs, QStringLiteral("_geometry_height")), tr("PNG Image (*.png);;All Files (*.*)"));
+                        if (outPath.isEmpty()) return;
+                        QApplication::setOverrideCursor(Qt::WaitCursor);
+                        const QImage hImg = NormalToAo::generateHeightFromNormal(nrmImg, !flipG, true);
+                        const bool ok = !hImg.isNull() && hImg.save(outPath, "PNG", 90);
+                        QApplication::restoreOverrideCursor();
+                        if (ok) assignGeneratedFile(QDir::cleanPath(outPath), tr("Generate Height from Normal"));
+                    });
+                } else if (paramName == QLatin1String("curvature")) {
+                    menu.addAction(tr("Generate Curvature from Normal Map…"), this, [=] {
+                        QString nrmAbs; bool flipG = false;
+                        const QImage nrmImg = loadNormalSource(&nrmAbs, &flipG);
+                        if (nrmImg.isNull()) return;
+                        const QString outPath = QFileDialog::getSaveFileName(this, tr("Save Generated Curvature Map"),
+                            deriveOutPath(nrmAbs, QStringLiteral("_curvature")), tr("PNG Image (*.png);;All Files (*.*)"));
+                        if (outPath.isEmpty()) return;
+                        QApplication::setOverrideCursor(Qt::WaitCursor);
+                        const QImage cImg = NormalToAo::generateCurvatureFromNormal(nrmImg, !flipG, true, 1.5f);
+                        const bool ok = !cImg.isNull() && cImg.save(outPath, "PNG", 90);
+                        QApplication::restoreOverrideCursor();
+                        if (ok) assignGeneratedFile(QDir::cleanPath(outPath), tr("Generate Curvature from Normal"));
+                    });
+                } else if (paramName == QLatin1String("geometry_normal")) {
+                    menu.addAction(tr("Generate Normal from Height / Base Color…"), this, [=] {
+                        const Pbr::TextureSlotState bcSlot = m_document.textureSlot(uvSet, sk("BaseColor"));
+                        QString srcPath = bcSlot.path.trimmed();
+                        if (srcPath.isEmpty()) {
+                            srcPath = QFileDialog::getOpenFileName(this, tr("Select Source Height or Color Map"), m_recentDirectory,
+                                tr("Textures (*.png *.tga *.dds *.tif *.tiff *.jpg *.webp *.bmp);;All Files (*.*)"));
+                            if (srcPath.isEmpty()) return;
+                        }
+                        const QString resolved = TextureImage::resolvePath(srcPath, m_textureRoot);
+                        const QImage srcImg = TextureImage::load(resolved.isEmpty() ? srcPath : resolved, m_textureRoot);
+                        if (srcImg.isNull()) return;
+                        const QString outPath = QFileDialog::getSaveFileName(this, tr("Save Generated Normal Map"),
+                            deriveOutPath(resolved.isEmpty() ? srcPath : resolved, QStringLiteral("_geometry_normal")), tr("PNG Image (*.png);;All Files (*.*)"));
+                        if (outPath.isEmpty()) return;
+                        QApplication::setOverrideCursor(Qt::WaitCursor);
+                        const QImage nImg = NormalToAo::generateNormalFromHeight(srcImg, 2.5f, true, true);
+                        const bool ok = !nImg.isNull() && nImg.save(outPath, "PNG", 90);
+                        QApplication::restoreOverrideCursor();
+                        if (ok) assignGeneratedFile(QDir::cleanPath(outPath), tr("Generate Normal Map"));
+                    });
+                }
+
+                // 2. Upscale & Quick Edits (when a texture is assigned)
+                if (!menu.isEmpty()) menu.addSeparator();
+
+                auto runQuickEdit = [this, curTexPath, assignGeneratedFile](const QString& title, const QString& suffix,
+                                                                            std::function<QImage(const QImage&)> fn) {
+                    const QString resolved = TextureImage::resolvePath(curTexPath, m_textureRoot);
+                    const QString absSrc = resolved.isEmpty() ? curTexPath : resolved;
+                    const QImage srcImg = TextureImage::load(absSrc, m_textureRoot);
+                    if (srcImg.isNull()) {
+                        QMessageBox::warning(this, tr("Texture Unavailable"), tr("Could not load:\n%1").arg(QDir::toNativeSeparators(absSrc)));
+                        return;
+                    }
+                    const QFileInfo fi(absSrc);
+                    const QString defOut = QDir::cleanPath(fi.absoluteDir().filePath(fi.completeBaseName() + suffix + QStringLiteral(".png")));
+                    const QString outPath = QFileDialog::getSaveFileName(this, title, defOut, tr("PNG Image (*.png);;All Files (*.*)"));
+                    if (outPath.isEmpty()) return;
+                    QApplication::setOverrideCursor(Qt::WaitCursor);
+                    const QImage edited = fn(srcImg);
+                    const bool ok = !edited.isNull() && edited.save(outPath, "PNG", 90);
+                    QApplication::restoreOverrideCursor();
+                    if (ok) assignGeneratedFile(QDir::cleanPath(outPath), title);
+                };
+
+                QAction* actUp2x = menu.addAction(tr("Upscale 2x (Built-in)…"), this, [=] {
+                    runQuickEdit(tr("Upscale 2x"), QStringLiteral("_2x"),
+                                 [isN = spec.isNormal](const QImage& img) { return NormalToAo::resizeTexture(img, 2.0, isN); });
+                });
+                actUp2x->setEnabled(hasCurTex);
+
+                QAction* actAiUp = menu.addAction(spec.isNormal
+                    ? tr("Upscale with AI Model (4x-Normal-RG0 / BC7 / BC1)…")
+                    : tr("Upscale with External AI Model…"), this, [=] {
+                    const QString resolved = TextureImage::resolvePath(curTexPath, m_textureRoot);
+                    const QString absSrc = resolved.isEmpty() ? curTexPath : resolved;
+                    const TextureImage::Diagnostics diag = TextureImage::inspect(absSrc, m_textureRoot);
+                    auto pickModel = [&](const QSettings& st) -> QString {
+                        if (!spec.isNormal) return st.value(QStringLiteral("Upscaler/colorModel")).toString().trimmed();
+                        const QString raw = st.value(QStringLiteral("Upscaler/normalModelRaw")).toString().trimmed();
+                        const QString bc7 = st.value(QStringLiteral("Upscaler/normalModelBc7")).toString().trimmed();
+                        const QString bc1 = st.value(QStringLiteral("Upscaler/normalModelBc1")).toString().trimmed();
+                        const QString fmt = diag.format.toUpper();
+                        if ((fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1")) && !bc1.isEmpty()) return bc1;
+                        if ((fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI"))) && !bc7.isEmpty()) return bc7;
+                        if (!raw.isEmpty()) return raw;
+                        if (!bc7.isEmpty()) return bc7;
+                        return bc1;
+                    };
+                    QSettings st;
+                    QString cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
+                    QString model = pickModel(st);
+                    if (cmd.isEmpty() || model.isEmpty()) {
+                        NormalToAo::AiUpscalerConfigDialog cfg(this);
+                        if (cfg.exec() != QDialog::Accepted) return;
+                        cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
+                        model = pickModel(st);
+                        if (cmd.isEmpty() || model.isEmpty()) return;
+                    }
+                    const QFileInfo fi(absSrc);
+                    const QString defOut = QDir::cleanPath(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral("_4x.png")));
+                    const QString outPath = QFileDialog::getSaveFileName(this, tr("Save AI-Upscaled Texture"), defOut, tr("PNG Image (*.png);;All Files (*.*)"));
+                    if (outPath.isEmpty()) return;
+
+                    QString fullCmd = cmd;
+                    fullCmd.replace(QStringLiteral("{input}"), QDir::toNativeSeparators(absSrc));
+                    fullCmd.replace(QStringLiteral("{output}"), QDir::toNativeSeparators(outPath));
+                    fullCmd.replace(QStringLiteral("{model}"), QDir::toNativeSeparators(model));
+
+                    QApplication::setOverrideCursor(Qt::WaitCursor);
+                    QProcess proc;
+                    proc.startCommand(fullCmd);
+                    const bool finished = proc.waitForFinished(300000);
+                    QApplication::restoreOverrideCursor();
+                    if (!finished || proc.exitCode() != 0 || !QFileInfo::exists(outPath)) {
+                        const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+                        QMessageBox::critical(this, tr("AI Upscale Failed"),
+                            tr("Command failed:\n%1\n\n%2").arg(fullCmd, errOut.left(600)));
+                        return;
+                    }
+                    if (spec.isNormal && st.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool()) {
+                        QImage up(outPath);
+                        if (!up.isNull()) NormalToAo::reconstructNormalBlue(up).save(outPath, "PNG", 90);
+                    }
+                    assignGeneratedFile(QDir::cleanPath(outPath), tr("AI Upscale Texture"));
+                });
+                actAiUp->setEnabled(hasCurTex);
+
+                QAction* actDown = menu.addAction(tr("Downscale 1/2x…"), this, [=] {
+                    runQuickEdit(tr("Downscale 1/2x"), QStringLiteral("_half"),
+                                 [isN = spec.isNormal](const QImage& img) { return NormalToAo::resizeTexture(img, 0.5, isN); });
+                });
+                actDown->setEnabled(hasCurTex);
+
+                menu.addSeparator();
+
+                QAction* actTile = menu.addAction(tr("Make Tileable (Seamless Blend)…"), this, [=] {
+                    runQuickEdit(tr("Make Tileable"), QStringLiteral("_tile"),
+                                 [isC = spec.isColor](const QImage& img) { return NormalToAo::makeTileableImage(img, isC); });
+                });
+                actTile->setEnabled(hasCurTex);
+
+                if (!spec.isNormal) {
+                    QAction* actAutoLvl = menu.addAction(tr("Auto-Levels / Normalize…"), this, [=] {
+                        runQuickEdit(tr("Auto-Levels"), QStringLiteral("_norm"),
+                                     [isC = spec.isColor](const QImage& img) { return NormalToAo::autoLevelsImage(img, isC); });
+                    });
+                    actAutoLvl->setEnabled(hasCurTex);
+
+                    QAction* actInv = menu.addAction(tr("Invert Image…"), this, [=] {
+                        runQuickEdit(tr("Invert Texture"), QStringLiteral("_inv"),
+                                     [isC = spec.isColor](const QImage& img) { return NormalToAo::invertImage(img, isC); });
+                    });
+                    actInv->setEnabled(hasCurTex);
+                } else {
+                    QAction* actFlipG = menu.addAction(tr("Flip Green Channel (DX <-> GL)…"), this, [=] {
+                        runQuickEdit(tr("Flip Normal Green"), QStringLiteral("_flipg"),
+                                     [](const QImage& img) { return NormalToAo::flipGreenChannel(img); });
+                    });
+                    actFlipG->setEnabled(hasCurTex);
+
+                    QAction* actReconZ = menu.addAction(tr("Reconstruct Normal Blue (Z) Channel…"), this, [=] {
+                        runQuickEdit(tr("Reconstruct Normal Z"), QStringLiteral("_rgz"),
+                                     [](const QImage& img) { return NormalToAo::reconstructNormalBlue(img); });
+                    });
+                    actReconZ->setEnabled(hasCurTex);
+                }
+
+                menu.addSeparator();
+                menu.addAction(tr("Configure AI Upscaler (4x-Normal-RG0 / BC7 / BC1)…"), this, [this] {
+                    NormalToAo::AiUpscalerConfigDialog cfg(this);
+                    cfg.exec();
+                });
+
+                menu.exec(globalPos);
+            });
             connect(card, &OpenPbrInputCard::textureSettingsChanged, this, [this, uvSet](const QString& slotKey, const QString& paramName, const QJsonObject& settings) {
                 applyDocumentChange(tr("Edit %1 Texture Settings").arg(paramName), [this, uvSet, slotKey, paramName, settings] {
                     Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);

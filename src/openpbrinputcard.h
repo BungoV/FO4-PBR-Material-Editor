@@ -77,6 +77,7 @@ signals:
                      const QString& overrideKey,
                      const QString& paramName,
                      const QJsonObject& linkObj);
+    void toolsRequested(const QString& slotKey, const QString& paramName, const QPoint& globalPos);
     void removeRequested();
 
 protected:
@@ -110,6 +111,7 @@ private:
     QToolButton* m_enableButton = nullptr;
     QToolButton* m_collapseButton = nullptr;
     QToolButton* m_previewButton = nullptr;
+    QToolButton* m_toolsButton = nullptr;
     QToolButton* m_linkButton = nullptr;
     QToolButton* m_gearButton = nullptr;
     QToolButton* m_menuButton = nullptr;

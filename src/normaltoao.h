@@ -17,7 +17,9 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QProcess>
 #include <QPushButton>
+#include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -829,6 +831,315 @@ inline QImage applyStrengthToImage(const BakedField& f, float strength, float ca
     }
     return out;
 }
+
+// Generate normalized Grayscale8 Height map from a tangent-space Normal map via Frankot-Chellappa Poisson integration
+inline QImage generateHeightFromNormal(const QImage& normalImg, bool directX = true, bool tileable = true)
+{
+    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return {};
+    const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
+        ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
+    const int w = rgba.width(), h = rgba.height();
+    std::vector<float> gx(size_t(w) * size_t(h)), gy(size_t(w) * size_t(h));
+    const float ySign = directX ? 1.0f : -1.0f;
+    for (int y = 0; y < h; ++y) {
+        const uchar* row = rgba.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            const float nx = (row[x * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+            const float ny = ((row[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+            const float nz = std::max(std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f)), 0.25f);
+            gx[i] = std::clamp(-nx / nz, -4.0f, 4.0f);
+            gy[i] = std::clamp(-ny / nz, -4.0f, 4.0f);
+        }
+    }
+    const std::vector<float> hgt = poissonHeight(gx, gy, w, h, tileable);
+    float mn = 1e30f, mx = -1e30f;
+    for (float v : hgt) { mn = std::min(mn, v); mx = std::max(mx, v); }
+    const float invSpan = 1.0f / std::max(mx - mn, 1e-6f);
+    QImage out(w, h, QImage::Format_Grayscale8);
+    for (int y = 0; y < h; ++y) {
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const float v = std::clamp((hgt[size_t(y) * size_t(w) + size_t(x)] - mn) * invSpan, 0.0f, 1.0f);
+            dst[x] = uchar(std::lround(v * 255.0f));
+        }
+    }
+    return out;
+}
+
+// Generate signed Curvature map (0.5 neutral, <0.5 crevice, >0.5 convex edge) from a Normal map
+inline QImage generateCurvatureFromNormal(const QImage& normalImg, bool directX = true, bool tileable = true, float strength = 1.5f)
+{
+    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return {};
+    const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
+        ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
+    const int w = rgba.width(), h = rgba.height();
+    const float ySign = directX ? 1.0f : -1.0f;
+    auto coord = [](int v, int lim, bool wrap) {
+        if (wrap) { int m = v % lim; return m < 0 ? m + lim : m; }
+        return std::clamp(v, 0, lim - 1);
+    };
+    QImage out(w, h, QImage::Format_Grayscale8);
+    for (int y = 0; y < h; ++y) {
+        const uchar* r0 = rgba.constScanLine(coord(y - 1, h, tileable));
+        const uchar* r1 = rgba.constScanLine(y);
+        const uchar* r2 = rgba.constScanLine(coord(y + 1, h, tileable));
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int xm = coord(x - 1, w, tileable), xp = coord(x + 1, w, tileable);
+            const float nxL = (r1[xm * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+            const float nxR = (r1[xp * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
+            const float nyU = ((r0[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+            const float nyD = ((r2[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
+            const float div = 0.5f * ((nxR - nxL) + (nyD - nyU));
+            const float c = std::clamp(0.5f + div * 0.35f * strength, 0.0f, 1.0f);
+            dst[x] = uchar(std::lround(c * 255.0f));
+        }
+    }
+    return out;
+}
+
+// Generate tangent-space Normal map (Scharr 3x3) from a Height or Base Color image
+inline QImage generateNormalFromHeight(const QImage& srcImg, float strength = 2.0f, bool directX = true, bool tileable = true)
+{
+    if (srcImg.isNull() || srcImg.width() <= 0 || srcImg.height() <= 0) return {};
+    const QImage gray = (srcImg.format() == QImage::Format_Grayscale8)
+        ? srcImg : srcImg.convertToFormat(QImage::Format_Grayscale8);
+    const int w = gray.width(), h = gray.height();
+    auto coord = [](int v, int lim, bool wrap) {
+        if (wrap) { int m = v % lim; return m < 0 ? m + lim : m; }
+        return std::clamp(v, 0, lim - 1);
+    };
+    const float ySign = directX ? 1.0f : -1.0f;
+    QImage out(w, h, QImage::Format_RGB888);
+    for (int y = 0; y < h; ++y) {
+        const uchar* r0 = gray.constScanLine(coord(y - 1, h, tileable));
+        const uchar* r1 = gray.constScanLine(y);
+        const uchar* r2 = gray.constScanLine(coord(y + 1, h, tileable));
+        uchar* dst = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int xm = coord(x - 1, w, tileable), xp = coord(x + 1, w, tileable);
+            const float tl = r0[xm] / 255.0f, tc = r0[x] / 255.0f, tr = r0[xp] / 255.0f;
+            const float ml = r1[xm] / 255.0f,                      mr = r1[xp] / 255.0f;
+            const float bl = r2[xm] / 255.0f, bc = r2[x] / 255.0f, br = r2[xp] / 255.0f;
+            const float dX = (3.0f * (tr - tl) + 10.0f * (mr - ml) + 3.0f * (br - bl)) * (1.0f / 16.0f);
+            const float dY = (3.0f * (bl - tl) + 10.0f * (bc - tc) + 3.0f * (br - tr)) * (1.0f / 16.0f);
+            float nx = -dX * strength;
+            float ny = -dY * strength * ySign;
+            float nz = 1.0f;
+            const float inv = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz);
+            nx *= inv; ny *= inv; nz *= inv;
+            dst[x * 3 + 0] = uchar(std::clamp(int(std::lround((nx * 0.5f + 0.5f) * 255.0f)), 0, 255));
+            dst[x * 3 + 1] = uchar(std::clamp(int(std::lround((ny * 0.5f + 0.5f) * 255.0f)), 0, 255));
+            dst[x * 3 + 2] = uchar(std::clamp(int(std::lround((nz * 0.5f + 0.5f) * 255.0f)), 0, 255));
+        }
+    }
+    return out;
+}
+
+inline QImage resizeTexture(const QImage& img, double scale, bool isNormal)
+{
+    if (img.isNull()) return {};
+    const int nw = std::clamp(int(std::lround(img.width() * scale)), 16, 8192);
+    const int nh = std::clamp(int(std::lround(img.height() * scale)), 16, 8192);
+    QImage out = img.scaled(nw, nh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (isNormal) {
+        out = out.convertToFormat(QImage::Format_RGB888);
+        for (int y = 0; y < nh; ++y) {
+            uchar* r = out.scanLine(y);
+            for (int x = 0; x < nw; ++x) {
+                float nx = (r[x * 3 + 0] / 255.0f) * 2.0f - 1.0f;
+                float ny = (r[x * 3 + 1] / 255.0f) * 2.0f - 1.0f;
+                float nz = (r[x * 3 + 2] / 255.0f) * 2.0f - 1.0f;
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 1e-5f) { nx /= len; ny /= len; nz /= len; }
+                r[x * 3 + 0] = uchar(std::clamp(int(std::lround((nx * 0.5f + 0.5f) * 255.0f)), 0, 255));
+                r[x * 3 + 1] = uchar(std::clamp(int(std::lround((ny * 0.5f + 0.5f) * 255.0f)), 0, 255));
+                r[x * 3 + 2] = uchar(std::clamp(int(std::lround((nz * 0.5f + 0.5f) * 255.0f)), 0, 255));
+            }
+        }
+    }
+    return out;
+}
+
+inline QImage invertImage(const QImage& img, bool isColor)
+{
+    if (img.isNull()) return {};
+    QImage out = isColor ? img.convertToFormat(QImage::Format_RGB888) : img.convertToFormat(QImage::Format_Grayscale8);
+    out.invertPixels(QImage::InvertRgb);
+    return out;
+}
+
+inline QImage flipGreenChannel(const QImage& img)
+{
+    if (img.isNull()) return {};
+    QImage out = img.convertToFormat(QImage::Format_RGB888);
+    for (int y = 0; y < out.height(); ++y) {
+        uchar* r = out.scanLine(y);
+        for (int x = 0; x < out.width(); ++x)
+            r[x * 3 + 1] = uchar(255 - r[x * 3 + 1]);
+    }
+    return out;
+}
+
+inline QImage autoLevelsImage(const QImage& img, bool isColor)
+{
+    if (img.isNull()) return {};
+    QImage out = isColor ? img.convertToFormat(QImage::Format_RGB888) : img.convertToFormat(QImage::Format_Grayscale8);
+    const int ch = isColor ? 3 : 1;
+    uchar mn = 255, mx = 0;
+    for (int y = 0; y < out.height(); ++y) {
+        const uchar* r = out.constScanLine(y);
+        for (int i = 0; i < out.width() * ch; ++i) {
+            if (r[i] < mn) mn = r[i];
+            if (r[i] > mx) mx = r[i];
+        }
+    }
+    if (mx <= mn) return out;
+    const float scale = 255.0f / float(mx - mn);
+    for (int y = 0; y < out.height(); ++y) {
+        uchar* r = out.scanLine(y);
+        for (int i = 0; i < out.width() * ch; ++i)
+            r[i] = uchar(std::clamp(int(std::lround((r[i] - mn) * scale)), 0, 255));
+    }
+    return out;
+}
+
+inline QImage makeTileableImage(const QImage& img, bool isColor)
+{
+    if (img.isNull()) return {};
+    const QImage src = isColor ? img.convertToFormat(QImage::Format_RGB888) : img.convertToFormat(QImage::Format_Grayscale8);
+    const int w = src.width(), h = src.height(), ch = isColor ? 3 : 1;
+    QImage out(w, h, src.format());
+    const int hw = w / 2, hh = h / 2;
+    for (int y = 0; y < h; ++y) {
+        const int sy = (y + hh) % h;
+        const uchar* rA = src.constScanLine(y);
+        const uchar* rB = src.constScanLine(sy);
+        uchar* dst = out.scanLine(y);
+        const float dy = std::abs((float(y) / float(std::max(1, h - 1))) * 2.0f - 1.0f);
+        for (int x = 0; x < w; ++x) {
+            const int sx = (x + hw) % w;
+            const float dx = std::abs((float(x) / float(std::max(1, w - 1))) * 2.0f - 1.0f);
+            const float m = std::clamp(1.0f - std::max(dx, dy), 0.0f, 1.0f);
+            const float wA = m * m * (3.0f - 2.0f * m);
+            for (int c = 0; c < ch; ++c) {
+                const float v = rA[x * ch + c] * wA + rB[sx * ch + c] * (1.0f - wA);
+                dst[x * ch + c] = uchar(std::clamp(int(std::lround(v)), 0, 255));
+            }
+        }
+    }
+    return out;
+}
+
+// Reconstruct unit-length Blue (Z) channel for RG0 normal upscalers (4x-Normal-RG0 / -BC7 / -BC1)
+inline QImage reconstructNormalBlue(const QImage& img)
+{
+    if (img.isNull()) return {};
+    QImage out = img.convertToFormat(QImage::Format_RGB888);
+    for (int y = 0; y < out.height(); ++y) {
+        uchar* r = out.scanLine(y);
+        for (int x = 0; x < out.width(); ++x) {
+            float nx = (r[x * 3 + 0] / 255.0f) * 2.0f - 1.0f;
+            float ny = (r[x * 3 + 1] / 255.0f) * 2.0f - 1.0f;
+            const float len2 = nx * nx + ny * ny;
+            float nz = 0.0f;
+            if (len2 >= 1.0f) {
+                const float inv = 1.0f / std::sqrt(len2);
+                nx *= inv; ny *= inv; nz = 0.0f;
+            } else {
+                nz = std::sqrt(1.0f - len2);
+            }
+            r[x * 3 + 0] = uchar(std::clamp(int(std::lround((nx * 0.5f + 0.5f) * 255.0f)), 0, 255));
+            r[x * 3 + 1] = uchar(std::clamp(int(std::lround((ny * 0.5f + 0.5f) * 255.0f)), 0, 255));
+            r[x * 3 + 2] = uchar(std::clamp(int(std::lround((nz * 0.5f + 0.5f) * 255.0f)), 0, 255));
+        }
+    }
+    return out;
+}
+
+class AiUpscalerConfigDialog final : public QDialog {
+public:
+    explicit AiUpscalerConfigDialog(QWidget* parent = nullptr) : QDialog(parent)
+    {
+        setWindowTitle(tr("Configure External AI Upscaler"));
+        resize(660, 350);
+        QSettings s;
+
+        auto* lay = new QVBoxLayout(this);
+        lay->setContentsMargins(10, 10, 10, 10);
+        lay->setSpacing(8);
+
+        auto* intro = new QLabel(
+            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and model weights. "
+               "Normal maps auto-select the matching model by source format: "
+               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0\">4x-Normal-RG0</a> (uncompressed), "
+               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC7\">4x-Normal-RG0-BC7</a> (BC7/BC5), "
+               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC1\">4x-Normal-RG0-BC1</a> (BC1/DXT1). "
+               "Use placeholders <b>{input}</b>, <b>{output}</b>, and <b>{model}</b>."),
+            this);
+        intro->setWordWrap(true);
+        intro->setOpenExternalLinks(true);
+        lay->addWidget(intro);
+
+        auto* form = new QFormLayout();
+        form->setSpacing(6);
+
+        m_cmdEdit = new QLineEdit(s.value(QStringLiteral("Upscaler/command"),
+            QStringLiteral("realesrgan-ncnn-vulkan.exe -i \"{input}\" -o \"{output}\" -m \"{model}\"")).toString(), this);
+        m_cmdEdit->setPlaceholderText(tr("e.g. python upscale.py --model \"{model}\" --in \"{input}\" --out \"{output}\""));
+        form->addRow(tr("Command"), m_cmdEdit);
+
+        auto addModelRow = [&](const QString& label, const QString& key, QLineEdit*& edit) {
+            auto* rowW = new QWidget(this);
+            auto* row = new QHBoxLayout(rowW);
+            row->setContentsMargins(0, 0, 0, 0);
+            row->setSpacing(4);
+            edit = new QLineEdit(s.value(key).toString(), rowW);
+            edit->setPlaceholderText(tr("Path to .pth / .onnx / .safetensors / model directory…"));
+            auto* btn = new QPushButton(tr("Browse…"), rowW);
+            connect(btn, &QPushButton::clicked, this, [this, edit] {
+                const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), edit->text().trimmed(),
+                    tr("Model Files (*.pth *.onnx *.safetensors *.param *.bin);;All Files (*.*)"));
+                if (!picked.isEmpty()) edit->setText(QDir::toNativeSeparators(picked));
+            });
+            row->addWidget(edit, 1);
+            row->addWidget(btn);
+            form->addRow(label, rowW);
+        };
+        addModelRow(tr("Normal (Uncompressed)"), QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit);
+        addModelRow(tr("Normal (BC7 / BC5)"), QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit);
+        addModelRow(tr("Normal (BC1 / DXT1)"), QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit);
+        addModelRow(tr("General / Color"), QStringLiteral("Upscaler/colorModel"), m_colorModelEdit);
+
+        m_reconstructZ = new QCheckBox(tr("Reconstruct & normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
+        m_reconstructZ->setChecked(s.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool());
+        form->addRow(QString(), m_reconstructZ);
+        lay->addLayout(form);
+
+        auto* btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+        connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(btns, &QDialogButtonBox::accepted, this, [this] {
+            QSettings st;
+            st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/colorModel"), m_colorModelEdit->text().trimmed());
+            st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
+            accept();
+        });
+        lay->addWidget(btns);
+    }
+
+private:
+    QLineEdit* m_cmdEdit = nullptr;
+    QLineEdit* m_normalRawEdit = nullptr;
+    QLineEdit* m_normalBc7Edit = nullptr;
+    QLineEdit* m_normalBc1Edit = nullptr;
+    QLineEdit* m_colorModelEdit = nullptr;
+    QCheckBox* m_reconstructZ = nullptr;
+};
 
 class NormalToAoDialog final : public QDialog {
 public:

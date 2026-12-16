@@ -29,6 +29,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
@@ -128,6 +129,33 @@ QIcon makeLinkIcon(const QColor& color)
     p.drawRoundedRect(QRectF(-6.8, -2.7, 6.2, 5.4), 2.6, 2.6);
     p.drawRoundedRect(QRectF(0.6, -2.7, 6.2, 5.4), 2.6, 2.6);
     p.drawLine(QPointF(-2.0, 0.0), QPointF(2.0, 0.0));
+    return QIcon(pm);
+}
+
+QIcon makeSparkleIcon(const QColor& color)
+{
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+
+    auto drawStar = [&](double cx, double cy, double rOuter, double rInner) {
+        QPainterPath path;
+        for (int i = 0; i < 8; ++i) {
+            const double ang = i * (3.14159265358979323846 / 4.0) - (3.14159265358979323846 / 2.0);
+            const double r = (i % 2 == 0) ? rOuter : rInner;
+            const QPointF pt(cx + std::cos(ang) * r, cy + std::sin(ang) * r);
+            if (i == 0) path.moveTo(pt);
+            else path.lineTo(pt);
+        }
+        path.closeSubpath();
+        p.drawPath(path);
+    };
+    drawStar(6.8, 8.6, 5.6, 1.55);
+    drawStar(12.6, 3.8, 2.6, 0.75);
     return QIcon(pm);
 }
 
@@ -381,6 +409,20 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
     titles->addWidget(m_title);
     titles->addWidget(m_subtitle);
     header->addLayout(titles, 1);
+
+    m_toolsButton = new QToolButton(this);
+    m_toolsButton->setObjectName(QStringLiteral("CardToolsButton"));
+    m_toolsButton->setProperty("inspectOnly", true);
+    m_toolsButton->setFixedSize(26, 26);
+    m_toolsButton->setIconSize(QSize(16, 16));
+    static const QIcon kSparkleIcon = makeSparkleIcon(QColor(0xc8, 0xcd, 0xd4));
+    m_toolsButton->setIcon(kSparkleIcon);
+    m_toolsButton->setToolTip(tr("Generate, upscale, or edit %1 texture.").arg(spec.title));
+    connect(m_toolsButton, &QToolButton::clicked, this, [this] {
+        emit toolsRequested(m_spec.slotKey, m_spec.paramName,
+                            m_toolsButton->mapToGlobal(QPoint(0, m_toolsButton->height())));
+    });
+    header->addWidget(m_toolsButton, 0, Qt::AlignVCenter);
 
     m_linkButton = new QToolButton(this);
     m_linkButton->setObjectName(QStringLiteral("CardLinkButton"));
