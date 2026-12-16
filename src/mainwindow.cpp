@@ -2167,14 +2167,12 @@ void MainWindow::buildWindow()
     };
 
     auto* reorderFilter = new PanelReorderFilter(m_splitter, m_preview, browserPanel, editorPane, inspectorPanel, this);
-    browserTitle->setCursor(Qt::OpenHandCursor);
     browserTitle->setToolTip(tr("Drag to reorder Workspace left, middle, right, above, or below."));
     reorderFilter->registerHandle(browserTitle, browserPanel, false, false);
     reorderFilter->registerHandle(browserPanel, browserPanel, false, true);
     reorderFilter->registerHandle(m_navBar, editorPane, false, true);
     reorderFilter->registerHandle(pagesPanel, editorPane, false, true);
     if (QLabel* pTitle = m_preview->previewTitleLabel()) {
-        pTitle->setCursor(Qt::OpenHandCursor);
         pTitle->setToolTip(tr("Drag to reorder Material Preview left, middle, right, above, or below."));
         reorderFilter->registerHandle(pTitle, m_preview, false, false);
     }
