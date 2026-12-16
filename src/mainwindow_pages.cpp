@@ -1539,8 +1539,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                         const QString fmtHint = spec.isNormal
                             ? NormalToAo::classifySourceFormat(diag.format)
                             : QStringLiteral("Any");
-                        NormalToAo::AiUpscalerConfigDialog cfg(allInputChoices, paramName, fmtHint, this);
-                        if (cfg.exec() != QDialog::Accepted) return;
+                        if (!showSettingsDialog(3, paramName, fmtHint, allInputChoices)) return;
                         cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
                         model = NormalToAo::resolveUpscaleModel(st, paramName, diag.format);
                         if (cmd.isEmpty() || model.isEmpty()) return;
@@ -1616,8 +1615,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
 
                 menu.addSeparator();
                 menu.addAction(tr("Configure AI Upscaler Models…"), this, [this, allInputChoices] {
-                    NormalToAo::AiUpscalerConfigDialog cfg(allInputChoices, {}, {}, this);
-                    cfg.exec();
+                    showSettingsDialog(3, {}, {}, allInputChoices);
                 });
 
                 menu.exec(globalPos);

@@ -1152,20 +1152,88 @@ inline QString resolveUpscaleModel(const QSettings& st, const QString& paramName
     return {};
 }
 
-class AiUpscalerConfigDialog final : public QDialog {
+inline QVector<QPair<QString, QString>> defaultOpenPbrInputChoices()
+{
+    return {
+        {QStringLiteral("base_color"), QStringLiteral("Base Color")},
+        {QStringLiteral("geometry_opacity"), QStringLiteral("Geometry Opacity")},
+        {QStringLiteral("base_metalness"), QStringLiteral("Base Metalness")},
+        {QStringLiteral("base_weight"), QStringLiteral("Base Weight")},
+        {QStringLiteral("base_diffuse_roughness"), QStringLiteral("Diffuse Roughness")},
+        {QStringLiteral("specular_roughness"), QStringLiteral("Specular Roughness")},
+        {QStringLiteral("specular_weight"), QStringLiteral("Specular Weight")},
+        {QStringLiteral("specular_color"), QStringLiteral("Specular Color")},
+        {QStringLiteral("specular_ior"), QStringLiteral("Specular IOR")},
+        {QStringLiteral("geometry_normal"), QStringLiteral("Geometry Normal")},
+        {QStringLiteral("ambient_occlusion"), QStringLiteral("Ambient Occlusion")},
+        {QStringLiteral("geometry_height"), QStringLiteral("Geometry Height")},
+        {QStringLiteral("curvature"), QStringLiteral("Curvature")},
+        {QStringLiteral("porosity"), QStringLiteral("Porosity")},
+        {QStringLiteral("coat_weight"), QStringLiteral("Coat Weight")},
+        {QStringLiteral("coat_color"), QStringLiteral("Coat Color")},
+        {QStringLiteral("coat_roughness"), QStringLiteral("Coat Roughness")},
+        {QStringLiteral("coat_roughness_anisotropy"), QStringLiteral("Coat Anisotropy")},
+        {QStringLiteral("coat_ior"), QStringLiteral("Coat IOR")},
+        {QStringLiteral("coat_darkening"), QStringLiteral("Coat Darkening")},
+        {QStringLiteral("geometry_coat_normal"), QStringLiteral("Geometry Coat Normal")},
+        {QStringLiteral("transmission_weight"), QStringLiteral("Transmission Weight")},
+        {QStringLiteral("transmission_color"), QStringLiteral("Transmission Color")},
+        {QStringLiteral("transmission_depth"), QStringLiteral("Transmission Depth")},
+        {QStringLiteral("transmission_scatter"), QStringLiteral("Transmission Scatter")},
+        {QStringLiteral("transmission_scatter_anisotropy"), QStringLiteral("Transmission Scatter Anisotropy")},
+        {QStringLiteral("emission_color"), QStringLiteral("Emission Color")},
+        {QStringLiteral("emission_luminance"), QStringLiteral("Emission Luminance")},
+        {QStringLiteral("emission_mask"), QStringLiteral("Emission Mask")},
+        {QStringLiteral("subsurface_color"), QStringLiteral("Subsurface Color")},
+        {QStringLiteral("subsurface_weight"), QStringLiteral("Subsurface Weight")},
+        {QStringLiteral("subsurface_scale"), QStringLiteral("Subsurface Radius Scale")},
+        {QStringLiteral("subsurface_radius"), QStringLiteral("Subsurface Radius")},
+        {QStringLiteral("subsurface_thickness"), QStringLiteral("Subsurface Thickness")},
+        {QStringLiteral("subsurface_scatter_anisotropy"), QStringLiteral("Subsurface Scatter Anisotropy")},
+        {QStringLiteral("fuzz_weight"), QStringLiteral("Fuzz Weight")},
+        {QStringLiteral("fuzz_color"), QStringLiteral("Fuzz Color")},
+        {QStringLiteral("fuzz_roughness"), QStringLiteral("Fuzz Roughness")},
+        {QStringLiteral("glints_weight"), QStringLiteral("Glints Weight")},
+        {QStringLiteral("thin_film_thickness"), QStringLiteral("Thin Film Thickness")},
+        {QStringLiteral("thin_film_weight"), QStringLiteral("Thin Film Weight")},
+        {QStringLiteral("thin_film_ior"), QStringLiteral("Thin Film IOR")},
+        {QStringLiteral("retroreflection_weight"), QStringLiteral("Retroreflection Weight")},
+        {QStringLiteral("retroreflection_roughness"), QStringLiteral("Retroreflection Roughness")},
+        {QStringLiteral("specular_roughness_anisotropy"), QStringLiteral("Specular Anisotropy")},
+        {QStringLiteral("geometry_tangent"), QStringLiteral("Geometry Tangent")},
+        {QStringLiteral("bent_normal"), QStringLiteral("Bent Normal")},
+        {QStringLiteral("detail_normal"), QStringLiteral("Detail Normal")},
+        {QStringLiteral("detail_normal_mask"), QStringLiteral("Detail Normal Mask")},
+        {QStringLiteral("dynamic_normal"), QStringLiteral("Dynamic Normal")},
+        {QStringLiteral("distortion"), QStringLiteral("Distortion")},
+        {QStringLiteral("fresnel_rim_mask"), QStringLiteral("Fresnel Rim")},
+        {QStringLiteral("foliage_sway"), QStringLiteral("Foliage Sway")},
+        {QStringLiteral("foliage_branch"), QStringLiteral("Foliage Branch Bend")},
+        {QStringLiteral("foliage_flutter"), QStringLiteral("Foliage Flutter")},
+        {QStringLiteral("foliage_phase"), QStringLiteral("Foliage Phase")},
+        {QStringLiteral("tint_mask_1"), QStringLiteral("Tint Mask 1")},
+        {QStringLiteral("tint_mask_2"), QStringLiteral("Tint Mask 2")},
+        {QStringLiteral("tint_mask_3"), QStringLiteral("Tint Mask 3")},
+        {QStringLiteral("tint_mask_4"), QStringLiteral("Tint Mask 4")},
+        {QStringLiteral("surface_state_mask_1"), QStringLiteral("Surface State Mask 1")},
+        {QStringLiteral("surface_state_mask_2"), QStringLiteral("Surface State Mask 2")},
+        {QStringLiteral("surface_state_mask_3"), QStringLiteral("Surface State Mask 3")},
+        {QStringLiteral("surface_state_mask_4"), QStringLiteral("Surface State Mask 4")},
+    };
+}
+
+class AiUpscalerWidget final : public QWidget {
 public:
-    explicit AiUpscalerConfigDialog(const QVector<QPair<QString, QString>>& availableInputs,
-                                    const QString& ensureParam = {},
-                                    const QString& ensureFormat = {},
-                                    QWidget* parent = nullptr)
-        : QDialog(parent), m_availableInputs(availableInputs)
+    explicit AiUpscalerWidget(const QVector<QPair<QString, QString>>& availableInputs,
+                              const QString& ensureParam = {},
+                              const QString& ensureFormat = {},
+                              QWidget* parent = nullptr)
+        : QWidget(parent), m_availableInputs(availableInputs.isEmpty() ? defaultOpenPbrInputChoices() : availableInputs)
     {
-        setWindowTitle(tr("Configure Per-Input AI Upscaler Models"));
-        resize(820, 480);
         QSettings s;
 
         auto* lay = new QVBoxLayout(this);
-        lay->setContentsMargins(10, 10, 10, 10);
+        lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(8);
 
         auto* intro = new QLabel(
@@ -1222,10 +1290,10 @@ public:
         colHdr->setSpacing(6);
         auto* hIn = new QLabel(tr("Input Channel"), this);
         hIn->setObjectName(QStringLiteral("Muted"));
-        hIn->setFixedWidth(220);
+        hIn->setFixedWidth(210);
         auto* hFmt = new QLabel(tr("Source Format"), this);
         hFmt->setObjectName(QStringLiteral("Muted"));
-        hFmt->setFixedWidth(125);
+        hFmt->setFixedWidth(120);
         auto* hMod = new QLabel(tr("Trained Model File"), this);
         hMod->setObjectName(QStringLiteral("Muted"));
         colHdr->addWidget(hIn);
@@ -1263,26 +1331,23 @@ public:
         m_reconstructZ = new QCheckBox(tr("Reconstruct && normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
         m_reconstructZ->setChecked(s.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool());
         lay->addWidget(m_reconstructZ);
+    }
 
-        auto* btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
-        connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
-        connect(btns, &QDialogButtonBox::accepted, this, [this] {
-            QSettings st;
-            st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
-            QVector<UpscaleModelMapping> out;
-            out.reserve(m_rows.size());
-            for (const RowWidgets& r : m_rows) {
-                out.append({
-                    r.paramCombo->currentData().toString(),
-                    r.formatCombo->currentText(),
-                    r.modelEdit->text().trimmed()
-                });
-            }
-            saveUpscaleMappings(st, out);
-            st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
-            accept();
-        });
-        lay->addWidget(btns);
+    void saveToSettings() const
+    {
+        QSettings st;
+        st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
+        QVector<UpscaleModelMapping> out;
+        out.reserve(m_rows.size());
+        for (const RowWidgets& r : m_rows) {
+            out.append({
+                r.paramCombo->currentData().toString(),
+                r.formatCombo->currentText(),
+                r.modelEdit->text().trimmed()
+            });
+        }
+        saveUpscaleMappings(st, out);
+        st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
     }
 
 private:
@@ -1324,7 +1389,7 @@ private:
         hl->setSpacing(6);
 
         auto* paramCombo = new QComboBox(rowW);
-        paramCombo->setFixedWidth(220);
+        paramCombo->setFixedWidth(210);
         bool foundParam = false;
         for (const auto& inp : m_availableInputs) {
             paramCombo->addItem(QStringLiteral("%1 (%2)").arg(inp.second, inp.first), inp.first);
@@ -1338,7 +1403,7 @@ private:
         }
 
         auto* fmtCombo = new QComboBox(rowW);
-        fmtCombo->setFixedWidth(125);
+        fmtCombo->setFixedWidth(120);
         fmtCombo->addItems({QStringLiteral("Any"), QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")});
         const int fIdx = fmtCombo->findText(init.format);
         fmtCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 0);
@@ -1389,6 +1454,31 @@ private:
     QLabel* m_emptyLabel = nullptr;
     QVector<RowWidgets> m_rows;
     QCheckBox* m_reconstructZ = nullptr;
+};
+
+class AiUpscalerConfigDialog final : public QDialog {
+public:
+    explicit AiUpscalerConfigDialog(const QVector<QPair<QString, QString>>& availableInputs,
+                                    const QString& ensureParam = {},
+                                    const QString& ensureFormat = {},
+                                    QWidget* parent = nullptr)
+        : QDialog(parent)
+    {
+        setWindowTitle(tr("Configure Per-Input AI Upscaler Models"));
+        resize(820, 480);
+        auto* lay = new QVBoxLayout(this);
+        lay->setContentsMargins(10, 10, 10, 10);
+        lay->setSpacing(8);
+        auto* body = new AiUpscalerWidget(availableInputs, ensureParam, ensureFormat, this);
+        lay->addWidget(body, 1);
+        auto* btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+        connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(btns, &QDialogButtonBox::accepted, this, [this, body] {
+            body->saveToSettings();
+            accept();
+        });
+        lay->addWidget(btns);
+    }
 };
 
 class NormalToAoDialog final : public QDialog {

@@ -7,6 +7,7 @@
 #include "dragnumericedit.h"
 #include "mainwindow_detail.h"
 #include "materialpreviewwidget.h"
+#include "normaltoao.h"
 #include "openpbrinputcard.h"
 #include "previewenvironmentsettings.h"
 #include "texturearchive.h"
@@ -2517,55 +2518,13 @@ void MainWindow::buildMenus()
     edit->addAction(m_undoStack->createRedoAction(this, tr("&Redo")));
 
     auto* settings = addBarMenu(tr("&Settings"));
-    settings->addAction(tr("Sources…"), this, &MainWindow::showTextureSourceSettings);
+    auto* openSettingsAct = settings->addAction(tr("Settings…"), this, [this] { showSettingsDialog(0); });
+    openSettingsAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
+    settings->addSeparator();
     settings->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
     settings->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
-    settings->addAction(tr("Preview Cubemaps…"), this, &MainWindow::showEditorSettings);
     settings->addAction(tr("Texture Browser…"), this, [this] { TextureBrowserDialog(m_textureRoot, this).exec(); });
-    // Runtime-owned surface state definitions: export the built-in defaults
-    // as the starter JSON asset, or preview a modded definitions file.
-    auto* stateDefinitions = settings->addMenu(tr("Surface State Definitions"));
-    stateDefinitions->addAction(tr("Export Starter Definitions…"), this, [this] {
-        const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Surface State Definitions"),
-            QStringLiteral("SurfaceStates.json"), tr("Surface State Definitions (*.json)"));
-        if (fileName.isEmpty()) return;
-        QString error;
-        if (!Pbr::saveSurfaceStateDefinitions(fileName, Pbr::surfaceStatePresets(), &error))
-            QMessageBox::warning(this, tr("Export failed"), error);
-        else statusBar()->showMessage(tr("Exported built-in state definitions to %1").arg(fileName), 5000);
-    });
-    stateDefinitions->addAction(tr("Load Definitions…"), this, [this] {
-        const QString fileName = QFileDialog::getOpenFileName(this, tr("Load Surface State Definitions"),
-            QString(), tr("Surface State Definitions (*.json)"));
-        if (fileName.isEmpty()) return;
-        QVector<Pbr::SurfaceStateSpec> states;
-        QString error;
-        if (!Pbr::loadSurfaceStateDefinitions(fileName, &states, &error)) {
-            QMessageBox::warning(this, tr("Load failed"), error);
-            return;
-        }
-        QSettings().setValue(QStringLiteral("surfaceStates/definitionsPath"), fileName);
-        m_preview->setMaterial(m_document);
-        statusBar()->showMessage(tr("Previewing %1 state definition(s) from %2").arg(states.size()).arg(fileName), 5000);
-    });
-    stateDefinitions->addAction(tr("Use Built-in Defaults"), this, [this] {
-        QSettings().remove(QStringLiteral("surfaceStates/definitionsPath"));
-        m_preview->setMaterial(m_document);
-        statusBar()->showMessage(tr("Previewing the built-in surface state definitions"), 5000);
-    });
     settings->addSeparator();
-    auto* interfaceMode = settings->addMenu(tr("Interface Mode"));
-    auto* modeGroup = new QActionGroup(interfaceMode);
-    modeGroup->setExclusive(true);
-    auto* basicMode = interfaceMode->addAction(tr("Basic"));
-    auto* advancedMode = interfaceMode->addAction(tr("Advanced"));
-    basicMode->setCheckable(true); advancedMode->setCheckable(true);
-    basicMode->setChecked(!m_advancedInterface); advancedMode->setChecked(m_advancedInterface);
-    basicMode->setToolTip(tr("Show the common material-authoring controls."));
-    advancedMode->setToolTip(tr("Show uncommon controls and expert pages."));
-    modeGroup->addAction(basicMode); modeGroup->addAction(advancedMode);
-    connect(basicMode, &QAction::triggered, this, [this] { setAdvancedInterface(false); });
-    connect(advancedMode, &QAction::triggered, this, [this] { setAdvancedInterface(true); });
 
     auto* addFeature = settings->addMenu(tr("Add Feature…"));
     const auto exposeFeature = [this](const QString& page) {
@@ -2771,21 +2730,160 @@ void MainWindow::buildMenus()
 
 void MainWindow::showTextureSourceSettings()
 {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Sources"));
-    dialog.resize(820, 720);
-    auto* outer = new QVBoxLayout(&dialog);
-    outer->setSpacing(6);
-    auto* intro = new QLabel(tr("Material and texture paths are resolved and saved relative to these sources. Workspace folders appear in the left Workspace pane and are searched for material links and compile safety. Loose mod folders have priority in list order, followed by the Fallout 4 Data directory; loose files override matching BA2 entries."), &dialog);
-    intro->setWordWrap(true);
-    outer->addWidget(intro);
+    showSettingsDialog(1);
+}
 
-    QSettings settings;
-    auto* gameRow = new QWidget(&dialog);
+void MainWindow::showEditorSettings()
+{
+    showSettingsDialog(2);
+}
+
+bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscaleParam,
+                                    const QString& ensureUpscaleFormat,
+                                    const QVector<QPair<QString, QString>>& extraUpscaleInputs)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Settings"));
+    dialog.resize(980, 660);
+
+    auto* root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(10);
+
+    auto* bodyRow = new QHBoxLayout();
+    bodyRow->setSpacing(10);
+
+    auto* nav = new QListWidget(&dialog);
+    nav->setFixedWidth(185);
+    nav->setSpacing(2);
+    nav->setFocusPolicy(Qt::NoFocus);
+    nav->setStyleSheet(QStringLiteral(
+        "QListWidget { background: #23262c; border: 1px solid #353941; border-radius: 4px; padding: 4px; outline: none; }"
+        "QListWidget::item { padding: 8px 10px; border-radius: 4px; color: #c8ccd4; }"
+        "QListWidget::item:hover { background: #2d3139; }"
+        "QListWidget::item:selected { background: #365985; color: #ffffff; font-weight: 600; }"));
+    nav->addItem(tr("General"));
+    nav->addItem(tr("Sources && Paths").replace(QStringLiteral("&&"), QStringLiteral("&")));
+    nav->addItem(tr("Preview && Cubemaps").replace(QStringLiteral("&&"), QStringLiteral("&")));
+    nav->addItem(tr("AI Upscaler"));
+    bodyRow->addWidget(nav);
+
+    auto* stack = new QStackedWidget(&dialog);
+    bodyRow->addWidget(stack, 1);
+    root->addLayout(bodyRow, 1);
+
+    QSettings appSettings;
+    QSettings envSettings(PreviewEnvironmentSettings::filePath(), QSettings::IniFormat);
+    PreviewEnvironmentSettings::migrateLegacy(envSettings);
+
+    // ── Page 0: General & Interface ──────────────────────────────────────────
+    auto* genPage = new QWidget(stack);
+    auto* genLay = new QVBoxLayout(genPage);
+    genLay->setContentsMargins(6, 2, 6, 2);
+    genLay->setSpacing(12);
+
+    auto* genTitle = new QLabel(tr("General & Interface"), genPage);
+    genTitle->setObjectName(QStringLiteral("SectionTitle"));
+    genLay->addWidget(genTitle);
+
+    auto* genForm = new QFormLayout();
+    genForm->setHorizontalSpacing(12);
+    genForm->setVerticalSpacing(8);
+
+    auto* ifaceCombo = new QComboBox(genPage);
+    ifaceCombo->addItem(tr("Basic (common material-authoring controls)"), false);
+    ifaceCombo->addItem(tr("Advanced (all controls and expert pages)"), true);
+    ifaceCombo->setCurrentIndex(m_advancedInterface ? 1 : 0);
+    genForm->addRow(tr("Interface mode"), ifaceCombo);
+
+    auto* autosaveRow = new QWidget(genPage);
+    auto* autosaveLay = new QHBoxLayout(autosaveRow);
+    autosaveLay->setContentsMargins(0, 0, 0, 0);
+    autosaveLay->setSpacing(6);
+    auto* autosaveEnabled = new QCheckBox(tr("Write a recovery snapshot every"), autosaveRow);
+    autosaveEnabled->setChecked(appSettings.value(QStringLiteral("Interface/autosaveEnabled"), false).toBool());
+    autosaveEnabled->setToolTip(tr("Periodically snapshots a modified material to a .pbrm.autosave sidecar. The real file is only written when you save."));
+    auto* autosaveMinutes = new QSpinBox(autosaveRow);
+    autosaveMinutes->setRange(1, 60);
+    autosaveMinutes->setSuffix(tr(" min"));
+    autosaveMinutes->setValue(qBound(1, appSettings.value(QStringLiteral("Interface/autosaveMinutes"), 3).toInt(), 60));
+    autosaveMinutes->setEnabled(autosaveEnabled->isChecked());
+    connect(autosaveEnabled, &QCheckBox::toggled, autosaveMinutes, &QWidget::setEnabled);
+    autosaveLay->addWidget(autosaveEnabled);
+    autosaveLay->addWidget(autosaveMinutes);
+    autosaveLay->addStretch();
+    genForm->addRow(tr("Autosave"), autosaveRow);
+
+    auto* jsonSidecar = new QCheckBox(tr("Write a .pbrm.json sidecar on save"), genPage);
+    jsonSidecar->setChecked(appSettings.value(QStringLiteral("Interface/jsonSidecar"), false).toBool());
+    jsonSidecar->setToolTip(tr("Writes a readable JSON mirror next to the material so version-control diffs are reviewable. The .pbrm stays authoritative; the sidecar is never read back."));
+    genForm->addRow(tr("Version control"), jsonSidecar);
+    genLay->addLayout(genForm);
+
+    auto* ssTitle = new QLabel(tr("Surface State Definitions"), genPage);
+    ssTitle->setObjectName(QStringLiteral("SectionTitle"));
+    genLay->addWidget(ssTitle);
+    auto* ssDesc = new QLabel(tr("Runtime-owned surface state definitions (wetness, frost, grime, etc.). Load a custom JSON file to preview modded state definitions, or export the built-in starter definitions."), genPage);
+    ssDesc->setObjectName(QStringLiteral("Muted"));
+    ssDesc->setWordWrap(true);
+    genLay->addWidget(ssDesc);
+
+    const QString initialStateDefPath = appSettings.value(QStringLiteral("surfaceStates/definitionsPath")).toString();
+    auto* ssRow = new QHBoxLayout();
+    ssRow->setSpacing(6);
+    auto* ssPathEdit = new QLineEdit(QDir::toNativeSeparators(initialStateDefPath), genPage);
+    ssPathEdit->setPlaceholderText(tr("Using built-in default surface state definitions"));
+    auto* ssBrowse = new QPushButton(tr("Load…"), genPage);
+    auto* ssReset = new QPushButton(tr("Use Built-in"), genPage);
+    auto* ssExport = new QPushButton(tr("Export Starter…"), genPage);
+    ssRow->addWidget(ssPathEdit, 1);
+    ssRow->addWidget(ssBrowse);
+    ssRow->addWidget(ssReset);
+    ssRow->addWidget(ssExport);
+    genLay->addLayout(ssRow);
+    genLay->addStretch(1);
+
+    connect(ssBrowse, &QPushButton::clicked, &dialog, [&] {
+        const QString fileName = QFileDialog::getOpenFileName(&dialog, tr("Load Surface State Definitions"),
+            ssPathEdit->text().trimmed(), tr("Surface State Definitions (*.json)"));
+        if (fileName.isEmpty()) return;
+        QVector<Pbr::SurfaceStateSpec> states;
+        QString error;
+        if (!Pbr::loadSurfaceStateDefinitions(fileName, &states, &error)) {
+            QMessageBox::warning(&dialog, tr("Load failed"), error);
+            return;
+        }
+        ssPathEdit->setText(QDir::toNativeSeparators(fileName));
+    });
+    connect(ssReset, &QPushButton::clicked, &dialog, [ssPathEdit] { ssPathEdit->clear(); });
+    connect(ssExport, &QPushButton::clicked, &dialog, [&] {
+        const QString fileName = QFileDialog::getSaveFileName(&dialog, tr("Export Surface State Definitions"),
+            QStringLiteral("SurfaceStates.json"), tr("Surface State Definitions (*.json)"));
+        if (fileName.isEmpty()) return;
+        QString error;
+        if (!Pbr::saveSurfaceStateDefinitions(fileName, Pbr::surfaceStatePresets(), &error))
+            QMessageBox::warning(&dialog, tr("Export failed"), error);
+        else
+            QMessageBox::information(&dialog, tr("Exported"), tr("Exported built-in state definitions to:\n%1").arg(QDir::toNativeSeparators(fileName)));
+    });
+    stack->addWidget(genPage);
+
+    // ── Page 1: Sources & Paths ──────────────────────────────────────────────
+    auto* srcPage = new QWidget(stack);
+    auto* srcLay = new QVBoxLayout(srcPage);
+    srcLay->setContentsMargins(6, 2, 6, 2);
+    srcLay->setSpacing(6);
+
+    auto* srcIntro = new QLabel(tr("Material and texture paths are resolved and saved relative to these sources. Workspace folders appear in the left Workspace pane. Loose mod folders have priority in list order, followed by the Fallout 4 Data directory; loose files override matching BA2 entries."), srcPage);
+    srcIntro->setWordWrap(true);
+    srcLay->addWidget(srcIntro);
+
+    const QString initialGamePath = appSettings.value(QStringLiteral("TextureSources/fallout4Textures")).toString();
+    auto* gameRow = new QWidget(srcPage);
     auto* gameRowLayout = new QHBoxLayout(gameRow);
     gameRowLayout->setContentsMargins(0, 0, 0, 0);
     gameRowLayout->setSpacing(6);
-    auto* gamePath = new QLineEdit(settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString(), gameRow);
+    auto* gamePath = new QLineEdit(initialGamePath, gameRow);
     gamePath->setPlaceholderText(tr("Fallout 4 Data directory (Materials & Textures)"));
     auto* autoDetectGame = new QPushButton(tr("Auto-Detect"), gameRow);
     autoDetectGame->setToolTip(tr("Locate Fallout 4 Data folder and vanilla texture/material BA2 archives from the Windows registry."));
@@ -2793,28 +2891,28 @@ void MainWindow::showTextureSourceSettings()
     gameRowLayout->addWidget(gamePath, 1);
     gameRowLayout->addWidget(autoDetectGame);
     gameRowLayout->addWidget(browseGame);
-    auto* form = new QFormLayout();
-    form->setHorizontalSpacing(6);
-    form->addRow(tr("Fallout 4 Data folder"), gameRow);
-    outer->addLayout(form);
+    auto* srcForm = new QFormLayout();
+    srcForm->setHorizontalSpacing(6);
+    srcForm->addRow(tr("Fallout 4 Data folder"), gameRow);
+    srcLay->addLayout(srcForm);
 
     enum class SourceListKind { Workspace, ModFolders, Archives };
     const auto addPathList = [&](const QString& title, const QStringList& initial, SourceListKind kind) {
-        auto* heading = new QLabel(title, &dialog);
+        auto* heading = new QLabel(title, srcPage);
         heading->setObjectName(QStringLiteral("SectionTitle"));
-        outer->addWidget(heading);
-        auto* list = new QListWidget(&dialog);
+        srcLay->addWidget(heading);
+        auto* list = new QListWidget(srcPage);
         for (const QString& path : initial) list->addItem(QDir::toNativeSeparators(path));
-        outer->addWidget(list, 1);
+        srcLay->addWidget(list, 1);
         auto* controls = new QHBoxLayout();
         const QString addLabel = (kind == SourceListKind::Archives) ? tr("Add BA2…")
             : (kind == SourceListKind::Workspace ? tr("Add Workspace Folder…") : tr("Add Mod Folder…"));
-        auto* add = new QPushButton(addLabel, &dialog);
-        auto* remove = new QPushButton(tr("Remove"), &dialog);
-        auto* up = new QPushButton(tr("Move Up"), &dialog);
-        auto* down = new QPushButton(tr("Move Down"), &dialog);
+        auto* add = new QPushButton(addLabel, srcPage);
+        auto* remove = new QPushButton(tr("Remove"), srcPage);
+        auto* up = new QPushButton(tr("Move Up"), srcPage);
+        auto* down = new QPushButton(tr("Move Down"), srcPage);
         controls->addWidget(add); controls->addWidget(remove); controls->addWidget(up); controls->addWidget(down); controls->addStretch();
-        outer->addLayout(controls);
+        srcLay->addLayout(controls);
         connect(add, &QPushButton::clicked, &dialog, [&, list, kind] {
             if (kind == SourceListKind::Archives) {
                 const QStringList paths = QFileDialog::getOpenFileNames(&dialog, tr("Add Fallout 4 BA2 archives"),
@@ -2851,23 +2949,20 @@ void MainWindow::showTextureSourceSettings()
         return list;
     };
 
-    QStringList workspaces = m_browserRoots;
-    if (workspaces.isEmpty()) {
-        workspaces = settings.value(QStringLiteral("Browser/workspaceFolders")).toStringList();
-        const QString singleWs = settings.value(QStringLiteral("Browser/rootFolder")).toString();
-        if (workspaces.isEmpty() && !singleWs.isEmpty()) workspaces.append(singleWs);
+    QStringList initialWorkspaces = m_browserRoots;
+    if (initialWorkspaces.isEmpty()) {
+        initialWorkspaces = appSettings.value(QStringLiteral("Browser/workspaceFolders")).toStringList();
+        const QString singleWs = appSettings.value(QStringLiteral("Browser/rootFolder")).toString();
+        if (initialWorkspaces.isEmpty() && !singleWs.isEmpty()) initialWorkspaces.append(singleWs);
     }
-    QStringList mods = settings.value(QStringLiteral("TextureSources/modFolders")).toStringList();
-    const QString legacy = settings.value(QStringLiteral("textureRoot")).toString();
-    if (mods.isEmpty() && !legacy.isEmpty()) mods.append(legacy);
+    QStringList initialMods = appSettings.value(QStringLiteral("TextureSources/modFolders")).toStringList();
+    const QString legacyRoot = appSettings.value(QStringLiteral("textureRoot")).toString();
+    if (initialMods.isEmpty() && !legacyRoot.isEmpty()) initialMods.append(legacyRoot);
+    const QStringList initialArchives = appSettings.value(QStringLiteral("TextureSources/archives")).toStringList();
 
-    auto* workspaceList = addPathList(tr("Workspace folders (source materials & projects)"), workspaces, SourceListKind::Workspace);
-    auto* modList = addPathList(tr("Loose mod folders (textures & materials) — highest priority first"), mods, SourceListKind::ModFolders);
-    auto* archiveList = addPathList(tr("Fallout 4 BA2 archives (textures & materials) — highest priority first"),
-        settings.value(QStringLiteral("TextureSources/archives")).toStringList(), SourceListKind::Archives);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    outer->addWidget(buttons);
+    auto* workspaceList = addPathList(tr("Workspace folders (source materials & projects)"), initialWorkspaces, SourceListKind::Workspace);
+    auto* modList = addPathList(tr("Loose mod folders (textures & materials) - highest priority first"), initialMods, SourceListKind::ModFolders);
+    auto* archiveList = addPathList(tr("Fallout 4 BA2 archives (textures & materials) - highest priority first"), initialArchives, SourceListKind::Archives);
 
     connect(autoDetectGame, &QPushButton::clicked, &dialog, [&] {
         QString installDir;
@@ -2914,134 +3009,165 @@ void MainWindow::showTextureSourceSettings()
         const QString path = QFileDialog::getExistingDirectory(&dialog, tr("Select Fallout 4 Data directory"), gamePath->text());
         if (!path.isEmpty()) gamePath->setText(QDir::toNativeSeparators(path));
     });
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
+    stack->addWidget(srcPage);
 
-    const auto values = [](QListWidget* list) {
-        QStringList result;
-        for (int i = 0; i < list->count(); ++i) result.append(list->item(i)->text());
-        return result;
-    };
-    QStringList wsPaths;
-    for (const QString& p : values(workspaceList)) {
-        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(p.trimmed()));
-        if (!clean.isEmpty() && !wsPaths.contains(clean, Qt::CaseInsensitive))
-            wsPaths.append(clean);
-    }
-    const QStringList modPaths = values(modList);
-    m_browserRoots = wsPaths;
-    m_browserRoot = m_browserRoots.value(0);
-    settings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
-    settings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
-    settings.setValue(QStringLiteral("TextureSources/fallout4Textures"), gamePath->text().trimmed());
-    settings.setValue(QStringLiteral("TextureSources/modFolders"), modPaths);
-    settings.setValue(QStringLiteral("TextureSources/archives"), values(archiveList));
-    settings.remove(QStringLiteral("textureRoot"));
-    TextureArchive::clearCache();
-    m_textureRoot = modPaths.value(0, gamePath->text().trimmed());
-    m_preview->setTextureRoot(m_textureRoot);
-    m_preview->reloadSubmeshMaterials();
-    rebuildMaterialBrowser();
-    rebuildWorkspace(m_currentPage);
-    statusBar()->showMessage(tr("Sources updated"), 2500);
-}
+    // ── Page 2: Preview & Cubemaps ───────────────────────────────────────────
+    auto* envPage = new QWidget(stack);
+    auto* envLay = new QVBoxLayout(envPage);
+    envLay->setContentsMargins(6, 2, 6, 2);
+    envLay->setSpacing(8);
 
-void MainWindow::showEditorSettings()
-{
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Editor Settings"));
-    dialog.resize(680, 420);
-    auto* outer = new QVBoxLayout(&dialog);
-    auto* intro = new QLabel(tr("Preview cubemaps are editor preferences only. They are never serialized into a material."), &dialog);
-    intro->setWordWrap(true);
-    outer->addWidget(intro);
+    auto* envIntro = new QLabel(tr("Preview cubemaps are editor preferences only. They are never serialized into a material."), envPage);
+    envIntro->setWordWrap(true);
+    envLay->addWidget(envIntro);
 
-    QSettings settings(PreviewEnvironmentSettings::filePath(), QSettings::IniFormat);
-    PreviewEnvironmentSettings::migrateLegacy(settings);
-    auto* form = new QFormLayout();
-    auto* defaultRow = new QWidget(&dialog);
+    auto* envForm = new QFormLayout();
+    auto* defaultRow = new QWidget(envPage);
     auto* defaultLayout = new QHBoxLayout(defaultRow);
     defaultLayout->setContentsMargins(0, 0, 0, 0);
-    auto* defaultPath = new QLineEdit(settings.value(QStringLiteral("PreviewCubemaps/defaultPath"),
-        QStringLiteral("Shared/Cubemaps/mipblur_DefaultOutside1.dds")).toString(), defaultRow);
+    defaultLayout->setSpacing(6);
+    const QString initialDefCube = envSettings.value(QStringLiteral("PreviewCubemaps/defaultPath"),
+        QStringLiteral("Shared/Cubemaps/mipblur_DefaultOutside1.dds")).toString();
+    auto* defaultPath = new QLineEdit(initialDefCube, defaultRow);
     auto* browseDefault = new QPushButton(tr("Browse…"), defaultRow);
-    defaultLayout->addWidget(defaultPath, 1); defaultLayout->addWidget(browseDefault);
-    form->addRow(tr("Default preview cubemap"), defaultRow);
-    QSettings appSettings;
-    auto* autosaveRow = new QWidget(&dialog);
-    auto* autosaveLayout = new QHBoxLayout(autosaveRow);
-    autosaveLayout->setContentsMargins(0, 0, 0, 0);
-    auto* autosaveEnabled = new QCheckBox(tr("Write a recovery snapshot every"), autosaveRow);
-    autosaveEnabled->setChecked(appSettings.value(QStringLiteral("Interface/autosaveEnabled"), false).toBool());
-    autosaveEnabled->setToolTip(tr("Periodically snapshots a modified material to a .pbrm.autosave sidecar. The real file is only written when you save."));
-    auto* autosaveMinutes = new QSpinBox(autosaveRow);
-    autosaveMinutes->setRange(1, 60);
-    autosaveMinutes->setSuffix(tr(" min"));
-    autosaveMinutes->setValue(qBound(1, appSettings.value(QStringLiteral("Interface/autosaveMinutes"), 3).toInt(), 60));
-    autosaveMinutes->setEnabled(autosaveEnabled->isChecked());
-    connect(autosaveEnabled, &QCheckBox::toggled, autosaveMinutes, &QWidget::setEnabled);
-    autosaveLayout->addWidget(autosaveEnabled);
-    autosaveLayout->addWidget(autosaveMinutes);
-    autosaveLayout->addStretch();
-    form->addRow(tr("Autosave"), autosaveRow);
-    auto* jsonSidecar = new QCheckBox(tr("Write a .pbrm.json sidecar on save"), &dialog);
-    jsonSidecar->setChecked(appSettings.value(QStringLiteral("Interface/jsonSidecar"), false).toBool());
-    jsonSidecar->setToolTip(tr("Writes a readable JSON mirror next to the material so version-control diffs are reviewable. The .pbrm stays authoritative; the sidecar is never read back."));
-    form->addRow(tr("Version control"), jsonSidecar);
-    outer->addLayout(form);
+    defaultLayout->addWidget(defaultPath, 1);
+    defaultLayout->addWidget(browseDefault);
+    envForm->addRow(tr("Default preview cubemap"), defaultRow);
+    envLay->addLayout(envForm);
 
-    auto* customLabel = new QLabel(tr("Custom preview cubemaps"), &dialog);
+    auto* customLabel = new QLabel(tr("Custom preview cubemaps"), envPage);
     customLabel->setObjectName(QStringLiteral("SectionTitle"));
-    outer->addWidget(customLabel);
-    auto* customList = new QListWidget(&dialog);
-    const QStringList names = settings.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
-    const QStringList paths = settings.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
-    for (int i = 0; i < qMin(names.size(), paths.size()); ++i) {
-        auto* item = new QListWidgetItem(QStringLiteral("%1 — %2").arg(names[i], paths[i]), customList);
-        item->setData(Qt::UserRole, names[i]); item->setData(Qt::UserRole + 1, paths[i]);
+    envLay->addWidget(customLabel);
+    auto* customList = new QListWidget(envPage);
+    const QStringList initialCubeNames = envSettings.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
+    const QStringList initialCubePaths = envSettings.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
+    for (int i = 0; i < qMin(initialCubeNames.size(), initialCubePaths.size()); ++i) {
+        auto* item = new QListWidgetItem(QStringLiteral("%1 - %2").arg(initialCubeNames[i], initialCubePaths[i]), customList);
+        item->setData(Qt::UserRole, initialCubeNames[i]);
+        item->setData(Qt::UserRole + 1, initialCubePaths[i]);
     }
-    outer->addWidget(customList, 1);
+    envLay->addWidget(customList, 1);
     auto* customButtons = new QHBoxLayout();
-    auto* add = new QPushButton(tr("Add…"), &dialog);
-    auto* remove = new QPushButton(tr("Remove"), &dialog);
-    customButtons->addWidget(add); customButtons->addWidget(remove); customButtons->addStretch();
-    outer->addLayout(customButtons);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    outer->addWidget(buttons);
+    auto* addCube = new QPushButton(tr("Add…"), envPage);
+    auto* removeCube = new QPushButton(tr("Remove"), envPage);
+    customButtons->addWidget(addCube);
+    customButtons->addWidget(removeCube);
+    customButtons->addStretch();
+    envLay->addLayout(customButtons);
 
     connect(browseDefault, &QPushButton::clicked, &dialog, [&] {
-        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Select default preview cubemap"), defaultPath->text(), tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
+        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Select default preview cubemap"), defaultPath->text(),
+            tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
         if (!path.isEmpty()) defaultPath->setText(QDir::toNativeSeparators(path));
     });
-    connect(add, &QPushButton::clicked, &dialog, [&] {
-        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Add preview cubemap"), {}, tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
+    connect(addCube, &QPushButton::clicked, &dialog, [&] {
+        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Add preview cubemap"), {},
+            tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
         if (path.isEmpty()) return;
         bool ok = false;
         const QString suggested = QFileInfo(path).completeBaseName();
         const QString name = QInputDialog::getText(&dialog, tr("Cubemap name"), tr("Name"), QLineEdit::Normal, suggested, &ok).trimmed();
         if (!ok || name.isEmpty()) return;
-        auto* item = new QListWidgetItem(QStringLiteral("%1 — %2").arg(name, QDir::toNativeSeparators(path)), customList);
-        item->setData(Qt::UserRole, name); item->setData(Qt::UserRole + 1, QDir::toNativeSeparators(path));
+        auto* item = new QListWidgetItem(QStringLiteral("%1 - %2").arg(name, QDir::toNativeSeparators(path)), customList);
+        item->setData(Qt::UserRole, name);
+        item->setData(Qt::UserRole + 1, QDir::toNativeSeparators(path));
     });
-    connect(remove, &QPushButton::clicked, &dialog, [customList] { delete customList->takeItem(customList->currentRow()); });
+    connect(removeCube, &QPushButton::clicked, &dialog, [customList] { delete customList->takeItem(customList->currentRow()); });
+    stack->addWidget(envPage);
+
+    // ── Page 3: AI Upscaler ──────────────────────────────────────────────────
+    auto* aiPage = new QWidget(stack);
+    auto* aiLay = new QVBoxLayout(aiPage);
+    aiLay->setContentsMargins(6, 2, 6, 2);
+    aiLay->setSpacing(6);
+    QVector<QPair<QString, QString>> upscaleInputs = extraUpscaleInputs.isEmpty()
+        ? NormalToAo::defaultOpenPbrInputChoices()
+        : extraUpscaleInputs;
+    auto* aiWidget = new NormalToAo::AiUpscalerWidget(upscaleInputs, ensureUpscaleParam, ensureUpscaleFormat, aiPage);
+    aiLay->addWidget(aiWidget, 1);
+    stack->addWidget(aiPage);
+
+    connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
+    nav->setCurrentRow(qBound(0, initialPage, stack->count() - 1));
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
+    root->addWidget(buttons);
 
-    QStringList savedNames, savedPaths;
-    for (int i = 0; i < customList->count(); ++i) {
-        savedNames.append(customList->item(i)->data(Qt::UserRole).toString());
-        savedPaths.append(customList->item(i)->data(Qt::UserRole + 1).toString());
-    }
-    settings.setValue(QStringLiteral("PreviewCubemaps/defaultPath"), defaultPath->text().trimmed());
-    settings.setValue(QStringLiteral("PreviewCubemaps/names"), savedNames);
-    settings.setValue(QStringLiteral("PreviewCubemaps/paths"), savedPaths);
+    if (dialog.exec() != QDialog::Accepted) return false;
+
+    // ── Save Page 0: General & Interface ─────────────────────────────────────
+    const bool newAdv = ifaceCombo->currentData().toBool();
+    if (newAdv != m_advancedInterface)
+        setAdvancedInterface(newAdv);
     appSettings.setValue(QStringLiteral("Interface/autosaveEnabled"), autosaveEnabled->isChecked());
     appSettings.setValue(QStringLiteral("Interface/autosaveMinutes"), autosaveMinutes->value());
     appSettings.setValue(QStringLiteral("Interface/jsonSidecar"), jsonSidecar->isChecked());
     applyAutosaveSettings();
-    m_preview->reloadPreviewCubemaps();
+
+    const QString newStateDefPath = ssPathEdit->text().trimmed();
+    if (newStateDefPath != QDir::toNativeSeparators(initialStateDefPath)) {
+        if (newStateDefPath.isEmpty())
+            appSettings.remove(QStringLiteral("surfaceStates/definitionsPath"));
+        else
+            appSettings.setValue(QStringLiteral("surfaceStates/definitionsPath"), QDir::fromNativeSeparators(newStateDefPath));
+        m_preview->setMaterial(m_document);
+    }
+
+    // ── Save Page 1: Sources & Paths ─────────────────────────────────────────
+    const auto listValues = [](QListWidget* list) {
+        QStringList result;
+        for (int i = 0; i < list->count(); ++i) result.append(list->item(i)->text());
+        return result;
+    };
+    QStringList wsPaths;
+    for (const QString& p : listValues(workspaceList)) {
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(p.trimmed()));
+        if (!clean.isEmpty() && !wsPaths.contains(clean, Qt::CaseInsensitive))
+            wsPaths.append(clean);
+    }
+    const QStringList modPaths = listValues(modList);
+    const QStringList archivePaths = listValues(archiveList);
+    const QString newGamePath = gamePath->text().trimmed();
+    const bool sourcesChanged = (wsPaths != initialWorkspaces) || (modPaths != initialMods)
+        || (archivePaths != initialArchives) || (newGamePath != initialGamePath);
+    if (sourcesChanged) {
+        m_browserRoots = wsPaths;
+        m_browserRoot = m_browserRoots.value(0);
+        appSettings.setValue(QStringLiteral("Browser/workspaceFolders"), m_browserRoots);
+        appSettings.setValue(QStringLiteral("Browser/rootFolder"), m_browserRoot);
+        appSettings.setValue(QStringLiteral("TextureSources/fallout4Textures"), newGamePath);
+        appSettings.setValue(QStringLiteral("TextureSources/modFolders"), modPaths);
+        appSettings.setValue(QStringLiteral("TextureSources/archives"), archivePaths);
+        appSettings.remove(QStringLiteral("textureRoot"));
+        TextureArchive::clearCache();
+        m_textureRoot = modPaths.value(0, newGamePath);
+        m_preview->setTextureRoot(m_textureRoot);
+        m_preview->reloadSubmeshMaterials();
+        rebuildMaterialBrowser();
+        rebuildWorkspace(m_currentPage);
+    }
+
+    // ── Save Page 2: Preview & Cubemaps ──────────────────────────────────────
+    QStringList savedCubeNames, savedCubePaths;
+    for (int i = 0; i < customList->count(); ++i) {
+        savedCubeNames.append(customList->item(i)->data(Qt::UserRole).toString());
+        savedCubePaths.append(customList->item(i)->data(Qt::UserRole + 1).toString());
+    }
+    const QString newDefCube = defaultPath->text().trimmed();
+    const bool envChanged = (newDefCube != initialDefCube) || (savedCubeNames != initialCubeNames) || (savedCubePaths != initialCubePaths);
+    envSettings.setValue(QStringLiteral("PreviewCubemaps/defaultPath"), newDefCube);
+    envSettings.setValue(QStringLiteral("PreviewCubemaps/names"), savedCubeNames);
+    envSettings.setValue(QStringLiteral("PreviewCubemaps/paths"), savedCubePaths);
+    if (envChanged)
+        m_preview->reloadPreviewCubemaps();
+
+    // ── Save Page 3: AI Upscaler ─────────────────────────────────────────────
+    aiWidget->saveToSettings();
+
+    statusBar()->showMessage(tr("Settings saved"), 2500);
+    return true;
 }
 
 void MainWindow::showPathRepairTool()

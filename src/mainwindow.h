@@ -117,6 +117,9 @@ private:
     QWidget* createEnvironmentPage();
     QWidget* createAdvancedPage();
     QWidget* createValidationPage();
+    bool showSettingsDialog(int initialPage = 0, const QString& ensureUpscaleParam = {},
+                            const QString& ensureUpscaleFormat = {},
+                            const QVector<QPair<QString, QString>>& extraUpscaleInputs = {});
     void showTextureSourceSettings();
     void showEditorSettings();
     void showPathRepairTool();
