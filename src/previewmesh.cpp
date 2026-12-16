@@ -466,26 +466,93 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
     const auto readSurface=[&](quint32 shaderRef,quint32 alphaRef,PreviewSubmesh& submesh){
         const QString shaderType=blockType(shaderRef);
         const bool lighting=shaderType==QStringLiteral("BSLightingShaderProperty");
-        if(lighting||shaderType==QStringLiteral("BSEffectShaderProperty")){
+        const bool effect=shaderType==QStringLiteral("BSEffectShaderProperty");
+        if(lighting||effect){
+            submesh.shaderBlockRef = shaderRef;
+            submesh.shaderIsEffect = effect;
             NifReader shader{data,blockOffsets[int(shaderRef)]};
             if(lighting)shader.u32(); // shader type precedes the name at BS 130+
             const QString material=stringAt(shader.u32());
             const quint32 extraCount=shader.u32();
             if(extraCount<4096u){
                 for(quint32 i=0;i<extraCount;++i)shader.u32();
-                shader.u32();shader.u32();const quint32 flags2=shader.u32();
-                for(int i=0;i<4;++i)shader.f32();
-                QString texture;
+                shader.u32(); // controller
+                const quint32 flags1=shader.u32();
+                const quint32 flags2=shader.u32();
+                const float uOff=shader.f32(), vOff=shader.f32();
+                const float uSc=shader.f32(), vSc=shader.f32();
+                if(shader.valid){
+                    submesh.materialPath=material;
+                    submesh.twoSided=(flags2&0x10u)!=0;
+                    submesh.zBufferWrite=(flags2&0x1u)!=0;
+                    submesh.zBufferTest=(flags1&0x80000000u)!=0;
+                    submesh.specularEnabled=(flags1&0x1u)!=0;
+                    submesh.environmentMapping=(flags1&0x80u)!=0;
+                    submesh.emitEnabled=(flags1&0x400000u)!=0;
+                    submesh.uOffset=uOff; submesh.vOffset=vOff;
+                    submesh.uScale=(std::abs(uSc)>1e-5f)?uSc:1.0f;
+                    submesh.vScale=(std::abs(vSc)>1e-5f)?vSc:1.0f;
+                    const QString ml = material.trimmed().toLower();
+                    const bool hasExtMat = ml.endsWith(QLatin1String(".bgsm")) || ml.endsWith(QLatin1String(".bgem")) || ml.endsWith(QLatin1String(".pbrm"));
+                    submesh.hasEmbeddedMaterial = !hasExtMat;
+                }
                 if(lighting){
                     const quint32 textureSetRef=shader.u32();
                     if(shader.valid&&blockType(textureSetRef)==QStringLiteral("BSShaderTextureSet")){
                         NifReader set{data,blockOffsets[int(textureSetRef)]};const quint32 count=set.u32();
-                        if(count>0&&count<64u){const QString first=set.sized();if(set.valid)texture=cleanString(first);}
+                        if(count>0&&count<64u){
+                            for(quint32 ti=0;ti<count&&set.valid;++ti){
+                                const QString t=cleanString(set.sized());
+                                if(!set.valid)break;
+                                if(ti==0) submesh.diffuseTexture=t;
+                                else if(ti==1) submesh.normalTexture=t;
+                                else if(ti==2) submesh.glowTexture=t;
+                                else if(ti==4) submesh.envmapTexture=t;
+                                else if(ti==5) submesh.envmapMaskTexture=t;
+                                else if(ti==7) submesh.smoothSpecTexture=t;
+                                else if(ti==8) submesh.greyscaleTexture=t;
+                            }
+                        }
+                    }
+                    // Inline BSLightingShaderProperty scalars (BS 130+)
+                    const float emR=shader.f32(), emG=shader.f32(), emB=shader.f32();
+                    const float emMult=shader.f32();
+                    shader.u32(); // rootMaterial string index (BS 130+)
+                    shader.u32(); // texClampMode
+                    const float alphaVal=shader.f32();
+                    shader.f32(); // refractionStrength
+                    const float glossVal=shader.f32();
+                    const float spR=shader.f32(), spG=shader.f32(), spB=shader.f32();
+                    const float spStr=shader.f32();
+                    if(shader.valid){
+                        submesh.emissiveColor=QVector3D(emR,emG,emB);
+                        submesh.emissiveMult=emMult;
+                        submesh.alpha=std::clamp(alphaVal,0.0f,1.0f);
+                        submesh.smoothness=(glossVal>1.001f)?std::clamp(glossVal/100.0f,0.0f,1.0f):std::clamp(glossVal,0.0f,1.0f);
+                        submesh.specularColor=QVector3D(spR,spG,spB);
+                        submesh.specularMult=std::max(0.0f,spStr);
                     }
                 }else{
-                    texture=cleanString(shader.sized());
+                    submesh.diffuseTexture=cleanString(shader.sized());
+                    shader.u8(); shader.u8(); shader.u8(); shader.u8(); // clamp, lightingInfluence, envMapMinLod, pad
+                    for(int i=0;i<4;++i) shader.f32(); // falloff angles/opacities
+                    const float bcR=shader.f32(), bcG=shader.f32(), bcB=shader.f32(), bcA=shader.f32();
+                    const float bcScale=shader.f32();
+                    shader.f32(); // softFalloffDepth
+                    const QString greyTex=cleanString(shader.sized());
+                    const QString envTex=cleanString(shader.sized());
+                    const QString nrmTex=cleanString(shader.sized());
+                    const QString envMaskTex=cleanString(shader.sized());
+                    if(shader.valid){
+                        submesh.emissiveColor=QVector3D(bcR,bcG,bcB);
+                        submesh.emissiveMult=bcScale;
+                        submesh.alpha=std::clamp(bcA,0.0f,1.0f);
+                        submesh.greyscaleTexture=greyTex;
+                        submesh.envmapTexture=envTex;
+                        submesh.normalTexture=nrmTex;
+                        submesh.envmapMaskTexture=envMaskTex;
+                    }
                 }
-                if(shader.valid){submesh.materialPath=material;submesh.twoSided=(flags2&0x10u)!=0;submesh.diffuseTexture=texture;}
             }
         }
         if(blockType(alphaRef)==QStringLiteral("NiAlphaProperty")){
@@ -493,7 +560,7 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
             alpha.u32();const quint32 extraCount=alpha.u32();if(extraCount>=4096u)return;
             for(quint32 i=0;i<extraCount;++i)alpha.u32();
             alpha.u32();const quint16 flags=alpha.u16();const quint8 threshold=alpha.u8();
-            if(alpha.valid){submesh.alphaTest=(flags&0x200u)!=0;submesh.alphaThreshold=threshold;}
+            if(alpha.valid){submesh.alphaBlend=(flags&0x1u)!=0;submesh.alphaTest=(flags&0x200u)!=0;submesh.alphaThreshold=threshold;}
         }
     };
     for(quint32 block=0;block<blockCount;++block){
@@ -541,6 +608,96 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
     generateMissingNormals(result);generateTangents(result);normalizeAndCenter(result);
     result.diagnostics<<QStringLiteral("Fallout 4 NIF static preview: %1 vertices, %2 triangles, %3 submeshes.").arg(result.vertices.size()).arg(result.indices.size()/3).arg(result.submeshes.size());
     return result;
+}
+
+bool patchNifShaderMaterialPath(const QString& nifPath, quint32 shaderBlockRef, bool isEffectShader,
+                                const QString& newMaterialPath, const QString& outNifPath, QString* error)
+{
+    if (error) error->clear();
+    QFile inFile(nifPath);
+    if (!inFile.open(QIODevice::ReadOnly)) {
+        if (error) *error = inFile.errorString();
+        return false;
+    }
+    const QByteArray data = inFile.readAll();
+    const qsizetype newline = data.indexOf('\n');
+    if (newline < 0 || !data.startsWith("Gamebryo File Format")) {
+        if (error) *error = QStringLiteral("Invalid NIF header.");
+        return false;
+    }
+    NifReader reader{data, newline + 1};
+    const quint32 version = reader.u32();
+    const quint8 endian = reader.u8();
+    const quint32 userVersion = reader.u32();
+    const quint32 blockCount = reader.u32();
+    const quint32 bsVersion = reader.u32();
+    if (endian != 1 || version != 0x14020007u || userVersion != 12u || bsVersion < 130u || shaderBlockRef >= blockCount) {
+        if (error) *error = QStringLiteral("Only Fallout 4 little-endian NIFs (20.2.0.7, BS 130+) are supported.");
+        return false;
+    }
+    reader.shortString(); reader.shortString(); reader.shortString(); if (bsVersion >= 130) reader.shortString();
+    const quint16 typeCount = reader.u16();
+    for (int i = 0; i < typeCount; ++i) reader.sized();
+    for (quint32 i = 0; i < blockCount; ++i) reader.u16();
+    QVector<quint32> blockSizes; blockSizes.reserve(int(blockCount));
+    for (quint32 i = 0; i < blockCount; ++i) blockSizes.push_back(reader.u32());
+
+    const qsizetype strTableOffset = reader.offset;
+    const quint32 stringCount = reader.u32();
+    const quint32 maxStringLen = reader.u32();
+    for (quint32 i = 0; i < stringCount; ++i) reader.sized();
+    const qsizetype afterStringsOffset = reader.offset;
+    const quint32 groupCount = reader.u32();
+    for (quint32 i = 0; i < groupCount; ++i) reader.u32();
+    if (!reader.valid) {
+        if (error) *error = QStringLiteral("Invalid or truncated NIF header.");
+        return false;
+    }
+
+    qsizetype targetBlockOffset = reader.offset;
+    for (quint32 i = 0; i < shaderBlockRef; ++i) targetBlockOffset += blockSizes[int(i)];
+    const qsizetype nameFieldOffset = targetBlockOffset + (isEffectShader ? 0 : 4);
+    if (nameFieldOffset + 4 > data.size()) {
+        if (error) *error = QStringLiteral("Shader block offset out of bounds.");
+        return false;
+    }
+
+    const QByteArray newStrBytes = newMaterialPath.toUtf8();
+    const quint32 newIdx = stringCount;
+    const quint32 newCount = stringCount + 1u;
+    const quint32 newMaxLen = std::max(maxStringLen, quint32(newStrBytes.size()));
+
+    auto appendU32 = [](QByteArray& dst, quint32 v) {
+        char buf[4];
+        qToLittleEndian(v, reinterpret_cast<uchar*>(buf));
+        dst.append(buf, 4);
+    };
+
+    // Rebuild NIF: [before string table] + [newCount, newMaxLen, existing strings, newString] + [rest with patched 4-byte nameIndex]
+    QByteArray patched;
+    patched.reserve(data.size() + 4 + newStrBytes.size());
+    patched.append(data.constData(), strTableOffset);
+    appendU32(patched, newCount);
+    appendU32(patched, newMaxLen);
+    patched.append(data.constData() + strTableOffset + 8, afterStringsOffset - (strTableOffset + 8));
+    appendU32(patched, quint32(newStrBytes.size()));
+    patched.append(newStrBytes);
+    const qsizetype tailStartInPatched = patched.size();
+    patched.append(data.constData() + afterStringsOffset, data.size() - afterStringsOffset);
+
+    const qsizetype patchedNameOffset = tailStartInPatched + (nameFieldOffset - afterStringsOffset);
+    qToLittleEndian(newIdx, reinterpret_cast<uchar*>(patched.data() + patchedNameOffset));
+
+    QFile outFile(outNifPath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = outFile.errorString();
+        return false;
+    }
+    if (outFile.write(patched) != patched.size()) {
+        if (error) *error = outFile.errorString();
+        return false;
+    }
+    return true;
 }
 
 PreviewMesh loadStaticObj(const QString& path, QString* error)

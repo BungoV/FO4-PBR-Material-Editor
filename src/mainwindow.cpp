@@ -336,6 +336,16 @@ QString autosaveFileName(const QString& fileName)
 } // namespace
 
 
+namespace {
+void buildPbrFromLegacyBgsm(const Bgsm::Material& mat,
+                            const QString& srcPath,
+                            bool isSavedSrc,
+                            const QString& cleanOut,
+                            const QString& texRoot,
+                            Pbr::MaterialDocument* outDoc,
+                            TexturePacker::SourceCompileTarget* outTarget);
+} // namespace
+
 MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     : QMainWindow(parent)
 {
@@ -1860,6 +1870,118 @@ void MainWindow::buildWindow()
             openFile(path);
         }
     });
+    connect(m_preview, &MaterialPreviewWidget::extractEmbeddedNifMaterialRequested, this,
+        [this](const QString& nifPath, int submeshIndex, bool toPbr) {
+            if (!m_preview) return;
+            const PreviewMesh mesh = m_preview->activeMesh();
+            if (submeshIndex < 0 || submeshIndex >= mesh.submeshes.size()) return;
+            const PreviewSubmesh& sm = mesh.submeshes[submeshIndex];
+
+            Bgsm::Material mat;
+            mat.kind = sm.shaderIsEffect ? Bgsm::Kind::Bgem : Bgsm::Kind::Bgsm;
+            mat.version = 2;
+            mat.uOffset = sm.uOffset; mat.vOffset = sm.vOffset;
+            mat.uScale = sm.uScale; mat.vScale = sm.vScale;
+            mat.alpha = sm.alpha;
+            mat.alphaTest = sm.alphaTest;
+            mat.alphaTestRef = quint8(std::clamp(sm.alphaThreshold, 0, 255));
+            mat.blendMode = sm.alphaBlend ? Bgsm::AlphaBlendMode::Standard : Bgsm::AlphaBlendMode::None;
+            mat.zBufferWrite = sm.zBufferWrite;
+            mat.zBufferTest = sm.zBufferTest;
+            mat.twoSided = sm.twoSided;
+            mat.specularEnabled = sm.specularEnabled;
+            mat.specularColor = sm.specularColor;
+            mat.specularMult = sm.specularMult;
+            mat.smoothness = sm.smoothness;
+            mat.environmentMapping = sm.environmentMapping;
+            mat.environmentMappingMaskScale = sm.envMapScale;
+            mat.emitEnabled = sm.emitEnabled;
+            mat.emittanceColor = sm.emissiveColor;
+            mat.emittanceMult = sm.emissiveMult;
+            if (mat.kind == Bgsm::Kind::Bgsm) {
+                mat.diffuseTexture = sm.diffuseTexture;
+                mat.normalTexture = sm.normalTexture;
+                mat.smoothSpecTexture = sm.smoothSpecTexture;
+                mat.glowTexture = sm.glowTexture;
+                mat.envmapTexture = sm.envmapTexture;
+                mat.greyscaleTexture = sm.greyscaleTexture;
+            } else {
+                mat.baseTexture = sm.diffuseTexture;
+                mat.normalTexture = sm.normalTexture;
+                mat.envmapTexture = sm.envmapTexture;
+                mat.envmapMaskTexture = sm.envmapMaskTexture;
+                mat.greyscaleTexture = sm.greyscaleTexture;
+                mat.baseColor = sm.emissiveColor;
+                mat.baseColorScale = sm.emissiveMult;
+            }
+
+            QString stem = sm.name;
+            for (QChar& c : stem) {
+                if (!c.isLetterOrNumber() && c != QLatin1Char('_') && c != QLatin1Char('-')) c = QLatin1Char('_');
+            }
+            if (stem.isEmpty()) stem = QStringLiteral("EmbeddedMaterial");
+            const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : QFileInfo(nifPath).absolutePath();
+            const QString ext = toPbr ? QStringLiteral(".pbrmsrc")
+                : (sm.shaderIsEffect ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc"));
+            const QString filter = toPbr
+                ? tr("PBR Material Source (*.pbrmsrc);;All Files (*.*)")
+                : tr("Legacy Material Source (*.bgsmsrc *.bgemsrc);;All Files (*.*)");
+            const QString outPath = QFileDialog::getSaveFileName(this,
+                toPbr ? tr("Extract Embedded NIF Material to .pbrmsrc") : tr("Extract Embedded NIF Material to Legacy Source"),
+                QDir(startDir).filePath(stem + ext), filter);
+            if (outPath.isEmpty()) return;
+            const QString cleanOut = QDir::cleanPath(QDir::fromNativeSeparators(outPath));
+
+            QString err;
+            if (toPbr) {
+                Pbr::MaterialDocument doc;
+                TexturePacker::SourceCompileTarget target;
+                buildPbrFromLegacyBgsm(mat, nifPath, false, cleanOut, m_textureRoot, &doc, &target);
+                if (!TexturePacker::saveSourceFile(cleanOut, doc, target, &err)) {
+                    QMessageBox::critical(this, tr("Extract Failed"), err);
+                    return;
+                }
+            } else {
+                QFile f(cleanOut);
+                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    QMessageBox::critical(this, tr("Extract Failed"), f.errorString());
+                    return;
+                }
+                f.write(Bgsm::writeJson(mat));
+            }
+
+            if (sm.shaderBlockRef != 0xFFFFFFFFu && QFileInfo::exists(nifPath)) {
+                const QString normOut = QDir::fromNativeSeparators(cleanOut);
+                const int mIdx = normOut.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+                QString relMat = (mIdx >= 0) ? normOut.mid(mIdx + 1) : (QStringLiteral("Materials/") + QFileInfo(cleanOut).fileName());
+                if (relMat.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".pbrm");
+                else if (relMat.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive))
+                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".bgsm");
+                else if (relMat.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive))
+                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".bgem");
+                relMat = QDir::toNativeSeparators(relMat);
+
+                if (QMessageBox::question(this, tr("Patch NIF Material Path?"),
+                        tr("Extracted \"%1\".\n\nPatch \"%2\" (%3) so its shader points to:\n%4\n\n(You can choose to save a new copy or overwrite.)")
+                            .arg(QFileInfo(cleanOut).fileName(), QFileInfo(nifPath).fileName(), sm.name, relMat),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
+                    const QString outNif = QFileDialog::getSaveFileName(this, tr("Save Patched NIF"),
+                        nifPath, tr("Fallout 4 NIF (*.nif);;All Files (*.*)"));
+                    if (!outNif.isEmpty()) {
+                        if (!PreviewMeshes::patchNifShaderMaterialPath(nifPath, sm.shaderBlockRef, sm.shaderIsEffect, relMat, outNif, &err))
+                            QMessageBox::warning(this, tr("Patch NIF Failed"), err);
+                        else
+                            m_preview->importMeshFile(outNif, true);
+                    }
+                }
+            }
+
+            rebuildMaterialBrowser();
+            if (toPbr) openFile(cleanOut);
+            else openLegacyBgsmTab(cleanOut);
+            statusBar()->showMessage(tr("Extracted embedded NIF material (%1) -> %2").arg(sm.name, QFileInfo(cleanOut).fileName()), 5000);
+        });
     QWidget* inspectorPanel = m_preview->detachInspectorPanel();
     auto* defaultRightCol = new QSplitter(Qt::Vertical, m_splitter);
     defaultRightCol->setObjectName(QStringLiteral("PanelColumnSplitter"));

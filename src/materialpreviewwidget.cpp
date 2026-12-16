@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QInputDialog>
 #include <QDir>
 #include <QDirIterator>
 #include <QDragEnterEvent>
@@ -5631,6 +5632,52 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                 menu.addAction(tr("Open Material in Tab"), this, [this, assigned] {
                     emit materialActivated(assigned);
                 });
+            }
+            const auto& activeMesh = m_materialCanvas->mesh();
+            if (smIdx >= 0 && smIdx < activeMesh.submeshes.size()) {
+                const PreviewSubmesh& sm = activeMesh.submeshes[smIdx];
+                if (sm.hasEmbeddedMaterial) {
+                    menu.addAction(tr("Extract Embedded NIF Material -> .pbrmsrc…"), this, [this, smIdx] {
+                        emit extractEmbeddedNifMaterialRequested(m_assignmentsMeshPath, smIdx, true);
+                    });
+                    menu.addAction(tr("Extract Embedded NIF Material -> .bgsmsrc…"), this, [this, smIdx] {
+                        emit extractEmbeddedNifMaterialRequested(m_assignmentsMeshPath, smIdx, false);
+                    });
+                }
+                if (sm.shaderBlockRef != 0xFFFFFFFFu && !m_assignmentsMeshPath.isEmpty() && QFileInfo::exists(m_assignmentsMeshPath)) {
+                    menu.addAction(tr("Patch NIF Material Path…"), this, [this, sm, assigned] {
+                        QString suggested = sm.materialPath;
+                        if (!assigned.isEmpty() && !assigned.startsWith(QStringLiteral("ba2://"))) {
+                            const QString norm = QDir::fromNativeSeparators(assigned);
+                            const int mIdx = norm.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+                            if (mIdx >= 0) {
+                                QString rel = norm.mid(mIdx + 1);
+                                if (rel.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+                                    rel = rel.left(rel.size() - 8) + QStringLiteral(".pbrm");
+                                else if (rel.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive))
+                                    rel = rel.left(rel.size() - 8) + QStringLiteral(".bgsm");
+                                else if (rel.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive))
+                                    rel = rel.left(rel.size() - 8) + QStringLiteral(".bgem");
+                                suggested = QDir::toNativeSeparators(rel);
+                            }
+                        }
+                        bool ok = false;
+                        const QString newMatPath = QInputDialog::getText(this, tr("Patch NIF Material Path"),
+                            tr("External material path to write into %1 (e.g. Materials\\...\\MyMat.pbrm or .bgsm):").arg(sm.name),
+                            QLineEdit::Normal, suggested, &ok).trimmed();
+                        if (!ok || newMatPath.isEmpty()) return;
+                        const QString outNif = QFileDialog::getSaveFileName(this, tr("Save Patched NIF"),
+                            m_assignmentsMeshPath, tr("Fallout 4 NIF (*.nif);;All Files (*.*)"));
+                        if (outNif.isEmpty()) return;
+                        QString err;
+                        if (!PreviewMeshes::patchNifShaderMaterialPath(m_assignmentsMeshPath, sm.shaderBlockRef, sm.shaderIsEffect,
+                                                                       QDir::toNativeSeparators(newMatPath), outNif, &err)) {
+                            QMessageBox::warning(this, tr("Patch NIF Failed"), err);
+                            return;
+                        }
+                        importMeshFile(outNif, true);
+                    });
+                }
             }
             menu.addAction(tr("Assign Material (.pbrm / .pbrmsrc / .bgsm / .bgem)…"), this, [this, submeshName] {
                 const QString cur = m_submeshAssignments.value(submeshName);
