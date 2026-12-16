@@ -276,7 +276,7 @@ QImage decodeDds(const QByteArray& data, QString* error)
 
     const quint32 bits = u32(data, 88);
     const quint32 rMask = u32(data, 92), gMask = u32(data, 96), bMask = u32(data, 100), aMask = u32(data, 104);
-    if (bits != 32 || offset + width * height * 4 > data.size()) {
+    if (bits != 32 || qint64(offset) + qint64(width) * qint64(height) * 4 > data.size()) {
         if (error) *error = QStringLiteral("Unsupported DDS format.");
         return {};
     }
@@ -287,7 +287,7 @@ QImage decodeDds(const QByteArray& data, QString* error)
         return static_cast<int>(((value & mask) >> shift) * 255u / maximum);
     };
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
-        const quint32 pixel = u32(data, offset + (y * width + x) * 4);
+        const quint32 pixel = u32(data, offset + (qint64(y) * width + x) * 4);
         image.setPixelColor(x, y, QColor(component(pixel, rMask, 0), component(pixel, gMask, 0), component(pixel, bMask, 0), component(pixel, aMask, 255)));
     }
     return image;
@@ -776,12 +776,13 @@ static QImage decodePsd(const QByteArray& data, QString* error)
             if (error) *error = QStringLiteral("Truncated PSD header.");
             return {};
         }
-        const qsizetype len = isBig ? qsizetype(be64(data, pos)) : qsizetype(be32(data, pos));
-        pos += (isBig ? 8 : 4) + len;
-        if (pos > data.size()) {
+        const quint64 rawLen = isBig ? be64(data, pos) : quint64(be32(data, pos));
+        const qsizetype hdrLen = isBig ? 8 : 4;
+        if (rawLen > quint64(data.size() - pos - hdrLen)) {
             if (error) *error = QStringLiteral("Truncated PSD section.");
             return {};
         }
+        pos += hdrLen + qsizetype(rawLen);
     }
     if (pos + 2 > data.size()) {
         if (error) *error = QStringLiteral("PSD has no merged composite image (save with Maximize Compatibility).");
@@ -1092,7 +1093,11 @@ QImage loadArraySlice(const QString& authoredPath, int slice, const QString& tex
     const int arraySize = qMax(1, int(u32(data, 140)));
     if (sliceCount) *sliceCount = arraySize;
     if (arraySize == 1) return decodeDds(data, error);
-    const int width = int(u32(data, 16)), height = int(u32(data, 12)), mipLevels = qMax(1, int(u32(data, 28)));
+    const int width = int(u32(data, 16)), height = int(u32(data, 12)), mipLevels = std::clamp(int(u32(data, 28)), 1, 16);
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768) {
+        if (error) *error = QStringLiteral("Invalid DDS array dimensions.");
+        return {};
+    }
     QByteArray fourCc;
     const quint32 dxgi = u32(data, 128);
     if (dxgi == 71 || dxgi == 72) fourCc = QByteArrayLiteral("DXT1");
@@ -1105,8 +1110,10 @@ QImage loadArraySlice(const QString& authoredPath, int slice, const QString& tex
     if (fourCc == QByteArrayLiteral("DXT1") || fourCc == QByteArrayLiteral("ATI1")) blockBytes = 8;
     else if (!fourCc.isEmpty()) blockBytes = 16;
     const int texelBytes = dxgi == 61 ? 1 : 4;
-    const auto levelBytes = [blockBytes, texelBytes](int w, int h) {
-        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * texelBytes;
+    const auto levelBytes = [blockBytes, texelBytes](int w, int h) -> qint64 {
+        return blockBytes
+            ? qint64(qMax(1, (w + 3) / 4)) * qint64(qMax(1, (h + 3) / 4)) * blockBytes
+            : qint64(w) * qint64(h) * texelBytes;
     };
     const qint64 baseBytes = levelBytes(width, height);
     qint64 sliceStride = 0;
@@ -1156,7 +1163,11 @@ QVector<QImage> loadCubemapFaces(const QString& authoredPath, const QString& tex
         return {};
     }
     const int width = int(u32(data, 16)), height = int(u32(data, 12));
-    const int mipLevels = qMax(1, int(u32(data, 28)));
+    const int mipLevels = std::clamp(int(u32(data, 28)), 1, 16);
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768) {
+        if (error) *error = QStringLiteral("Invalid DDS cubemap dimensions.");
+        return {};
+    }
     QByteArray fourCc = data.mid(84, 4);
     int headerBytes = 128;
     quint32 dxgi = 0;
@@ -1174,10 +1185,12 @@ QVector<QImage> loadCubemapFaces(const QString& authoredPath, const QString& tex
     if (fourCc == QByteArrayLiteral("DXT1") || fourCc == QByteArrayLiteral("ATI1") || fourCc == QByteArrayLiteral("BC4U") || fourCc == QByteArrayLiteral("BC4S")) blockBytes = 8;
     else if (fourCc == QByteArrayLiteral("DXT3") || fourCc == QByteArrayLiteral("DXT5") || fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U") || fourCc == QByteArrayLiteral("BC5S") || fourCc == QByteArrayLiteral("BC7 ")) blockBytes = 16;
     const int texelBytes = dxgi == 61 ? 1 : 4;
-    const auto levelBytes = [blockBytes, texelBytes](int w, int h) {
-        return blockBytes ? qMax(1, (w + 3) / 4) * qMax(1, (h + 3) / 4) * blockBytes : w * h * texelBytes;
+    const auto levelBytes = [blockBytes, texelBytes](int w, int h) -> qint64 {
+        return blockBytes
+            ? qint64(qMax(1, (w + 3) / 4)) * qint64(qMax(1, (h + 3) / 4)) * blockBytes
+            : qint64(w) * qint64(h) * texelBytes;
     };
-    const int baseBytes = levelBytes(width, height);
+    const qint64 baseBytes = levelBytes(width, height);
     qint64 faceStride = 0;
     for (int level = 0; level < mipLevels; ++level)
         faceStride += levelBytes(qMax(1, width >> level), qMax(1, height >> level));

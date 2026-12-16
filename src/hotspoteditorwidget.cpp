@@ -884,8 +884,10 @@ void HotspotEditorWidget::openExistingFile() {
         QStringLiteral("Hotspot Layouts (*.hotspot);;All Files (*.*)"));
     if (path.isEmpty()) return;
 
+    const QString prev = m_currentFilePath;
     loadFromPath(path);
-    emit hotspotFileChanged(toAuthoredPath(m_currentFilePath));
+    if (m_currentFilePath != prev && !m_currentFilePath.isEmpty())
+        emit hotspotFileChanged(toAuthoredPath(m_currentFilePath));
 }
 
 void HotspotEditorWidget::saveCurrentFile() {

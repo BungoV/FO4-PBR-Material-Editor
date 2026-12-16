@@ -517,13 +517,18 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
         for (QWidget* ch : target->findChildren<QWidget*>()) bindMenu(ch);
     };
     if (spec.isColor) {
-        m_colorEdit = new ColorEdit(QColor(m_constantValue.toString(spec.defaultColor)), m_body);
+        m_colorEdit = new ColorEdit(QColor(m_constantValue.toString(spec.defaultColor)), false, m_body);
         valRow->addWidget(m_colorEdit, 1);
         connect(m_colorEdit, &ColorEdit::colorChanged, this, [this](const QColor& c) {
             m_constantValue = c.name().toUpper();
             emitChange();
         });
-        installLocalReset(m_colorEdit, [this] { m_colorEdit->setColor(QColor(m_spec.defaultColor)); });
+        installLocalReset(m_colorEdit, [this] {
+            const QColor def(m_spec.defaultColor);
+            m_colorEdit->setColor(def);
+            m_constantValue = def.name().toUpper();
+            emitChange();
+        });
     } else {
         m_numberEdit = new DragNumericEdit(m_body);
         m_numberEdit->setRange(spec.minNumber, spec.maxNumber);

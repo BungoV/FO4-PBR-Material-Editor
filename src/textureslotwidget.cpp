@@ -295,6 +295,7 @@ TextureSlotWidget::TextureSlotWidget(const QString& uvSet, const TextureSlotSpec
     });
     connect(pasteAction, &QAction::triggered, this, [this] {
         const QMimeData* mime = QApplication::clipboard()->mimeData();
+        if (!mime) return;
         const QByteArray json = mime->hasFormat(QStringLiteral("application/x-fo4-pbrm-texture-slot"))
             ? mime->data(QStringLiteral("application/x-fo4-pbrm-texture-slot")) : mime->text().toUtf8();
         const QJsonDocument document = QJsonDocument::fromJson(json);

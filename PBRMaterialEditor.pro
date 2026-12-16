@@ -70,7 +70,8 @@ HEADERS += \
     src/glareweights.h \
     src/materialpreviewwidget.h \
     src/mainwindow.h \
-    src/mainwindow_detail.h
+    src/mainwindow_detail.h \
+    src/normaltoao.h
 
 # Diagnostic build: qmake CONFIG+=harden (then make clean, since flag changes
 # alone do not invalidate object files). Keeps the release optimisation level so

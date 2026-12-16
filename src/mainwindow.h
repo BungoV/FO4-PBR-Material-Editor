@@ -75,15 +75,8 @@ private:
     void buildMenus();
     void startLiveIpcServer();
     QJsonObject handleLiveIpcCommand(const QString& cmd, const QJsonObject& args);
-    // The converter is experimental and opt-in. When it is off the mode
-    // dropdown must not merely disable it — it must not offer it at all.
     void rebuildWorkspace(const QString& preferredPage = QStringLiteral("Primary UV Textures"));
     void rebuildNavigation();
-    void addNavigationSection(const QString& title);
-    void addNavigationPage(const QString& title);
-    void addUvLayerToggleItem(const QString& layerName, bool layerEnabled, const std::function<void(bool)>& setLayerEnabled);
-    void toggleNavigationSection(QListWidgetItem* item);
-    int validationSeverity() const;
     void setAdvancedInterface(bool enabled);
     void setCurrentTextureCardsExpanded(bool expanded);
     QWidget* ensurePageMaterialized(const QString& title);
@@ -104,17 +97,12 @@ private:
     QWidget* createCompiledMapsPage();
     QWidget* createUvMappingPage();
     QWidget* createMaterialPage();
-    QWidget* createGeometryGroupPage();
     QWidget* createShadingPage();
-    QWidget* createGeometryPage();
-    QWidget* createDynamicNormalsPage();
     QWidget* createVegetationPage();
     QWidget* createParticlesPage();
-    QWidget* createSurfaceResponsePage();
     QWidget* createDecalsPage();
     QWidget* createLandscapePage();
     QWidget* createTransparencyPage();
-    QWidget* createEnvironmentPage();
     QWidget* createAdvancedPage();
     QWidget* createValidationPage();
     bool showSettingsDialog(int initialPage = 0, const QString& ensureUpscaleParam = {},
@@ -209,7 +197,6 @@ private:
     QLineEdit* m_search = nullptr;
     QWidget* m_pbrSearchHost = nullptr;
     QCompleter* m_searchCompleter = nullptr;
-    QListWidget* m_navigation = nullptr;
     QFrame* m_navBar = nullptr;
     QHBoxLayout* m_navBarLayout = nullptr;
     QMap<QString, QToolButton*> m_navButtons;
@@ -249,5 +236,4 @@ private:
     QAction* m_previewAction = nullptr;
     QLocalServer* m_ipcServer = nullptr;
     bool m_advancedInterface = false;
-    QString m_navigationSection;
 };

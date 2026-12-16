@@ -1,4 +1,3 @@
-#include "bgsmreader.h"
 #include "clicommands.h"
 #include "mainwindow.h"
 #include "previewenvironmentsettings.h"
@@ -8,24 +7,14 @@
 #include "texturepacker.h"
 
 #include <QApplication>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QContextMenuEvent>
 #include <QDialog>
-#include <QDoubleSpinBox>
-#include <QFormLayout>
-#include <QLineEdit>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QElapsedTimer>
-#include <QFont>
-#include <QGroupBox>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QIcon>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLayout>
 #include <QLibrary>
@@ -33,18 +22,10 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
-#include <QPushButton>
 #include <QToolButton>
-#include <QSettings>
-#include <QStandardItemModel>
-#include <QTemporaryDir>
-#include <QTextStream>
-#include <QThreadPool>
 #include <QTimer>
-#include <QTreeWidget>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <mutex>
 #include <thread>

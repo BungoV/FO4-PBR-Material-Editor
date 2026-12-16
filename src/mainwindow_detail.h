@@ -136,8 +136,19 @@ inline void installDefaultReset(QWidget* editor, const QJsonValue& defaultValue)
         if (auto* spin = qobject_cast<QDoubleSpinBox*>(editor)) spin->setValue(defaultValue.toDouble());
         else if (auto* check = qobject_cast<QCheckBox*>(editor)) check->setChecked(defaultValue.toBool());
         else if (auto* combo = qobject_cast<QComboBox*>(editor)) combo->setCurrentText(defaultValue.toString());
-        else if (auto* color = qobject_cast<ColorEdit*>(editor)) color->setColor(QColor(defaultValue.toString()));
-        else if (auto* line = qobject_cast<QLineEdit*>(editor)) line->setText(defaultValue.toString());
+        else if (auto* color = qobject_cast<ColorEdit*>(editor)) {
+            const QColor def(defaultValue.toString());
+            if (color->color() != def) {
+                color->setColor(def);
+                emit color->colorChanged(def);
+            }
+        } else if (auto* line = qobject_cast<QLineEdit*>(editor)) {
+            const QString def = defaultValue.toString();
+            if (line->text() != def) {
+                line->setText(def);
+                emit line->editingFinished();
+            }
+        }
     });
 
     auto attachMenu = [reset](QWidget* target) {

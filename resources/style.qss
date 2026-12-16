@@ -114,15 +114,6 @@ QLabel#PreviewSubheading {
     border-bottom: 1px solid #484b50;
 }
 QLabel#Muted { color: #aeb3ba; }
-/* Floats over the node canvas, so it needs its own plate to stay readable. */
-QWidget#CanvasTools {
-    background: rgba(39, 41, 45, 216);
-    border: 1px solid #1b1c1f;
-    border-radius: 3px;
-}
-QWidget#CanvasTools QToolButton { color: #d9dce1; padding: 0px 7px; border-radius: 3px; }
-QWidget#CanvasTools QToolButton:hover { background: #3a3d43; }
-QWidget#CanvasTools QToolButton:pressed { background: #2f3237; }
 QLabel#GroupTitle { color: #f0a54a; font-weight: 600; padding-top: 5px; }
 QLabel#StateBadge { font-size: 10pt; font-weight: 600; padding: 0 2px; background:transparent; color:#777c84; }
 QLabel#StateBadge[stateKind="override"] { color:#68b7f0; }

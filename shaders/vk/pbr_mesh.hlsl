@@ -361,7 +361,6 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
         int cFlagsDet = int(uCustomEffects1.w + 0.5);
         float detMask = ((cFlagsDet & 256) != 0) ? uDetailNormalTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy).a : clamp(uSubsurfaceExtra.w, 0.0, 1.0);
         float2 dxy = (uDetailNormalTex.Sample(uLinearWrap, dUv).rg * 2.0 - 1.0) * (uDetailBentParams.x * detMask);
-        float dz = sqrt(max(1.0 - dot(dxy, dxy), 0.0));
         N = normalize(N + T * dxy.x + B * dxy.y);
     }
     float3 bentN = N;
@@ -448,7 +447,7 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float filmIor = ((texFlags3 & 32768) != 0) ? lerp(1.0, 3.0, misc1Sample.a) : uFilmFuzzWeights.w;
     if (filmW > 0.001) {
         float3 filmTint = lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIor) * 2.0, filmW);
-        F0 *= filmTint;
+        F0 = saturate(F0 * filmTint);
     }
 
     // Specular AA (screen-space normal derivative roughness widening)
@@ -482,7 +481,7 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float G = gSmith(nDotV, nDotL, roughness);
     float3 F = lerp(fresnelSchlick(vDotH, dielectricF0), fresnelF82(vDotH, baseColor, specTint), metalness);
     if (filmW > 0.001) {
-        F *= lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIor) * 2.0, filmW);
+        F = saturate(F * lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIor) * 2.0, filmW));
     }
     float3 specDirect = (D * G * F) / max(4.0 * nDotV * nDotL, 1e-4);
 

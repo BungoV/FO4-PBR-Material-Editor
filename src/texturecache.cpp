@@ -4,6 +4,7 @@
 #include "textureimage.h"
 
 #include <QCache>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -109,17 +110,17 @@ int imageCost(const QImage& image)
 
 QString thumbnailDirectory()
 {
-    static QString directory;
-    if (directory.isEmpty()) {
-        directory = PreviewEnvironmentSettings::portableCacheDir() + QStringLiteral("/thumbnails");
-        QDir().mkpath(directory);
+    static const QString directory = []() {
+        const QString dir = PreviewEnvironmentSettings::portableCacheDir() + QStringLiteral("/thumbnails");
+        QDir().mkpath(dir);
         // Bound the disk footprint: drop the oldest half once past the budget.
-        const QFileInfoList entries = QDir(directory).entryInfoList({QStringLiteral("*.png")}, QDir::Files, QDir::Time | QDir::Reversed);
+        const QFileInfoList entries = QDir(dir).entryInfoList({QStringLiteral("*.png")}, QDir::Files, QDir::Time | QDir::Reversed);
         qint64 total = 0;
         for (const QFileInfo& entry : entries) total += entry.size();
         if (total > 64 * 1024 * 1024)
             for (int i = 0; i < entries.size() / 2; ++i) QFile::remove(entries[i].absoluteFilePath());
-    }
+        return dir;
+    }();
     return directory;
 }
 
@@ -312,10 +313,11 @@ public:
             QMutexLocker locker(&cacheMutex());
             thumbnailCache().insert(key, new QImage(thumbnail), imageCost(thumbnail));
         }
-        if (!m_receiver) return;
-        QMetaObject::invokeMethod(m_receiver, [callback = std::move(m_callback), thumbnail] {
-            callback(thumbnail);
-        }, Qt::QueuedConnection);
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [receiver = m_receiver, callback = std::move(m_callback), thumbnail] {
+                if (receiver && callback) callback(thumbnail);
+            }, Qt::QueuedConnection);
+        }
     }
 
 private:
@@ -463,8 +465,12 @@ public:
             if (!mip.isNull() && !imageCache().contains(m_key))
                 previewCache().insert(m_key, new QImage(mip), imageCost(mip));
         }
-        if (!mip.isNull() && m_receiver && m_onReady) {
-            QMetaObject::invokeMethod(m_receiver, [cb = std::move(m_onReady)] { cb(); }, Qt::QueuedConnection);
+        if (!mip.isNull() && m_onReady) {
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [receiver = m_receiver, cb = std::move(m_onReady)] {
+                    if (receiver) cb();
+                }, Qt::QueuedConnection);
+            }
         }
     }
 
@@ -495,8 +501,12 @@ public:
             if (!full.isNull())
                 previewCache().remove(m_key);
         }
-        if (!full.isNull() && m_receiver && m_onReady) {
-            QMetaObject::invokeMethod(m_receiver, [cb = std::move(m_onReady)] { cb(); }, Qt::QueuedConnection);
+        if (!full.isNull() && m_onReady) {
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [receiver = m_receiver, cb = std::move(m_onReady)] {
+                    if (receiver) cb();
+                }, Qt::QueuedConnection);
+            }
         }
     }
 

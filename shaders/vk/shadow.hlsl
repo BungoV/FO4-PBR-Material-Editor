@@ -44,6 +44,12 @@
     float4 uTransmissionScatter;
     float4 uSurfaceDataExtra;
     float4 uPreviewExtra;
+    float4 uFillDirIntensity;
+    float4 uFillColor;
+    float4 uRimDirIntensity;
+    float4 uRimColor;
+    float4 uUvTransform;
+    float4 uUvAnimExtra;
 };
 
 [[vk::binding(1, 0)]] Texture2D<float4> uBaseColorTex;
@@ -68,19 +74,30 @@ struct VSOut {
 VSOut VSMain(VSIn input) {
     VSOut o;
     o.pos = mul(pc.lightViewProj, mul(pc.model, float4(input.position, 1.0)));
-    o.uv0 = input.uv0 * max(uPreviewExtra.x, 0.01);
+    float2 centered = input.uv0 * max(uPreviewExtra.x, 0.01) - float2(0.5, 0.5);
+    float s = sin(uUvAnimExtra.x), c = cos(uUvAnimExtra.x);
+    float2 rotated = float2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) + float2(0.5, 0.5);
+    o.uv0 = rotated * uUvTransform.xy + uUvTransform.zw;
     return o;
 }
 
 void PSMain(VSOut input) {
-    int alphaMode = int(uViewportSize.w + 0.5) & 7;
+    int alphaField = int(uViewportSize.w + 0.5);
+    int alphaMode = alphaField & 7;
     if (alphaMode == 1 || alphaMode == 2 || alphaMode == 3) {
         int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
-        float opacity = ((texFlags2 & 4) != 0)
-            ? uBaseColorTex.Sample(uLinearWrap, input.uv0).a
-            : uBaseTintOpacity.w;
-        float thresh = (alphaMode == 1) ? uViewportSize.z : max(uViewportSize.z, 0.25);
-        if (opacity < thresh)
-            discard;
+        int hFlags = int(uParallaxParams.w + 0.5);
+        int flatTiles = (hFlags >> 9) & 15;
+        float2 uv = (flatTiles > 0) ? (input.uv0 * float(flatTiles)) : input.uv0;
+        float opacity = saturate((((texFlags2 & 4) != 0)
+            ? uBaseColorTex.Sample(uLinearWrap, uv).a
+            : uBaseTintOpacity.w) * uUvAnimExtra.w);
+        if ((alphaField & 8) != 0 && alphaMode == 1) {
+            float bayer = frac(dot(floor(input.pos.xy), float2(0.75487766, 0.56984029)));
+            if (opacity < bayer) discard;
+        } else {
+            float thresh = (alphaMode == 1) ? uViewportSize.z : max(uViewportSize.z, 0.25);
+            if (opacity < thresh) discard;
+        }
     }
 }

@@ -243,7 +243,6 @@ private:
     VkDescriptorSet m_bloomDescSets[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet m_bloomSsaoDescSets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet m_ssaoDescSet = VK_NULL_HANDLE;
-    VkDescriptorSet m_denoiseDescSet = VK_NULL_HANDLE;
     // Glare pyramid sets: [0..5] downsample into level k+1 ([0] from the resolve, [6] its from-SSAO twin),
     // [7..12] blur H at level k+1, [13..18] blur V + accumulate at level k+1, [19]/[20] composite (resolve / SSAO).
     static constexpr int kGlareLevels = 6;
@@ -318,6 +317,7 @@ private:
     bool m_rtHdr = false;
     bool m_bloomDescDirty = true;
     bool m_ptDescDirty = true;
+    bool m_ptImagesInitialized = false;
 
     // Uniform buffers (persistently mapped)
     VkBufferHandle m_uniformBuffer;

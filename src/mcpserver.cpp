@@ -4,6 +4,7 @@
 #include "materialdocument.h"
 #include "previewmesh.h"
 #include "textureimage.h"
+#include "texturepacker.h"
 #include "vkcontext.h"
 #include "vkpreviewrenderer.h"
 
@@ -141,7 +142,7 @@ QJsonArray toolList()
         {QStringLiteral("path"), QStringLiteral("outPng")}));
 
     list.append(makeTool(QStringLiteral("pbrm_run_cli"),
-        QStringLiteral("Run any pbrm.exe CLI verb (validate, inspect, pack, convert, bake-ao, repair-paths, copy-slot, disable-slot, set-subsurface, export-json, material-info, etc.)."),
+        QStringLiteral("Run any pbrm.exe CLI verb (validate, inspect, pack, compile, decompile, decompile-mod, bake-ao, repair-paths, copy-slot, disable-slot, set-subsurface, export-json, material-info, etc.)."),
         QJsonObject{
             {QStringLiteral("verb"), prop(QStringLiteral("string"), QStringLiteral("CLI verb name."))},
             {QStringLiteral("args"), QJsonObject{
@@ -378,13 +379,26 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
         if (!doc.save(path, &error)) return toolError(error);
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("document"), doc.toJson()}});
     }
+    auto loadAnyMaterial = [](const QString& path, Pbr::MaterialDocument* doc, TexturePacker::SourceCompileTarget* srcTarget, bool* isSrc, QString* error) -> bool {
+        *isSrc = path.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
+        return *isSrc
+            ? TexturePacker::loadSourceFile(path, doc, srcTarget, error)
+            : doc->load(path, error);
+    };
+    auto saveAnyMaterial = [](const QString& path, const Pbr::MaterialDocument& doc, const TexturePacker::SourceCompileTarget& srcTarget, bool isSrc, QString* error) -> bool {
+        return isSrc
+            ? TexturePacker::saveSourceFile(path, doc, srcTarget, error)
+            : doc.save(path, error);
+    };
     if (name == QLatin1String("pbrm_set_slot_value")) {
         const QString path = args.value(QStringLiteral("path")).toString();
         const QString uvSet = args.value(QStringLiteral("uvSet")).toString(QStringLiteral("UV0"));
         const QString slot = args.value(QStringLiteral("slot")).toString();
         Pbr::MaterialDocument doc;
+        TexturePacker::SourceCompileTarget srcTarget;
+        bool isSrc = false;
         QString error;
-        if (!doc.load(path, &error)) return toolError(error);
+        if (!loadAnyMaterial(path, &doc, &srcTarget, &isSrc, &error)) return toolError(error);
         Pbr::TextureSlotState state = doc.textureSlot(uvSet, slot);
         if (args.contains(QStringLiteral("enabled"))) state.enabled = args.value(QStringLiteral("enabled")).toBool();
         if (args.contains(QStringLiteral("texturePath"))) state.path = args.value(QStringLiteral("texturePath")).toString();
@@ -396,7 +410,7 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
             }
         }
         doc.setTextureSlot(uvSet, slot, state);
-        if (!doc.save(path, &error)) return toolError(error);
+        if (!saveAnyMaterial(path, doc, srcTarget, isSrc, &error)) return toolError(error);
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("slot"), state.toJson()}});
     }
     if (name == QLatin1String("pbrm_set_setting")) {
@@ -404,19 +418,23 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
         const QString group = args.value(QStringLiteral("group")).toString();
         const QString key = args.value(QStringLiteral("key")).toString();
         Pbr::MaterialDocument doc;
+        TexturePacker::SourceCompileTarget srcTarget;
+        bool isSrc = false;
         QString error;
-        if (!doc.load(path, &error)) return toolError(error);
+        if (!loadAnyMaterial(path, &doc, &srcTarget, &isSrc, &error)) return toolError(error);
         doc.setSetting(group, key, args.value(QStringLiteral("value")));
-        if (!doc.save(path, &error)) return toolError(error);
+        if (!saveAnyMaterial(path, doc, srcTarget, isSrc, &error)) return toolError(error);
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("group"), group}, {QStringLiteral("key"), key}, {QStringLiteral("value"), args.value(QStringLiteral("value"))}});
     }
     if (name == QLatin1String("pbrm_set_thin_walled")) {
         const QString path = args.value(QStringLiteral("path")).toString();
         Pbr::MaterialDocument doc;
+        TexturePacker::SourceCompileTarget srcTarget;
+        bool isSrc = false;
         QString error;
-        if (!doc.load(path, &error)) return toolError(error);
+        if (!loadAnyMaterial(path, &doc, &srcTarget, &isSrc, &error)) return toolError(error);
         doc.setThinWalled(args.value(QStringLiteral("geometry_thin_walled")).toBool(false));
-        if (!doc.save(path, &error)) return toolError(error);
+        if (!saveAnyMaterial(path, doc, srcTarget, isSrc, &error)) return toolError(error);
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("geometry_thin_walled"), doc.thinWalled()}});
     }
     if (name == QLatin1String("pbrm_validate")) {

@@ -394,7 +394,8 @@ PreviewMesh loadStaticFbx(const QString& path, QString* error)
                 const ufbx_vec3 p = ufbx_get_vertex_vec3(&mesh->vertex_position, index);
                 const ufbx_vec3 n = mesh->vertex_normal.exists ? ufbx_get_vertex_vec3(&mesh->vertex_normal, index) : ufbx_vec3{};
                 const ufbx_vec2 uv0 = mesh->vertex_uv.exists ? ufbx_get_vertex_vec2(&mesh->vertex_uv, index) : ufbx_vec2{};
-                const ufbx_vec2 uv1 = mesh->uv_sets.count > 1 ? ufbx_get_vertex_vec2(&mesh->uv_sets.data[1].vertex_uv, index) : uv0;
+                const ufbx_vec2 uv1 = (mesh->uv_sets.count > 1 && mesh->uv_sets.data[1].vertex_uv.exists)
+                    ? ufbx_get_vertex_vec2(&mesh->uv_sets.data[1].vertex_uv, index) : uv0;
                 const ufbx_vec4 color = mesh->vertex_color.exists ? ufbx_get_vertex_vec4(&mesh->vertex_color, index) : ufbx_vec4{1,1,1,1};
                 const ufbx_vec3 wp = ufbx_transform_position(&node->geometry_to_world, p);
                 const ufbx_vec3 wn = ufbx_transform_direction(&node->geometry_to_world, n);
@@ -528,12 +529,18 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
             if(flags&vfUv){const int o=attributeOffset(descriptor,1);if(o+4<=stride)vertex.uv0=QVector2D(halfFloat(source+o),halfFloat(source+o+2));}
             vertex.uv1=vertex.uv0;
             if(flags&vfUv2){const int o=attributeOffset(descriptor,2);if(o+4<=stride){vertex.uv1=QVector2D(halfFloat(source+o),halfFloat(source+o+2));result.hasUv1=true;}}
-            if(flags&vfNormal){const int o=attributeOffset(descriptor,3);if(o+3<=stride)vertex.normal=gameToPreview(decodeByteVector(source+o));}
-            if(flags&vfTangent){const int o=attributeOffset(descriptor,4);if(o+3<=stride){const QVector3D tangent=gameToPreview(decodeByteVector(source+o));vertex.tangent=QVector4D(tangent,1);}}
+            if(flags&vfNormal){const int o=attributeOffset(descriptor,3);if(o+3<=stride){const QVector3D n=decodeByteVector(source+o);const QVector3D rn(rotation[0]*n.x()+rotation[1]*n.y()+rotation[2]*n.z(),rotation[3]*n.x()+rotation[4]*n.y()+rotation[5]*n.z(),rotation[6]*n.x()+rotation[7]*n.y()+rotation[8]*n.z());vertex.normal=gameToPreview(rn).normalized();}}
+            if(flags&vfTangent){const int o=attributeOffset(descriptor,4);if(o+3<=stride){const QVector3D t=decodeByteVector(source+o);const QVector3D rt(rotation[0]*t.x()+rotation[1]*t.y()+rotation[2]*t.z(),rotation[3]*t.x()+rotation[4]*t.y()+rotation[5]*t.z(),rotation[6]*t.x()+rotation[7]*t.y()+rotation[8]*t.z());vertex.tangent=QVector4D(gameToPreview(rt).normalized(),1);}}
             if(flags&vfColor){const int o=attributeOffset(descriptor,5);if(o+4<=stride)vertex.color=QVector4D(quint8(source[o])/255.0f,quint8(source[o+1])/255.0f,quint8(source[o+2])/255.0f,quint8(source[o+3])/255.0f);}
             result.vertices.push_back(vertex);
         }
-        for(quint32 i=0;i<triangleCount*3u;++i){const qsizetype o=triangleStart+qsizetype(i)*2;const quint16 index=qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(data.constData()+o));if(index<vertexCount)result.indices.push_back(baseVertex+index);}
+        for(quint32 t=0;t<triangleCount;++t){
+            const qsizetype o=triangleStart+qsizetype(t)*6;
+            const quint16 i0=qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(data.constData()+o));
+            const quint16 i1=qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(data.constData()+o+2));
+            const quint16 i2=qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(data.constData()+o+4));
+            if(i0<vertexCount&&i1<vertexCount&&i2<vertexCount){result.indices.push_back(baseVertex+i0);result.indices.push_back(baseVertex+i1);result.indices.push_back(baseVertex+i2);}
+        }
         submesh.indexCount=result.indices.size()-submesh.firstIndex;if(submesh.indexCount>=3)result.submeshes.push_back(submesh);
         if(flags&vfSkinned)result.diagnostics<<QStringLiteral("%1: skinning/controllers ignored; bind-pose geometry shown.").arg(submesh.name);
     }
@@ -581,8 +588,9 @@ PreviewMesh loadStaticObj(const QString& path, QString* error)
     };
 
     while (!file.atEnd()) {
-        const QByteArray raw = file.readLine().trimmed();
+        QByteArray raw = file.readLine().trimmed();
         if (raw.isEmpty() || raw.startsWith('#')) continue;
+        raw.replace('\t', ' ');
         const QList<QByteArray> parts = raw.split(' ');
         QList<QByteArray> tok;
         tok.reserve(parts.size());
@@ -847,13 +855,20 @@ PreviewMesh loadStaticGltf(const QString& path, QString* error)
                 const char* iData = readAccessorData(prim.value(QStringLiteral("indices")).toInt(-1), iCount, iType, iComps, iStride);
                 if (iData) {
                     result.indices.reserve(result.indices.size() + iCount);
-                    for (int k = 0; k < iCount; ++k) {
+                    auto readIdx = [&](int k) -> quint32 {
                         const char* p = iData + qsizetype(k) * iStride;
-                        quint32 idx = 0;
-                        if (iType == 5125) idx = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(p));
-                        else if (iType == 5123) idx = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p));
-                        else if (iType == 5121) idx = quint8(p[0]);
-                        if (int(idx) < posCount) result.indices.push_back(baseVert + idx);
+                        if (iType == 5125) return qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(p));
+                        if (iType == 5123) return qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(p));
+                        if (iType == 5121) return quint8(p[0]);
+                        return quint32(posCount);
+                    };
+                    for (int k = 0; k + 2 < iCount; k += 3) {
+                        const quint32 i0 = readIdx(k), i1 = readIdx(k + 1), i2 = readIdx(k + 2);
+                        if (i0 < quint32(posCount) && i1 < quint32(posCount) && i2 < quint32(posCount)) {
+                            result.indices.push_back(baseVert + i0);
+                            result.indices.push_back(baseVert + i1);
+                            result.indices.push_back(baseVert + i2);
+                        }
                     }
                 }
             } else {

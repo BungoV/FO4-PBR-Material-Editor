@@ -196,21 +196,6 @@ QWidget* MainWindow::createMaterialPage()
     return tabs;
 }
 
-QWidget* MainWindow::createGeometryGroupPage()
-{
-    const Pbr::ShaderMode mode = m_document.shaderMode();
-    const bool all = mode == Pbr::ShaderMode::AllFeatures;
-    auto* tabs = new QTabWidget(m_pages);
-    tabs->setObjectName(QStringLiteral("GeometryTabs"));
-    if (mode == Pbr::ShaderMode::StandardSurface || mode == Pbr::ShaderMode::LandscapeSurface || all)
-        tabs->addTab(createGeometryPage(), tr("Height & Parallax"));
-    if (mode == Pbr::ShaderMode::StandardSurface || all)
-        tabs->addTab(createDecalsPage(), tr("Decals"));
-    if (mode == Pbr::ShaderMode::StandardSurface || all)
-        tabs->addTab(createDynamicNormalsPage(), tr("Dynamic Normals"));
-    return tabs;
-}
-
 QWidget* MainWindow::createMaterialInfoPage()
 {
     auto page = createPage(tr("Overview — %1").arg(Pbr::shaderModeName(m_document.shaderMode())), Pbr::shaderModeDescription(m_document.shaderMode()));
@@ -711,7 +696,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             };
             auto addSlotColor = [&](const QString& slotKey, const QString& valKey, const QString& label, const QString& defHex) {
                 const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, slotKey);
-                auto* ed = new ColorEdit(QColor(st.values.value(valKey).toString(defHex)), grid);
+                auto* ed = new ColorEdit(QColor(st.values.value(valKey).toString(defHex)), false, grid);
                 installDefaultReset(ed, defHex);
                 connect(ed, &ColorEdit::colorChanged, this, [this, uvSet, slotKey, valKey, label](const QColor& c) {
                     applyDocumentChange(tr("Change %1").arg(label), [this, uvSet, slotKey, valKey, c] {
@@ -1721,9 +1706,17 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             auto nextIdx = std::make_shared<int>(0);
             auto pumpPtr = std::make_shared<std::function<void()>>();
             QPointer<QWidget> hostPtr(inactiveHost);
+            QPointer<QWidget> pagePtr(page.page);
             QPointer<QCheckBox> enabledOnlyPtr(enabledOnly);
-            *pumpPtr = [hostPtr, inactiveLay, inactiveSpecs, nextIdx, buildCard, cards, enabledOnlyPtr, pumpPtr]() {
-                if (!hostPtr) { *pumpPtr = nullptr; return; }
+            const QString ownerFile = m_document.fileName();
+            connect(inactiveHost, &QObject::destroyed, this, [pumpPtr] { *pumpPtr = nullptr; });
+            *pumpPtr = [this, hostPtr, pagePtr, inactiveLay, inactiveSpecs, nextIdx, buildCard, cards, enabledOnlyPtr, ownerFile, pumpPtr]() {
+                if (!hostPtr || !pagePtr) { *pumpPtr = nullptr; return; }
+                // If user switched to another tab while this page was still populating, pause until destroyed or active again.
+                if (m_document.fileName() != ownerFile) {
+                    QTimer::singleShot(100, hostPtr, [pumpPtr]() { if (*pumpPtr) (*pumpPtr)(); });
+                    return;
+                }
                 constexpr int kBatch = 6;
                 const int end = std::min(int(inactiveSpecs.size()), *nextIdx + kBatch);
                 for (int i = *nextIdx; i < end; ++i) {
@@ -1735,11 +1728,11 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 }
                 *nextIdx = end;
                 if (*nextIdx < inactiveSpecs.size())
-                    QTimer::singleShot(16, hostPtr, *pumpPtr);
+                    QTimer::singleShot(16, hostPtr, [pumpPtr]() { if (*pumpPtr) (*pumpPtr)(); });
                 else
                     *pumpPtr = nullptr;
             };
-            QTimer::singleShot(16, inactiveHost, *pumpPtr);
+            QTimer::singleShot(16, inactiveHost, [pumpPtr]() { if (*pumpPtr) (*pumpPtr)(); });
         }
         auto* addCustomBtn = new QPushButton(tr("+ Add Custom Texture…"), page.page);
         addCustomBtn->setToolTip(tr("Add a custom texture input (custom_<name>) with your chosen channel layout and DDS compression."));
@@ -2199,102 +2192,6 @@ QWidget* MainWindow::createShadingPage()
     return page.page;
 }
 
-QWidget* MainWindow::createGeometryPage()
-{
-    const bool landscape = m_document.shaderMode() == Pbr::ShaderMode::LandscapeSurface;
-    auto page = createPage(tr("Height & Geometry"), tr("The Separate Height texture is authored in Primary or Secondary UV. This page selects the source and controls the algorithms that consume it."));
-    const QStringList sources = landscape
-        ? QStringList{"None", "Landscape Normal Blue", "Landscape Separate Height"}
-        : QStringList{"None", "Primary Normal Blue", "Primary Separate Height", "Secondary Normal Blue", "Secondary Separate Height"};
-    addSettingsCard(page.content, QStringLiteral("Geometry/Source"), tr("Shared height source"), {
-        choiceField("source", "Source", "None", sources, "Selects valid height data used by parallax and displacement."),
-        toggleField("invert", "Invert", false, "Reverses high and low height values."),
-        numberField("center", "Center", 0.5, 0.0, 1.0, 0.005, "Texture value treated as the undisplaced surface."),
-        numberField("bias", "Bias", 0.0, -1.0, 1.0, 0.002, "Adds a constant to decoded height.")
-    });
-    addSettingsCard(page.content, QStringLiteral("Geometry/Parallax"), tr("Parallax mapping"), {
-        toggleField("enabled", "Enabled", false, "Offsets texture sampling according to view direction. Existing materials migrate to Offset mode."),
-        choiceField("mode", "Algorithm", "Offset", {"Offset", "Parallax Occlusion Mapping", "Self-Shadowed POM"}, "Offset is one sample; POM ray-marches the height field; Self-Shadowed POM also traces the key light."),
-        choiceField("quality", "Quality", "High", {"Low", "Medium", "High", "Ultra"}, "Controls the adaptive view and light ray step counts unless Custom quality is enabled."),
-        numberField("depth", "Depth scale", 0.05, 0.0, 1.0, 0.001, "Apparent parallax depth in tangent space."),
-        numberField("fadeStart", "Fade start", 512.0, 0.0, 1000000.0, 1.0, "Distance where parallax begins fading."),
-        numberField("fadeEnd", "Fade end", 2048.0, 0.0, 1000000.0, 1.0, "Distance where parallax is disabled.")
-    });
-    addSettingsCard(page.content, QStringLiteral("Geometry/Parallax"), tr("POM quality overrides"), {
-        toggleField("customQuality", "Custom quality", false, "Uses the expert step counts below instead of the selected quality preset."),
-        numberField("minSteps", "Minimum view steps", 12.0, 1.0, 64.0, 1.0, "Ray steps used when looking straight at the surface.", 0),
-        numberField("maxSteps", "Maximum view steps", 40.0, 2.0, 128.0, 1.0, "Ray steps used at grazing view angles.", 0),
-        numberField("refinementSteps", "Refinement steps", 3.0, 0.0, 8.0, 1.0, "Binary-search steps that refine the POM intersection.", 0),
-        numberField("grazingFade", "Grazing-angle fade", 0.08, 0.0, 1.0, 0.005, "Fades extreme offsets near a tangent view to reduce stretching."),
-    });
-    addSettingsCard(page.content, QStringLiteral("Geometry/Parallax"), tr("Self-shadowing and integration"), {
-        numberField("shadowSteps", "Light trace steps", 20.0, 1.0, 64.0, 1.0, "Height-field samples used by Self-Shadowed POM.", 0),
-        numberField("shadowStrength", "Self-shadow strength", 1.0, 0.0, 1.0, 0.01, "Darkening applied to key-light visibility in Self-Shadowed POM."),
-        numberField("shadowBias", "Self-shadow bias", 0.015, 0.0, 0.25, 0.001, "Separates the light ray from the sampled surface to reduce self-intersection."),
-        numberField("shadowSoftness", "Self-shadow softness", 0.08, 0.0, 1.0, 0.005, "Softens height-field shadow transitions."),
-        toggleField("silhouetteClipping", "Clip UV silhouette", false, "Discards fragments whose displaced UV leaves the 0-1 tile; useful for isolated cards, not repeating surfaces."),
-        toggleField("depthOutput", "Write parallax depth", false, "Requests runtime parallax depth output for contact effects. Preview lighting does not require it.")
-    });
-    addSettingsCard(page.content, QStringLiteral("Geometry/Displacement"), tr("Displacement"), {
-        toggleField("enabled", "Enabled", false, "Moves geometry vertices and can change the silhouette."),
-        numberField("strength", "Strength", 0.0, -1000.0, 1000.0, 0.001, "World-space displacement magnitude."),
-        choiceField("subdivision", "Subdivision", "Renderer Controlled", {"Renderer Controlled", "Mesh Vertices", "Tessellation", "Mesh Shader"}, "Geometry density used for displacement."),
-        numberField("fadeEnd", "Fade end", 1024.0, 0.0, 1000000.0, 1.0, "Distance where true displacement is disabled.")
-    });
-    const QString heightSource = m_document.setting(QStringLiteral("Geometry/Source"), QStringLiteral("source"), QStringLiteral("None")).toString();
-    bool validHeightSource = false;
-    if (heightSource != QStringLiteral("None")) {
-        const bool landscapeSource = heightSource.startsWith(QStringLiteral("Landscape"));
-        const bool secondary = heightSource.startsWith(QStringLiteral("Secondary"));
-        const bool normalBlue = heightSource.endsWith(QStringLiteral("Normal Blue"));
-        const QString set = landscapeSource ? QStringLiteral("Landscape") : (secondary ? QStringLiteral("UV1") : QStringLiteral("UV0"));
-        const QString prefix = secondary ? QStringLiteral("secondary") : QStringLiteral("primary");
-        const QString key = landscapeSource
-            ? (normalBlue ? QStringLiteral("normalHeightArray") : QStringLiteral("heightArray"))
-            : prefix + (normalBlue ? QStringLiteral("Normal") : QStringLiteral("SeparateHeight"));
-        const Pbr::TextureSlotState state = m_document.textureSlot(set, key);
-        const bool featureEnabled = !normalBlue || state.values.value(QStringLiteral("geometry_height_in_blue")).toBool(false);
-        const bool constantOverride = state.values.value(QStringLiteral("geometry_height_override")).toBool(true);
-        validHeightSource = state.enabled && featureEnabled
-            && (constantOverride || !TextureImage::resolvePath(state.path, m_textureRoot).isEmpty());
-    }
-    for (QFrame* card : page.page->findChildren<QFrame*>(QStringLiteral("Card"), Qt::FindChildrenRecursively)) {
-        const QString section = card->property("settingSection").toString();
-        if (section.startsWith(QStringLiteral("Geometry/")) && section != QStringLiteral("Geometry/Source")) {
-            card->setEnabled(validHeightSource);
-            if (!validHeightSource) card->setToolTip(tr("Choose a valid height source first. Normal Blue also requires 'B contains height' on that Normal input."));
-        }
-    }
-    page.content->addStretch();
-    return page.page;
-}
-
-QWidget* MainWindow::createDynamicNormalsPage()
-{
-    auto page = createPage(tr("Dynamic Normals"), tr("Dynamic Normal texture sockets live in the UV pages. This page defines what drives them and how they blend."));
-    const QVector<FieldSpec> driverFields{
-        choiceField("source", "Source", "Facial Expression", {"Facial Expression", "Animation Parameter", "Vertex Value", "Constant"}, "Runtime value controlling the dynamic normal contribution."),
-        numberField("constantValue", "Constant value", 1.0, -1000.0, 1000.0, 0.01, "Driver input used when Source is Constant."),
-        textField("parameter", "Parameter", "ExpressionWeight", "Animation or runtime parameter name."),
-        numberField("minimum", "Input minimum", 0.0, -1000.0, 1000.0, 0.01, "Driver value mapped to zero response."),
-        numberField("maximum", "Input maximum", 1.0, -1000.0, 1000.0, 0.01, "Driver value mapped to full response."),
-        toggleField("invert", "Invert", false, "Reverses driver response."),
-        choiceField("blend", "Blend", "Reoriented", {"Reoriented", "Whiteout", "Linear"}, "Normal-combination method.")
-    };
-    addSettingsCard(page.content, QStringLiteral("DynamicNormals/Primary"), tr("Primary UV driver"), driverFields);
-    if (m_document.secondaryUvEnabled())
-        addSettingsCard(page.content, QStringLiteral("DynamicNormals/Secondary"), tr("Secondary UV driver"), driverFields);
-    if (m_document.tertiaryUvEnabled())
-        addSettingsCard(page.content, QStringLiteral("DynamicNormals/Tertiary"), tr("Tertiary UV driver"), driverFields);
-    for (const QString& section : {QStringLiteral("DynamicNormals/Primary"), QStringLiteral("DynamicNormals/Secondary"), QStringLiteral("DynamicNormals/Tertiary")}) {
-        const QString source = m_document.setting(section, QStringLiteral("source"), QStringLiteral("Facial Expression")).toString();
-        setSettingEditorsEnabled(page.page, section, {QStringLiteral("constantValue")}, source == QStringLiteral("Constant"));
-        setSettingEditorsEnabled(page.page, section, {QStringLiteral("parameter")}, source == QStringLiteral("Animation Parameter"));
-    }
-    page.content->addStretch();
-    return page.page;
-}
-
 QWidget* MainWindow::createVegetationPage()
 {
     auto page = createPage(tr("Vegetation Animation"), tr("Scene-coherent wind deformation driven by vertex-color weights and shared world wind."));
@@ -2397,17 +2294,6 @@ QWidget* MainWindow::createParticlesPage()
     return page.page;
 }
 
-QWidget* MainWindow::createSurfaceResponsePage()
-{
-    auto page = createPage(tr("Surface Response"), tr("How this surface responds to runtime states (rain, dust, frost, heat, blood). Individual state masks are authored on Surface State Mask 1–4 in Primary UV Textures."));
-    addSettingsCard(page.content, QStringLiteral("SurfaceResponse"), tr("Response bindings"), {
-        numberField("adhesion", "Adhesion", 1.0, 0.0, 1.0, 0.005, "Where states can settle at all: 1 = ordinary surface, 0 = treated surface that sheds everything (oiled machinery, force fields)."),
-        choiceField("shelterChannel", "Shelter vertex channel", "None", {"None", "Red", "Green", "Blue", "Alpha"}, "Vertex-color channel painted 1 where geometry shelters the surface (under awnings, inside collars).")
-    });
-    page.content->addStretch();
-    return page.page;
-}
-
 QWidget* MainWindow::createLandscapePage()
 {
     auto page = createPage(tr("Landscape"), tr("LAND supplies runtime weights while LTEX/TXST selects slices from specialized landscape texture arrays. This workflow does not use the ordinary Primary or Secondary UV pages."));
@@ -2494,19 +2380,6 @@ QWidget* MainWindow::createTransparencyPage()
         {QStringLiteral("softIntersection"), QStringLiteral("sort")}, translucent);
     const QString sortMode = m_document.setting(QStringLiteral("Transparency/Depth"), QStringLiteral("sort"), QStringLiteral("Automatic")).toString();
     setSettingEditorsEnabled(page.page, QStringLiteral("Transparency/Depth"), {QStringLiteral("priority")}, translucent && sortMode == QStringLiteral("Priority"));
-    page.content->addStretch();
-    return page.page;
-}
-
-QWidget* MainWindow::createEnvironmentPage()
-{
-    auto page = createPage(tr("Environment & Image-Based Lighting"), tr("The Community Shaders PBR component supplies runtime cubemaps. Preview cubemaps are editor-only preferences and are never written to PBRM."));
-    addSettingsCard(page.content, QStringLiteral("Environment"), tr("Environment lighting"), {
-        numberField("intensity", "IBL intensity", 1.0, 0.0, 100.0, 0.01, "Scales diffuse and specular image-based lighting."),
-        numberField("diffuse", "Diffuse scale", 1.0, 0.0, 100.0, 0.01, "Scales diffuse irradiance."),
-        numberField("specular", "Specular scale", 1.0, 0.0, 100.0, 0.01, "Scales reflected radiance."),
-        numberField("rotation", "Rotation", 0.0, -360.0, 360.0, 1.0, "Rotates the runtime environment lighting around the world vertical axis.", 2, "°")
-    });
     page.content->addStretch();
     return page.page;
 }

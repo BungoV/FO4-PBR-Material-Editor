@@ -1745,7 +1745,7 @@ static bool loadBgsmBytes(const QString& pathSpec, QByteArray* outBytes, const Q
     return false;
 }
 
-PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QString& pbrmPath) const
+PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QString& pbrmPath, const QString& defaultTextureRoot)
 {
     CompanionMaterial companion;
     companion.pbrmPath = pbrmPath;
@@ -1768,7 +1768,7 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
             return loadBgsmBytes(refPath, data, pbrmPath);
         });
 
-        QString texRoot = m_textureRoot;
+        QString texRoot = defaultTextureRoot;
         if (!pbrmPath.startsWith(QStringLiteral("ba2://"))) {
             QDir dir = QFileInfo(pbrmPath).absoluteDir();
             for (int up = 0; up < 6 && dir.exists(); ++up) {
@@ -1900,7 +1900,7 @@ PbrPreviewGL::CompanionMaterial PbrPreviewGL::makeCompanionMaterial(const QStrin
         companion.overrideBaseColor = false;
         return companion;
     }
-    QString texRoot = m_textureRoot;
+    QString texRoot = defaultTextureRoot;
     {
         QDir dir = QFileInfo(pbrmPath).absoluteDir();
         for (int up = 0; up < 6 && dir.exists(); ++up) {
@@ -2083,7 +2083,7 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
     if (!pending.isEmpty()) {
         if (m_syncTextureLoading) {
             for (const auto& item : pending) {
-                CompanionMaterial loaded = makeCompanionMaterial(item.pathSpec);
+                CompanionMaterial loaded = makeCompanionMaterial(item.pathSpec, m_textureRoot);
                 loaded.cacheKey = item.cacheKey;
                 installCompanion(std::move(loaded), item.submeshIndex);
                 anyChanged = true;
@@ -2092,14 +2092,13 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
             // Decode uncached submesh companion materials in parallel off the GUI thread
             // so launch and mesh/variant switches stay instantaneous and responsive.
             QPointer<PbrPreviewGL> self(this);
-            QThreadPool::globalInstance()->start([self, gen, pending]() {
-                if (!self) return;
+            const QString texRootSnap = m_textureRoot;
+            QThreadPool::globalInstance()->start([self, gen, pending, texRootSnap]() {
                 std::vector<std::future<CompanionMaterial>> futs;
                 futs.reserve(size_t(pending.size()));
                 for (const auto& item : pending) {
-                    futs.push_back(std::async(std::launch::async, [self, path = item.pathSpec, key = item.cacheKey]() {
-                        CompanionMaterial m;
-                        if (self) m = self->makeCompanionMaterial(path);
+                    futs.push_back(std::async(std::launch::async, [path = item.pathSpec, key = item.cacheKey, texRootSnap]() {
+                        CompanionMaterial m = makeCompanionMaterial(path, texRootSnap);
                         m.cacheKey = key;
                         return m;
                     }));
@@ -2108,9 +2107,10 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
                 results->reserve(size_t(pending.size()));
                 for (int i = 0; i < pending.size(); ++i)
                     results->push_back({pending[i].submeshIndex, futs[size_t(i)].get()});
-                QMetaObject::invokeMethod(self, [self, gen, results]() {
-                    if (!self || self->m_companionGen != gen) return;
-                    for (auto& [subIdx, loaded] : *results) {
+                if (QCoreApplication* app = QCoreApplication::instance()) {
+                    QMetaObject::invokeMethod(app, [self, gen, results]() {
+                        if (!self || self->m_companionGen != gen) return;
+                        for (auto& [subIdx, loaded] : *results) {
                         int targetSlot = -1;
                         for (int c = 0; c < int(self->m_companions.size()); ++c) {
                             if (self->m_companions[c].pbrmPath.compare(loaded.pbrmPath, Qt::CaseInsensitive) == 0) {
@@ -2138,6 +2138,7 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
                     self->m_companionsDirty = true;
                     self->update();
                 }, Qt::QueuedConnection);
+                }
             });
         }
     }
@@ -4949,28 +4950,27 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
                 const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
                 QElapsedTimer et;
                 if (!prof.isEmpty()) et.start();
-                auto* renderer = new VkPreviewRenderer();
+                auto rendererHolder = std::make_shared<std::unique_ptr<VkPreviewRenderer>>(std::make_unique<VkPreviewRenderer>());
                 QString vkErr;
-                const bool ok = renderer->initialize(&vkErr);
+                const bool ok = (*rendererHolder)->initialize(&vkErr);
                 if (!prof.isEmpty()) {
                     QFile f(prof);
                     if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
                         f.write(QStringLiteral("preview: asyncVkInit (+%1 ms, ok=%2)\n").arg(et.elapsed()).arg(ok).toUtf8());
                 }
-                QMetaObject::invokeMethod(self, [self, renderer, ok, vkErr]() {
-                    if (!self) { delete renderer; return; }
-                    if (!ok) {
-                        delete renderer;
-                        self->m_shaderErrorLog = QStringLiteral("Vulkan 1.2 initialization failed: %1").arg(vkErr);
-                    } else if (!self->m_vkRenderer) {
-                        self->m_vkRenderer.reset(renderer);
-                        self->m_vkMeshDirty = true;
-                        self->m_vkEnvDirty = true;
-                    } else {
-                        delete renderer;
-                    }
-                    self->update();
-                }, Qt::QueuedConnection);
+                if (QCoreApplication* app = QCoreApplication::instance()) {
+                    QMetaObject::invokeMethod(app, [self, rendererHolder, ok, vkErr]() {
+                        if (!self) return; // rendererHolder cleanly destroys VkPreviewRenderer
+                        if (!ok) {
+                            self->m_shaderErrorLog = QStringLiteral("Vulkan 1.2 initialization failed: %1").arg(vkErr);
+                        } else if (!self->m_vkRenderer) {
+                            self->m_vkRenderer = std::move(*rendererHolder);
+                            self->m_vkMeshDirty = true;
+                            self->m_vkEnvDirty = true;
+                        }
+                        self->update();
+                    }, Qt::QueuedConnection);
+                }
             });
         }
         return;

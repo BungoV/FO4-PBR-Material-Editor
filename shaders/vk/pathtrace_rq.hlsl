@@ -371,11 +371,11 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         bool hitMesh = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
         float meshT = hitMesh ? q.CommittedRayT() : 1e30;
 
-        // Analytical studio ground plane intersection (y = -1.08, x/z in [-5, 5])
+        // Analytical studio ground plane intersection (y = -1.002, matching raster ground plane)
         bool hitGround = false;
         float groundT = 1e30;
         if (pc.drawGround != 0u && abs(rd.y) > 1e-5) {
-            float tg = (-1.08 - ro.y) / rd.y;
+            float tg = (-1.002 - ro.y) / rd.y;
             if (tg > ray.TMin && tg < meshT) {
                 float3 gp = ro + rd * tg;
                 if (abs(gp.x) <= 5.0 && abs(gp.z) <= 5.0) {
@@ -498,6 +498,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         int hFlags = int(uParallaxParams.w + 0.5);
         int addrU = (hFlags >> 3) & 7;
         int addrV = (hFlags >> 6) & 7;
+        int flatTiles = (hFlags >> 9) & 15;
+        if (flatTiles > 0) rawUv *= float(flatTiles);
         if (uParallaxParams.x > 0.5 && uParallaxParams.y > 0.0005 && bounce == 0u) {
             float3 viewTS = normalize(float3(dot(-rd, T), dot(-rd, B), dot(-rd, geomN)));
             rawUv = parallaxOcclusionMap(rawUv, viewTS, uParallaxParams.y, uParallaxParams.z, hFlags);
@@ -576,20 +578,16 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             ro = hitPos + rd * 0.002;
             continue;
         }
-        if (!recordedFirst) {
-            firstAlbedo = float4(max(baseColor, float3(0.03, 0.03, 0.03)), 1.0);
-            firstNormalDepth = float4(N, q.CommittedRayT());
-            recordedFirst = true;
-        }
         // Tint Masks 1..4
-        if (uTintColorR.w > 0.5 || uTintColorG.w > 0.5 || uTintColorB.w > 0.5 || uTintColorA.w > 0.5) {
-            float4 tm = uTintMaskTex.SampleLevel(uLinearWrap, hitUv, 0.0);
+        if (!isBorder && (uTintColorR.w > 0.5 || uTintColorG.w > 0.5 || uTintColorB.w > 0.5 || uTintColorA.w > 0.5)) {
+            float4 tm = uTintMaskTex.SampleLevel(uLinearClamp, hitUv, 0.0);
             if (uTintColorR.w > 0.5) baseColor = lerp(baseColor, baseColor * srgbToLinear(uTintColorR.rgb), tm.r);
             if (uTintColorG.w > 0.5) baseColor = lerp(baseColor, baseColor * srgbToLinear(uTintColorG.rgb), tm.g);
             if (uTintColorB.w > 0.5) baseColor = lerp(baseColor, baseColor * srgbToLinear(uTintColorB.rgb), tm.b);
             if (uTintColorA.w > 0.5) baseColor = lerp(baseColor, baseColor * srgbToLinear(uTintColorA.rgb), tm.a);
         }
-        float4 rmaosSample = uRmaosTex.SampleLevel(uLinearWrap, hitUv, 0.0);
+        float4 rmaosSample = isBorder ? float4(uRmaosFallback.x, uRmaosFallback.y, uRmaosFallback.z, uRmaosFallback.w)
+            : uRmaosTex.SampleLevel(uLinearClamp, hitUv, 0.0);
         bool useRough = (uRmaosMapMask.x > 0.5) || (uFlags0.z > 0.5 && dot(uRmaosMapMask, float4(1, 1, 1, 1)) < 0.5);
         bool useMetal = (uRmaosMapMask.y > 0.5) || (uFlags0.z > 0.5 && dot(uRmaosMapMask, float4(1, 1, 1, 1)) < 0.5);
         bool useAo    = (uRmaosMapMask.z > 0.5) || (uFlags0.z > 0.5 && dot(uRmaosMapMask, float4(1, 1, 1, 1)) < 0.5);
@@ -601,7 +599,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
 
         // Curvature & Porosity
         if (uSurfaceDataExtra.y > 0.5) {
-            float curvVal = (uSurfaceDataExtra.y > 1.5) ? uNormalTex.SampleLevel(uLinearWrap, hitUv, 0.0).a : uSurfaceDataExtra.x;
+            float curvVal = (uSurfaceDataExtra.y > 1.5 && !isBorder) ? uNormalTex.SampleLevel(uLinearClamp, hitUv, 0.0).a : uSurfaceDataExtra.x;
             baseColor *= clamp(1.0 + (clamp(curvVal, 0.0, 1.0) * 2.0 - 1.0) * 0.35, 0.4, 1.45);
         }
         if (uSurfaceDataExtra.w > 0.5) {
@@ -616,6 +614,11 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         baseColor = lerp(baseColor, srgbToLinear(uStateCoatColor.rgb), saturate(uStateTint.a * stateDirW));
         roughness = clamp(lerp(roughness, uStateParams.x, saturate(uStateCoatColor.a * stateDirW)), 0.04, 1.0);
         metalness = clamp(metalness * (1.0 - saturate(uStateParams.y * stateDirW)), 0.0, 1.0);
+        if (!recordedFirst) {
+            firstAlbedo = float4(max(baseColor, float3(0.03, 0.03, 0.03)), 1.0);
+            firstNormalDepth = float4(N, q.CommittedRayT());
+            recordedFirst = true;
+        }
 
         // Emission (with Emission Mask + optional emission_alpha_tint_mask + emission_luminance map + OpenPBR A5 coat transmittance)
         int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
@@ -729,13 +732,13 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float filmW = clamp(((texFlags2 & 2048) != 0) ? sfxSample.a : uFilmFuzzWeights.y, 0.0, 1.0);
         float filmThick = ((texFlags2 & 1024) != 0) ? (sfxSample.b * 3.0) : uFilmFuzzWeights.z;
         if (filmW > 0.001) {
-            F0 *= lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIorEff) * 2.0, filmW);
+            F0 = saturate(F0 * lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIorEff) * 2.0, filmW));
         }
 
         // Distortion (heat-haze / refraction offset field packed in uBentNormalTex.ba)
         float distStr = max(uTransmissionColor.w, 0.0);
-        if (distStr > 0.001 && bounce == 0u) {
-            float2 distRg = uBentNormalTex.SampleLevel(uLinearWrap, hitUv, 0.0).ba * 2.0 - 1.0;
+        if (distStr > 0.001 && bounce == 0u && !isBorder) {
+            float2 distRg = uBentNormalTex.SampleLevel(uLinearClamp, hitUv, 0.0).ba * 2.0 - 1.0;
             float2 distOff = distRg * distStr;
             float distMag = saturate(length(distOff) * 0.75);
             if (distMag > 0.001) {
@@ -767,7 +770,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float vDotH = max(dot(V, H), 0.0);
                 float3 F = lerp(fresnelSchlick(vDotH, dielectricF0), fresnelF82(vDotH, baseColor, specTint), metalness);
                 if (filmW > 0.001) {
-                    F *= lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIorEff) * 2.0, filmW);
+                    F = saturate(F * lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIorEff) * 2.0, filmW));
                 }
                 float a = roughness * roughness;
                 float aniso = clamp(((customFlags & 16) != 0) ? extraM.r : uCustomEffects0.w, 0.0, 0.98);

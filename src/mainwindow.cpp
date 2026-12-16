@@ -1788,9 +1788,6 @@ void MainWindow::buildWindow()
     m_searchCompleter->setCompletionMode(QCompleter::PopupCompletion);
     m_search->setCompleter(m_searchCompleter);
 
-    m_navigation = new QListWidget(editorPane);
-    m_navigation->hide();
-
     auto* pagesPanel = new QFrame(editorPane);
     pagesPanel->setObjectName(QStringLiteral("PagesPanel"));
     auto* pagesOuter = new QVBoxLayout(pagesPanel);
@@ -2484,13 +2481,6 @@ void MainWindow::buildWindow()
         m_newTabButton->style()->unpolish(m_newTabButton);
         m_newTabButton->style()->polish(m_newTabButton);
     });
-    connect(m_navigation, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        if (item->data(Qt::UserRole + 3).toBool()) { toggleNavigationSection(item); return; }
-        if (!item->data(Qt::UserRole).toBool()) return;
-        const QString pageName = item->data(Qt::UserRole + 2).toString().isEmpty()
-            ? item->text() : item->data(Qt::UserRole + 2).toString();
-        showPage(pageName);
-    });
     connect(m_search, &QLineEdit::textChanged, this, &MainWindow::filterCurrentPage);
     connect(m_searchCompleter, qOverload<const QString&>(&QCompleter::activated), this, &MainWindow::openSearchResult);
     connect(m_search, &QLineEdit::returnPressed, this, [this] {
@@ -2606,37 +2596,6 @@ void MainWindow::buildMenus()
     tools->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
 
     auto* view = addBarMenu(tr("&View"));
-    auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
-    auto setSplitterPaneVisible = [this, savedPaneWidths](int index, bool visible) {
-        if (!m_splitter || index < 0 || index >= m_splitter->count()) return;
-        QList<int> sizes = m_splitter->sizes();
-        if (sizes.size() < 3) return;
-        const int total = std::max(1, sizes[0] + sizes[1] + sizes[2]);
-        if (!visible) {
-            if (sizes[index] > 0) (*savedPaneWidths)[size_t(index)] = sizes[index];
-            sizes[index] = 0;
-            // Ensure at least one pane remains open
-            if (sizes[0] == 0 && sizes[1] == 0 && sizes[2] == 0) {
-                const int fallback = (index == 2) ? 1 : 2;
-                sizes[fallback] = total;
-            }
-            m_splitter->setSizes(sizes);
-        } else {
-            QWidget* w = m_splitter->widget(index);
-            if (w && !w->isVisible()) w->show();
-            if (sizes[index] <= 0) {
-                const int want = std::clamp((*savedPaneWidths)[size_t(index)], 180, std::max(220, total / 2));
-                sizes[index] = want;
-                // Steal space from the largest open sibling
-                int donor = -1;
-                for (int i = 0; i < 3; ++i) {
-                    if (i != index && sizes[i] > 0 && (donor < 0 || sizes[i] > sizes[donor])) donor = i;
-                }
-                if (donor >= 0) sizes[donor] = std::max(120, sizes[donor] - want);
-                m_splitter->setSizes(sizes);
-            }
-        }
-    };
 
     auto findPanel = [this](const QString& objName) -> QWidget* {
         if (!m_splitter) return nullptr;
@@ -2721,8 +2680,7 @@ void MainWindow::buildMenus()
     }
 
     view->addSeparator();
-    view->addAction(tr("Reset Panel Layout"), this, [this, savedPaneWidths, syncViewChecks] {
-        *savedPaneWidths = {235, 770, 495};
+    view->addAction(tr("Reset Panel Layout"), this, [this, syncViewChecks] {
         if (m_splitter) {
             QWidget* browserPanel = m_splitter->findChild<QWidget*>(QStringLiteral("SidePanel"));
             QWidget* editorPane = m_splitter->findChild<QWidget*>(QStringLiteral("EditorPane"));
@@ -4630,30 +4588,10 @@ void MainWindow::rebuildMaterialBrowser()
 
 void MainWindow::rebuildNavigation()
 {
-    QSignalBlocker navigationBlock(m_navigation);
-    m_navigation->clear();
-    addNavigationSection(tr("WORKSPACE"));
-    addNavigationPage(QStringLiteral("Overview"));
-    addNavigationPage(QStringLiteral("Header"));
-    if (m_pageFactories.contains(QStringLiteral("Primary UV Textures"))) {
-        addNavigationSection(tr("TEXTURES"));
-        addNavigationPage(QStringLiteral("Primary UV Textures"));
-        addUvLayerToggleItem(QStringLiteral("Secondary"), m_document.secondaryUvEnabled(),
-            [this](bool checked) { m_document.setSecondaryUvEnabled(checked); });
-        addUvLayerToggleItem(QStringLiteral("Tertiary"), m_document.tertiaryUvEnabled(),
-            [this](bool checked) { m_document.setTertiaryUvEnabled(checked); });
-    }
     const bool hasMaterialSection = m_pageFactories.contains(QStringLiteral("Material"))
         || m_pageFactories.contains(QStringLiteral("Particles"))
         || m_pageFactories.contains(QStringLiteral("Vegetation"))
         || m_pageFactories.contains(QStringLiteral("Landscape"));
-    if (hasMaterialSection) {
-        addNavigationSection(tr("MATERIAL"));
-        if (m_pageFactories.contains(QStringLiteral("Material")))
-            addNavigationPage(QStringLiteral("Material"));
-        for (const QString& name : {QStringLiteral("Particles"), QStringLiteral("Vegetation"), QStringLiteral("Landscape")})
-            if (m_pageFactories.contains(name)) addNavigationPage(name);
-    }
 
     // Populate the horizontal navigation bar above the search box.
     if (m_navBarLayout) {
@@ -4702,134 +4640,6 @@ void MainWindow::rebuildNavigation()
         }
         m_navBarLayout->addStretch(1);
     }
-}
-
-void MainWindow::addUvLayerToggleItem(const QString& layerName, bool layerEnabled, const std::function<void(bool)>& setLayerEnabled)
-{
-    const QString pageName = layerName + QStringLiteral(" UV Textures");
-    auto* item = new QListWidgetItem(pageName, m_navigation);
-    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-    item->setData(Qt::UserRole, true);
-    item->setData(Qt::UserRole + 2, pageName);
-    item->setData(Qt::UserRole + 4, m_navigationSection);
-    item->setHidden(QSettings().value(QStringLiteral("Interface/collapsedNavigationSections")).toStringList().contains(m_navigationSection));
-    item->setToolTip(layerEnabled
-        ? tr("%1 UV is enabled and will be stored as an active material layer.").arg(layerName)
-        : tr("%1 UV is disabled. Check this box to activate it; authored settings remain accessible.").arg(layerName));
-
-    auto* row = new QWidget(m_navigation);
-    row->setStyleSheet(QStringLiteral("background: transparent;"));
-    auto* rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(7, 0, 5, 0);
-    rowLayout->setSpacing(6);
-    auto* enabled = new QCheckBox(row);
-    enabled->setChecked(layerEnabled);
-    enabled->setEnabled(!isCompiledReadOnly());
-    enabled->setToolTip(item->toolTip());
-    auto* label = new QLabel(pageName, row);
-    label->setStyleSheet(layerEnabled
-        ? QStringLiteral("color: #e6e8eb; background: transparent;")
-        : QStringLiteral("color: #777c84; background: transparent;"));
-    rowLayout->addWidget(enabled);
-    rowLayout->addWidget(label, 1);
-    item->setSizeHint(QSize(0, 28));
-    m_navigation->setItemWidget(item, row);
-    item->setText(QString());
-    connect(enabled, &QCheckBox::toggled, this, [this, item, label, layerName, pageName, setLayerEnabled](bool checked) {
-        applyDocumentChange(tr("Toggle %1 UV").arg(layerName), [setLayerEnabled, checked] { setLayerEnabled(checked); });
-        label->setStyleSheet(checked
-            ? QStringLiteral("color: #e6e8eb; background: transparent;")
-            : QStringLiteral("color: #777c84; background: transparent;"));
-        item->setToolTip(checked
-            ? tr("%1 UV is enabled and will be stored as an active material layer.").arg(layerName)
-            : tr("%1 UV is disabled. Its authored settings are preserved but the layer is inactive.").arg(layerName));
-        updateWindowTitle();
-        QTimer::singleShot(0, this, [this, pageName] { rebuildWorkspace(pageName); });
-    });
-}
-
-void MainWindow::addNavigationSection(const QString& title)
-{
-    m_navigationSection = title;
-    const QStringList collapsed = QSettings().value(QStringLiteral("Interface/collapsedNavigationSections")).toStringList();
-    const bool isCollapsed = collapsed.contains(title);
-    auto* item = new QListWidgetItem(title, m_navigation);
-    item->setIcon(disclosureArrowIcon(!isCollapsed, 12, QColor(168, 174, 181)));
-    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-    item->setData(Qt::UserRole + 3, true);
-    item->setData(Qt::UserRole + 4, title);
-    item->setToolTip(tr("Click to expand or collapse this sidebar group."));
-    item->setForeground(QColor(168, 174, 181));
-    QFont font = item->font(); font.setBold(true); font.setPointSizeF(8.0); item->setFont(font);
-}
-
-void MainWindow::addNavigationPage(const QString& title)
-{
-    QString display = title;
-    auto* item = new QListWidgetItem(display, m_navigation);
-    item->setData(Qt::UserRole, true);
-    item->setData(Qt::UserRole + 2, title);
-    item->setData(Qt::UserRole + 4, m_navigationSection);
-    item->setToolTip(tr("Open the %1 settings page.").arg(title));
-    const QStringList collapsed = QSettings().value(QStringLiteral("Interface/collapsedNavigationSections")).toStringList();
-    item->setHidden(collapsed.contains(m_navigationSection));
-    if (title == QStringLiteral("Overview")) {
-        // Compute validation severity off the GUI thread so startup never stalls scanning BA2 archives.
-        const Pbr::MaterialDocument docSnap = m_document;
-        const QString texRootSnap = m_textureRoot;
-        QPointer<MainWindow> self(this);
-        QThreadPool::globalInstance()->start([self, docSnap, texRootSnap]() {
-            int severity = (TextureImage::searchRoots(texRootSnap).isEmpty() && TextureImage::archivePaths().isEmpty()) ? 1 : 0;
-            for (const QString& set : {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")}) {
-                const QJsonObject slotsObj = docSnap.textureSet(set);
-                for (auto it = slotsObj.constBegin(); it != slotsObj.constEnd(); ++it) {
-                    const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
-                    if (state.enabled && !state.path.trimmed().isEmpty() && TextureImage::resolvePath(state.path, texRootSnap).isEmpty())
-                        severity = 2;
-                }
-            }
-            if (severity <= 0) return;
-            QMetaObject::invokeMethod(self, [self, severity]() {
-                if (!self || !self->m_navigation) return;
-                for (int i = 0; i < self->m_navigation->count(); ++i) {
-                    QListWidgetItem* it = self->m_navigation->item(i);
-                    if (it && it->data(Qt::UserRole + 2).toString() == QLatin1String("Overview")) {
-                        it->setText(QStringLiteral("Overview   ●"));
-                        it->setForeground(severity > 1 ? QColor(255, 132, 132) : QColor(255, 181, 74));
-                        it->setToolTip(severity > 1 ? tr("Open Overview - validation has blocking errors.") : tr("Open Overview - validation has warnings."));
-                        break;
-                    }
-                }
-            }, Qt::QueuedConnection);
-        });
-    }
-}
-
-void MainWindow::toggleNavigationSection(QListWidgetItem* item)
-{
-    const QString section = item->data(Qt::UserRole + 4).toString();
-    QStringList collapsed = QSettings().value(QStringLiteral("Interface/collapsedNavigationSections")).toStringList();
-    if (collapsed.contains(section)) collapsed.removeAll(section); else collapsed.append(section);
-    QSettings().setValue(QStringLiteral("Interface/collapsedNavigationSections"), collapsed);
-    rebuildNavigation();
-    showPage(m_currentPage);
-}
-
-int MainWindow::validationSeverity() const
-{
-    int severity = (TextureImage::searchRoots(m_textureRoot).isEmpty() && TextureImage::archivePaths().isEmpty()) ? 1 : 0;
-    const auto inspectSet = [this, &severity](const QJsonObject& set) {
-        for (auto it = set.constBegin(); it != set.constEnd(); ++it) {
-            const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
-            if (state.enabled && !state.path.trimmed().isEmpty() && TextureImage::resolvePath(state.path, m_textureRoot).isEmpty()) severity = 2;
-        }
-    };
-    inspectSet(m_document.textureSet(QStringLiteral("UV0")));
-    if (m_document.secondaryUvEnabled()) inspectSet(m_document.textureSet(QStringLiteral("UV1")));
-    if (m_document.tertiaryUvEnabled()) inspectSet(m_document.textureSet(QStringLiteral("UV2")));
-    const QJsonObject resources = m_document.toJson().value(QStringLiteral("resources")).toObject();
-    for (auto it = resources.constBegin(); it != resources.constEnd(); ++it) inspectSet(it.value().toObject());
-    return severity;
 }
 
 void MainWindow::applyReadOnlyToPage(const QString& name, QWidget* page)
@@ -4893,15 +4703,6 @@ void MainWindow::showPage(const QString& title)
     if (!page) return;
     m_currentPage = title;
     m_pages->setCurrentWidget(page);
-    for (int i = 0; i < m_navigation->count(); ++i) {
-        QListWidgetItem* item = m_navigation->item(i);
-        const QString pageName = item->data(Qt::UserRole + 2).toString().isEmpty()
-            ? item->text() : item->data(Qt::UserRole + 2).toString();
-        if (item->data(Qt::UserRole).toBool() && pageName == title) {
-            m_navigation->setCurrentItem(item);
-            break;
-        }
-    }
     for (auto it = m_navButtons.cbegin(); it != m_navButtons.cend(); ++it) {
         if (it.value()) it.value()->setChecked(it.key() == title);
     }
@@ -5021,6 +4822,7 @@ void MainWindow::copyUvLayer(const QString& uvSet)
 void MainWindow::pasteUvLayer(const QString& uvSet)
 {
     const QMimeData* mime = QApplication::clipboard()->mimeData();
+    if (!mime) return;
     const QByteArray json = mime->hasFormat(QStringLiteral("application/x-fo4-pbrm-uv-layer"))
         ? mime->data(QStringLiteral("application/x-fo4-pbrm-uv-layer")) : mime->text().toUtf8();
     const QJsonDocument parsed = QJsonDocument::fromJson(json);
@@ -5336,14 +5138,14 @@ void MainWindow::closeTab(int index)
     syncActiveTabToList();
     if (index != m_activeTab) {
         disposeTabPages(m_tabs[index]);
-    }
-    m_tabs.removeAt(index);
-    if (index < m_activeTab) {
-        --m_activeTab;
+        m_tabs.removeAt(index);
+        if (index < m_activeTab) --m_activeTab;
         refreshTabBar();
         saveOpenTabsSession();
         return;
     }
+    disposeTabPages(m_tabs[index]);
+    m_tabs.removeAt(index);
     m_activeTab = std::min(m_activeTab, int(m_tabs.size()) - 1);
     if (m_tabs[m_activeTab].isLegacyBgsm) {
         showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
@@ -5353,6 +5155,11 @@ void MainWindow::closeTab(int index)
     }
     hideLegacyBgsmView();
     m_document = m_tabs[m_activeTab].document;
+    const QString inferredRoot = inferTextureRootForMaterial(m_document.fileName());
+    if (!inferredRoot.isEmpty() && inferredRoot != m_textureRoot) {
+        m_textureRoot = inferredRoot;
+        if (m_preview) m_preview->setTextureRoot(m_textureRoot);
+    }
     const bool wasModified = m_document.modified();
     {
         const QSignalBlocker blk(m_undoStack);

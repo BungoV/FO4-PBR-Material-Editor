@@ -114,13 +114,24 @@ QImage loadInputImage(const PackInput& input, const QString& textureRoot, QStrin
 {
     if (!input.imageOverride.isNull())
         return input.imageOverride.convertToFormat(QImage::Format_ARGB32);
-    const QString resolved = TextureImage::resolvePath(input.sourcePath, textureRoot);
-    if (resolved.isEmpty()) {
-        if (error) *error = QStringLiteral("Cannot resolve source texture: %1").arg(input.sourcePath);
-        return {};
-    }
+    // Support already-resolved BA2 paths ("archive.ba2 :: textures/...") as well as loose/authored paths.
     QString decodeErr;
-    QImage img = TextureImage::load(resolved, QString(), &decodeErr);
+    QImage img;
+    const int ba2Sep = input.sourcePath.indexOf(QStringLiteral(" :: "));
+    if (ba2Sep > 0) {
+        const QString virtualPath = input.sourcePath.mid(ba2Sep + 4).trimmed();
+        img = TextureImage::load(virtualPath, textureRoot, &decodeErr);
+    } else {
+        const QString resolved = TextureImage::resolvePath(input.sourcePath, textureRoot);
+        if (resolved.isEmpty()) {
+            if (error) *error = QStringLiteral("Cannot resolve source texture: %1").arg(input.sourcePath);
+            return {};
+        }
+        const int resBa2 = resolved.indexOf(QStringLiteral(" :: "));
+        img = (resBa2 > 0)
+            ? TextureImage::load(input.sourcePath, textureRoot, &decodeErr)
+            : TextureImage::load(resolved, QString(), &decodeErr);
+    }
     if (img.isNull()) {
         if (error) *error = QStringLiteral("Failed to decode %1: %2").arg(input.sourcePath, decodeErr);
         return {};
@@ -1245,6 +1256,9 @@ QVector<PackInput> extractInputsFromDocument(const Pbr::MaterialDocument& doc,
     qint64 beforeBytes = 0;
 
     auto inspectSlot = [&](const QString& key, int& w, int& h, QString& resolvedPath) -> Pbr::TextureSlotState {
+        w = 0;
+        h = 0;
+        resolvedPath.clear();
         Pbr::TextureSlotState slot = doc.textureSlot(QStringLiteral("UV0"), key);
         if (!slot.enabled)
             return {};
@@ -2029,6 +2043,10 @@ bool loadCompiledV7Json(const QJsonObject& v7Json,
         {"surface_state_mask_2", "primarySurfaceStateMasks", nullptr, "swapG"},
         {"surface_state_mask_3", "primarySurfaceStateMasks", nullptr, "swapB"},
         {"surface_state_mask_4", "primarySurfaceStateMasks", nullptr, "swapA"},
+        {"foliage_sway", "primaryFoliageAnim", "foliage_sway_override", "swapR"},
+        {"foliage_branch", "primaryFoliageAnim", "foliage_branch_override", "swapG"},
+        {"foliage_flutter", "primaryFoliageAnim", "foliage_flutter_override", "swapB"},
+        {"foliage_phase", "primaryFoliageAnim", "foliage_phase_override", "swapA"},
     };
 
     // Restore any custom_<name> inputs back into primaryCustom_<name> slots.
@@ -2387,6 +2405,8 @@ bool decompileToSource(const Pbr::MaterialDocument& doc,
             if (swapKey.isEmpty()) {
                 st.path = outFile;
                 st.values.remove(QStringLiteral("swapR"));
+                st.values.remove(QStringLiteral("swapG"));
+                st.values.remove(QStringLiteral("swapB"));
             } else {
                 st.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), outFile}, {QStringLiteral("channel"), QStringLiteral("R")}});
             }
@@ -2456,6 +2476,10 @@ bool decompileToSource(const Pbr::MaterialDocument& doc,
             {"surface_state_mask_2", "primarySurfaceStateMasks", "swapG"},
             {"surface_state_mask_3", "primarySurfaceStateMasks", "swapB"},
             {"surface_state_mask_4", "primarySurfaceStateMasks", "swapA"},
+            {"foliage_sway", "primaryFoliageAnim", "swapR"},
+            {"foliage_branch", "primaryFoliageAnim", "swapG"},
+            {"foliage_flutter", "primaryFoliageAnim", "swapB"},
+            {"foliage_phase", "primaryFoliageAnim", "swapA"},
         };
         bool wired = false;
         for (const auto& dm : kDecomp) {

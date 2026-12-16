@@ -48,14 +48,19 @@ QVector<int> triangleIslands(const PreviewMesh& mesh, int* islandCount)
         if (found == firstAt.constEnd()) firstAt.insert(key, i);
         else sets.unite(*found, i);
     }
+    const quint32 vCount = quint32(mesh.vertices.size());
     for (qsizetype i = 0; i + 2 < mesh.indices.size(); i += 3) {
-        sets.unite(int(mesh.indices[i]), int(mesh.indices[i + 1]));
-        sets.unite(int(mesh.indices[i]), int(mesh.indices[i + 2]));
+        const quint32 a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+        if (a >= vCount || b >= vCount || c >= vCount) continue;
+        sets.unite(int(a), int(b));
+        sets.unite(int(a), int(c));
     }
-    QVector<int> roots(int(mesh.indices.size() / 3));
+    QVector<int> roots(int(mesh.indices.size() / 3), 0);
     QHash<int, int> compact;
     for (int triangle = 0; triangle < roots.size(); ++triangle) {
-        const int root = sets.find(int(mesh.indices[qsizetype(triangle) * 3]));
+        const quint32 a = mesh.indices[qsizetype(triangle) * 3];
+        if (a >= vCount) continue;
+        const int root = sets.find(int(a));
         auto found = compact.constFind(root);
         if (found == compact.constEnd()) { found = compact.insert(root, compact.size()); }
         roots[triangle] = *found;
@@ -168,7 +173,9 @@ DepthView renderDepth(const PreviewMesh& mesh, const QVector3D& direction, int s
     view.rangeZ = std::max(maxBound.z() - minBound.z(), 1e-6f);
     view.depth = QVector<float>(size * size, 1e30f);
 
+    const quint32 vCount = quint32(mesh.vertices.size());
     for (qsizetype i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        if (mesh.indices[i] >= vCount || mesh.indices[i + 1] >= vCount || mesh.indices[i + 2] >= vCount) continue;
         QVector3D p[3];
         for (int corner = 0; corner < 3; ++corner)
             p[corner] = view.project(mesh.vertices[int(mesh.indices[i + corner])].position);
@@ -222,10 +229,11 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
 
     // ---- UV-space G-buffer (world position + normal + island id) ----
     QVector<Texel> texels(size * size);
-    QVector<float> priority(size * size, -1e30f); // later islands do NOT silently win; see canonical pass
+    const quint32 vCount = quint32(mesh.vertices.size());
     for (qsizetype i = 0; i + 2 < mesh.indices.size(); i += 3) {
         // Only the chosen shapes receive; every shape still casts.
         if (!options.receivers.isEmpty() && !options.receivers.contains(owners.value(int(i / 3), -1))) continue;
+        if (mesh.indices[i] >= vCount || mesh.indices[i + 1] >= vCount || mesh.indices[i + 2] >= vCount) continue;
         QPointF uv[3];
         const PreviewVertex* corner[3];
         for (int c = 0; c < 3; ++c) {
@@ -258,7 +266,6 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
                     + float(w2) * corner[2]->position);
                 texel.normal = (float(w0) * corner[0]->normal + float(w1) * corner[1]->normal
                     + float(w2) * corner[2]->normal).normalized();
-                Q_UNUSED(priority);
             }
         }
     }
@@ -336,24 +343,11 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
     // ---- Canonical duplicate islands: overlapping groups keep their
     // brightest instance's texels. ----
     if (options.canonicalIslands && islandCount > 1) {
-        QVector<double> aoSum(islandCount, 0.0);
         QVector<int> aoCount(islandCount, 0);
-        QVector<QVector<int>> footprint(islandCount);
         for (int index = 0; index < texels.size(); ++index) {
             if (!texels[index].valid) continue;
-            const int island = texels[index].island;
-            const float ao = weight[index] > 0 ? 1.0f - occlusion[index] / weight[index] : 1.0f;
-            aoSum[island] += ao;
-            aoCount[island] += 1;
-            footprint[island].append(index);
+            aoCount[texels[index].island] += 1;
         }
-        // Overlap = another island claims texels this island also covers; the
-        // G-buffer kept first-come, so detect via per-island re-rasteration of
-        // bounding occupancy. Cheap approximation: islands whose footprints
-        // touch identical texel sets are stacked duplicates. Group by mean AO
-        // and reuse the brightest — detailed per-texel reconciliation only
-        // matters when footprints truly coincide, which first-come already
-        // resolved to ONE island's geometry; here we simply report.
         int stacked = 0;
         for (int island = 0; island < islandCount; ++island)
             if (aoCount[island] == 0) ++stacked; // fully shadowed by an earlier duplicate

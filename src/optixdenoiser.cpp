@@ -220,33 +220,39 @@ bool OptixDenoiserEngine::initialize(QString* error)
         shutdown();
         return false;
     }
+    auto popAndShutdown = [&]() {
+        CUcontext popped = nullptr;
+        reinterpret_cast<FnCuCtxPopCurrent>(m_cuCtxPopCurrent)(&popped);
+        shutdown();
+    };
     if (reinterpret_cast<FnCuStreamCreate>(m_cuStreamCreate)(&m_cuStream, 0) != 0) {
         if (error) *error = QStringLiteral("cuStreamCreate failed.");
-        shutdown();
+        popAndShutdown();
         return false;
     }
 
     if (qft(kOptixAbi55, 0, nullptr, nullptr, m_optixTable, sizeof(m_optixTable)) != 0) {
         if (error) *error = QStringLiteral("optixQueryFunctionTable(ABI 55) failed.");
-        shutdown();
+        popAndShutdown();
         return false;
     }
 
     auto devCtxCreate = reinterpret_cast<FnOptixDevCtxCreate>(m_optixTable[2]);
     auto denCreate    = reinterpret_cast<FnOptixDenCreate>(m_optixTable[35]);
-    if (!devCtxCreate || !denCreate) {
-        shutdown();
+    if (!devCtxCreate || !denCreate || !m_optixTable[39] || !m_optixTable[40]) {
+        if (error) *error = QStringLiteral("OptiX function table missing required denoiser entry points.");
+        popAndShutdown();
         return false;
     }
     if (devCtxCreate(m_cuCtx, nullptr, &m_optixCtx) != 0 || !m_optixCtx) {
         if (error) *error = QStringLiteral("optixDeviceContextCreate failed.");
-        shutdown();
+        popAndShutdown();
         return false;
     }
     OptixDenoiserOptions55 opts{1u, 1u};
     if (denCreate(m_optixCtx, kOptixDenoiserModelKindHdr, &opts, &m_denoiser) != 0 || !m_denoiser) {
         if (error) *error = QStringLiteral("optixDenoiserCreate(HDR) failed.");
-        shutdown();
+        popAndShutdown();
         return false;
     }
 
@@ -435,7 +441,8 @@ bool OptixDenoiserEngine::denoiseSharedBuffer(uint32_t width, uint32_t height,
             auto denIntensity = reinterpret_cast<FnOptixDenIntensity>(m_optixTable[40]);
             auto denInvoke = reinterpret_cast<FnOptixDenInvoke>(m_optixTable[39]);
             auto sync = reinterpret_cast<FnCuStreamSync>(m_cuStreamSynchronize);
-            if (denIntensity(m_denoiser, m_cuStream, &beautyImg, m_dIntensity, m_dScratch, m_scratchSize) == 0
+            if (denIntensity && denInvoke && sync
+                && denIntensity(m_denoiser, m_cuStream, &beautyImg, m_dIntensity, m_dScratch, m_scratchSize) == 0
                 && denInvoke(m_denoiser, m_cuStream, &params, m_dState, m_stateSize, &guide, &layer, 1u, 0u, 0u, m_dScratch, m_scratchSize) == 0
                 && sync(m_cuStream) == 0) {
                 ok = true;
@@ -493,7 +500,8 @@ bool OptixDenoiserEngine::denoise(uint32_t width, uint32_t height,
         params.blendFactor = std::clamp(blendFactor, 0.0f, 1.0f);
         params.hdrAverageColor = 0;
 
-        if (h2d(m_dBeauty, beautyRgba32f, imgBytes, m_cuStream) == 0
+        if (denIntensity && denInvoke && sync
+            && h2d(m_dBeauty, beautyRgba32f, imgBytes, m_cuStream) == 0
             && h2d(m_dAlbedo, albedoRgba32f, imgBytes, m_cuStream) == 0
             && h2d(m_dNormal, normalRgba32f, imgBytes, m_cuStream) == 0
             && denIntensity(m_denoiser, m_cuStream, &beautyImg, m_dIntensity, m_dScratch, m_scratchSize) == 0

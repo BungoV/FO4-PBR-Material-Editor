@@ -323,6 +323,7 @@ bool readJsonMaterial(const QJsonObject& object, Kind kindHint, bool hasKindHint
     parsed.decalNoFade = jbool("bDecalNoFade");
     parsed.nonOccluder = jbool("bNonOccluder");
     parsed.refraction = jbool("bRefraction");
+    parsed.refractionFalloff = jbool("bRefractionFalloff");
     parsed.refractionPower = jfloat("fRefractionPower");
     parsed.environmentMapping = jbool("bEnvironmentMapping");
     parsed.environmentMappingMaskScale = jfloat("fEnvironmentMappingMaskScale", 1.0f);
@@ -395,6 +396,11 @@ bool readJsonMaterial(const QJsonObject& object, Kind kindHint, bool hasKindHint
         parsed.facegen = jbool("bFacegen");
         parsed.skinTint = jbool("bSkinTint");
         parsed.tessellate = jbool("bTessellate");
+        parsed.displacementTextureBias = jfloat("fDisplacementTextureBias", -0.5f);
+        parsed.displacementTextureScale = jfloat("fDisplacementTextureScale", 10.0f);
+        parsed.tessellationPnScale = jfloat("fTessellationPnScale", 1.0f);
+        parsed.tessellationBaseFactor = jfloat("fTessellationBaseFactor", 1.0f);
+        parsed.tessellationFadeDistance = jfloat("fTessellationFadeDistance");
         parsed.grayscaleToPaletteScale = jfloat("fGrayscaleToPaletteScale", 1.0f);
         parsed.skewSpecularAlpha = jbool("bSkewSpecularAlpha");
         parsed.terrain = jbool("bTerrain");
@@ -510,7 +516,8 @@ bool readFile(const QString& fileName, Material* material, QString* error)
         return false;
     }
     // The extension decides the kind for JSON materials; binary self-identifies.
-    const bool bgem = fileName.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive);
+    const bool bgem = fileName.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)
+        || fileName.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive);
     return readDetect(file.readAll(), bgem ? Kind::Bgem : Kind::Bgsm, true, material, error);
 }
 

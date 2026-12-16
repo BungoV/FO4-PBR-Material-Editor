@@ -4,6 +4,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSharedPointer>
 #include <QtEndian>
 
@@ -284,6 +286,12 @@ private:
     QHash<QString, int> m_lookup;
 };
 
+QMutex& cacheMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
 QHash<QString, QSharedPointer<Ba2Index>>& cache()
 {
     static QHash<QString, QSharedPointer<Ba2Index>> value;
@@ -293,11 +301,17 @@ QHash<QString, QSharedPointer<Ba2Index>>& cache()
 QSharedPointer<Ba2Index> indexFor(const QString& archivePath, QString* error)
 {
     const QString path = QFileInfo(archivePath).absoluteFilePath();
-    auto found = cache().value(path);
-    if (found && found->current()) return found;
+    {
+        QMutexLocker locker(&cacheMutex());
+        auto found = cache().value(path);
+        if (found && found->current()) return found;
+    }
     auto loaded = QSharedPointer<Ba2Index>::create();
     if (!loaded->load(path, error)) return {};
-    cache().insert(path, loaded);
+    {
+        QMutexLocker locker(&cacheMutex());
+        cache().insert(path, loaded);
+    }
     return loaded;
 }
 

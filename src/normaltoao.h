@@ -21,7 +21,6 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
-#include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -39,7 +38,6 @@
 #include <queue>
 #include <thread>
 #include <tuple>
-#include <unordered_map>
 #include <vector>
 
 #include "dragnumericedit.h"
@@ -471,10 +469,14 @@ inline BakedField bakeMeshAwareField(const QImage& normalImg, const PreviewMesh&
 
     for (int t = 0; t < nTris; ++t) {
         TriInfo& ti = tris[size_t(t)];
+        bool validTri = true;
         for (int k = 0; k < 3; ++k) {
-            ti.v[k] = int(mesh.indices[t * 3 + k]);
-            ti.wv[k] = weldedId[size_t(ti.v[k])];
+            const int idx = int(mesh.indices[t * 3 + k]);
+            if (idx < 0 || idx >= int(mesh.vertices.size())) { validTri = false; break; }
+            ti.v[k] = idx;
+            ti.wv[k] = weldedId[size_t(idx)];
         }
+        if (!validTri) continue;
         const QVector3D& p0 = mesh.vertices[ti.v[0]].position;
         const QVector3D& p1 = mesh.vertices[ti.v[1]].position;
         const QVector3D& p2 = mesh.vertices[ti.v[2]].position;
@@ -2010,7 +2012,6 @@ public:
         m_modeCombo = new QComboBox(ctrlWrap);
         m_modeCombo->addItems({tr("Specular AND Color"), tr("Specular OR Color"), tr("Specular Only"), tr("Color Only")});
         if (m_prevSpec.isNull()) m_modeCombo->setCurrentIndex(3);
-        else if (m_prevColor.isNull()) m_modeCombo->setCurrentIndex(2);
         else m_modeCombo->setCurrentIndex(2);
         form->addRow(tr("Mode"), m_modeCombo);
 

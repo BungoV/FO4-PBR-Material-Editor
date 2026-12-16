@@ -165,7 +165,7 @@ static_assert(sizeof(PtAtrousPushConstants) == 32, "PtAtrousPushConstants must m
 
 VkPreviewRenderer::VkPreviewRenderer()
 {
-    for (int i = 0; i < 13; ++i) m_slotKeys[i] = {-1, 0};
+    for (int i = 0; i < kSlotTextureCount; ++i) m_slotKeys[i] = {-1, 0};
 }
 
 VkPreviewRenderer::~VkPreviewRenderer()
@@ -367,7 +367,6 @@ bool VkPreviewRenderer::initialize(QString* error)
     m_bloomSsaoDescSets[0] = sets[7];
     m_bloomSsaoDescSets[1] = sets[8];
     m_ssaoDescSet = sets[9];
-    m_denoiseDescSet = sets[10];
     m_wireOverlayDescSet = sets[11];
 
     // Physical glare pyramid sets (same 4-binding layout as bloom)
@@ -1029,6 +1028,7 @@ bool VkPreviewRenderer::ensureRenderTargets(uint32_t width, uint32_t height, VkS
             || !ctx.createImage(width, height, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R32G32B32A32_SFLOAT,
                                 ptHdrUsage, 0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, m_ptDenoiseB))
             return false;
+        m_ptImagesInitialized = false;
         const VkDeviceSize hdrPlaneBytes = VkDeviceSize(width) * VkDeviceSize(height) * 4u * sizeof(float);
         if (!ctx.createBuffer(hdrPlaneBytes * 3u,
                               VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -1464,16 +1464,19 @@ void VkPreviewRenderer::setMesh(const PreviewMesh& mesh)
            | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
         : 0u;
     vkDeviceWaitIdle(ctx.device());
-    if (ctx.createBuffer(vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtExtra,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                         m_meshVbo, true)) {
-        std::memcpy(m_meshVbo.mapped, verts.data(), size_t(vbBytes));
+    const bool vboOk = ctx.createBuffer(vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtExtra,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        m_meshVbo, true);
+    const bool iboOk = vboOk && ctx.createBuffer(ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtExtra,
+                                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                                 m_meshIbo, true);
+    if (!vboOk || !iboOk) {
+        m_meshVertexCount = 0;
+        m_meshIndexCount = 0;
+        return;
     }
-    if (ctx.createBuffer(ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtExtra,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                         m_meshIbo, true)) {
-        std::memcpy(m_meshIbo.mapped, mesh.indices.constData(), size_t(ibBytes));
-    }
+    std::memcpy(m_meshVbo.mapped, verts.data(), size_t(vbBytes));
+    std::memcpy(m_meshIbo.mapped, mesh.indices.constData(), size_t(ibBytes));
     m_meshVertexCount = uint32_t(verts.size());
     m_meshIndexCount = uint32_t(mesh.indices.size());
     m_blasDirty = true;
@@ -1791,7 +1794,6 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         bindBloom(m_bloomSsaoDescSets[0], m_ssaoOut.view,  m_ssaoOut.view,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_bloomA.view);
         bindBloom(m_bloomSsaoDescSets[1], m_ssaoOut.view,  m_bloomA.view,       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_postOut.view);
         bindBloom(m_ssaoDescSet,      m_resolveColor.view, m_sceneDepth.view,   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, m_ssaoOut.view);
-        bindBloom(m_denoiseDescSet,   m_postOut.view,      m_postOut.view,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_ssaoOut.view);
         if (m_glareA[0].view) {
             constexpr VkImageLayout ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             bindBloom(m_glareDescSets[0], m_resolveColor.view, m_resolveColor.view, ro, m_glareA[0].view);
@@ -1893,7 +1895,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         cUbo.uEmissiveColorLum[0] = float(cd.emissiveColor.redF());
         cUbo.uEmissiveColorLum[1] = float(cd.emissiveColor.greenF());
         cUbo.uEmissiveColorLum[2] = float(cd.emissiveColor.blueF());
-        cUbo.uEmissiveColorLum[3] = cd.emissiveIntensity;
+        cUbo.uEmissiveColorLum[3] = cd.emissiveIntensity * (cd.overrideEmissiveMask ? cd.emissiveMask : 1.0f);
         cUbo.uCoatParams[0] = 0.0f; cUbo.uFilmFuzzWeights[0] = 0.0f; cUbo.uFilmFuzzWeights[1] = 0.0f; cUbo.uSubsurfaceColorW[3] = 0.0f;
         cUbo.uFlags0[0] = (cd.hasBase && !cd.overrideBaseColor) ? 1.0f : 0.0f;
         cUbo.uFlags0[1] = (cd.hasNormal && !cd.overrideNormal) ? 1.0f : 0.0f;
@@ -1911,7 +1913,8 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         cUbo.uStateCoatColor[3] = 0.0f; cUbo.uStateParams[1] = 0.0f; cUbo.uStateParams[2] = 0.0f; cUbo.uStateParams[3] = 0.0f;
         cUbo.uStateGlowColor[3] = 0.0f;
         cUbo.uSubsurfaceBaseShape[0] = 0.0f;
-        cUbo.uSubsurfaceBaseShape[3] = (cd.hasBase && !cd.overrideOpacity) ? 4.0f : 0.0f;
+        cUbo.uSubsurfaceBaseShape[3] = ((cd.hasBase && !cd.overrideOpacity) ? 4.0f : 0.0f)
+            + ((cd.hasEmissive && !cd.overrideEmissiveMask) ? 8.0f : 0.0f);
         cUbo.uCustomEffects0[0] = 0.0f; cUbo.uCustomEffects0[1] = 0.0f; cUbo.uCustomEffects0[3] = 0.0f;
         cUbo.uCustomEffects1[0] = 0.0f; cUbo.uCustomEffects1[1] = 0.0f; cUbo.uCustomEffects1[3] = 0.0f;
         cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
@@ -1945,9 +1948,17 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
             if (params.submeshDraws.isEmpty()) {
                 vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
             } else {
+                VkDescriptorSet boundDs = m_meshDescSet;
                 for (const auto& sd : params.submeshDraws) {
-                    if (sd.indexCount > 0)
-                        vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                    if (sd.indexCount == 0) continue;
+                    VkDescriptorSet wantDs = (sd.companionIndex >= 0 && sd.companionIndex < m_companionSlots.size()
+                                              && m_companionSlots[sd.companionIndex].active && m_companionSlots[sd.companionIndex].descSet)
+                        ? m_companionSlots[sd.companionIndex].descSet : m_meshDescSet;
+                    if (wantDs != boundDs) {
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &wantDs, 0, nullptr);
+                        boundDs = wantDs;
+                    }
+                    vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
                 }
             }
             vkCmdEndRenderPass(cmd);
@@ -1977,9 +1988,17 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 if (params.submeshDraws.isEmpty()) {
                     vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
                 } else {
+                    VkDescriptorSet boundDs = m_meshDescSet;
                     for (const auto& sd : params.submeshDraws) {
-                        if (sd.indexCount > 0)
-                            vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                        if (sd.indexCount == 0) continue;
+                        VkDescriptorSet wantDs = (sd.companionIndex >= 0 && sd.companionIndex < m_companionSlots.size()
+                                                  && m_companionSlots[sd.companionIndex].active && m_companionSlots[sd.companionIndex].descSet)
+                            ? m_companionSlots[sd.companionIndex].descSet : m_meshDescSet;
+                        if (wantDs != boundDs) {
+                            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &wantDs, 0, nullptr);
+                            boundDs = wantDs;
+                        }
+                        vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
                     }
                 }
             }
@@ -2078,9 +2097,17 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 if (params.submeshDraws.isEmpty()) {
                     vkCmdDrawIndexed(cmd, m_meshIndexCount, 1, 0, 0, 0);
                 } else {
+                    VkDescriptorSet boundDs = m_meshDescSet;
                     for (const auto& sd : params.submeshDraws) {
-                        if (sd.indexCount > 0)
-                            vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
+                        if (sd.indexCount == 0) continue;
+                        VkDescriptorSet wantDs = (sd.companionIndex >= 0 && sd.companionIndex < m_companionSlots.size()
+                                                  && m_companionSlots[sd.companionIndex].active && m_companionSlots[sd.companionIndex].descSet)
+                            ? m_companionSlots[sd.companionIndex].descSet : m_meshDescSet;
+                        if (wantDs != boundDs) {
+                            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &wantDs, 0, nullptr);
+                            boundDs = wantDs;
+                        }
+                        vkCmdDrawIndexed(cmd, sd.indexCount, 1, sd.firstIndex, 0, 0);
                     }
                 }
             }
@@ -2602,94 +2629,6 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     ubo.uViewportSize[1] = float(m_rtHeight);
     std::memcpy(m_uniformBuffer.mapped, &ubo, sizeof(ubo));
 
-    if (params.wireframeOverlay && !params.wireframe && m_wireOverlayUbo.mapped) {
-        VkPbrFrameUniforms wUbo = ubo;
-        wUbo.uPreviewExtra[1] = 1.0f;
-        std::memcpy(m_wireOverlayUbo.mapped, &wUbo, sizeof(wUbo));
-    }
-
-    if (params.drawGround) {
-        VkPbrFrameUniforms gUbo = ubo;
-        copyMat4(gUbo.uModel, QMatrix4x4());
-        gUbo.uBaseColorWeight[0] = float(params.groundColor.redF()); gUbo.uBaseColorWeight[1] = float(params.groundColor.greenF()); gUbo.uBaseColorWeight[2] = float(params.groundColor.blueF()); gUbo.uBaseColorWeight[3] = 1.0f;
-        gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
-        gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
-        gUbo.uSpecColorIor[0] = 1.0f;     gUbo.uSpecColorIor[1] = 1.0f;     gUbo.uSpecColorIor[2] = 1.0f;      gUbo.uSpecColorIor[3] = 1.5f;
-        gUbo.uEmissiveColorLum[0] = 0.0f; gUbo.uEmissiveColorLum[1] = 0.0f; gUbo.uEmissiveColorLum[2] = 0.0f; gUbo.uEmissiveColorLum[3] = 0.0f;
-        gUbo.uCoatParams[0] = 0.0f;       gUbo.uFilmFuzzWeights[0] = 0.0f;  gUbo.uFilmFuzzWeights[1] = 0.0f;   gUbo.uSubsurfaceColorW[3] = 0.0f;
-        gUbo.uFlags0[0] = 0.0f; gUbo.uFlags0[1] = 0.0f; gUbo.uFlags0[2] = 0.0f; gUbo.uFlags0[3] = 0.0f;
-        gUbo.uFlags1[0] = 0.0f; gUbo.uFlags1[1] = 0.0f; gUbo.uFlags1[2] = 0.0f;
-        gUbo.uViewportSize[3] = 0.0f;
-        gUbo.uParallaxParams[0] = 0.0f; gUbo.uParallaxParams[3] = 0.0f;
-        gUbo.uRmaosMapMask[0] = 0.0f; gUbo.uRmaosMapMask[1] = 0.0f; gUbo.uRmaosMapMask[2] = 0.0f; gUbo.uRmaosMapMask[3] = 0.0f;
-        gUbo.uStateTint[0] = 1.0f; gUbo.uStateTint[1] = 1.0f; gUbo.uStateTint[2] = 1.0f; gUbo.uStateTint[3] = 0.0f;
-        gUbo.uStateCoatColor[0] = 1.0f; gUbo.uStateCoatColor[1] = 1.0f; gUbo.uStateCoatColor[2] = 1.0f; gUbo.uStateCoatColor[3] = 0.0f;
-        gUbo.uStateParams[0] = 0.5f; gUbo.uStateParams[1] = 0.0f; gUbo.uStateParams[2] = 0.0f; gUbo.uStateParams[3] = 0.0f;
-        gUbo.uStateGlowColor[0] = 0.0f; gUbo.uStateGlowColor[1] = 0.0f; gUbo.uStateGlowColor[2] = 0.0f; gUbo.uStateGlowColor[3] = 0.0f;
-        gUbo.uSubsurfaceBaseShape[0] = 0.0f; gUbo.uSubsurfaceBaseShape[1] = 1.0f; gUbo.uSubsurfaceBaseShape[2] = 1.0f; gUbo.uSubsurfaceBaseShape[3] = 0.0f;
-        gUbo.uCustomEffects0[0] = 0.0f; gUbo.uCustomEffects0[1] = 0.0f; gUbo.uCustomEffects0[2] = 0.25f; gUbo.uCustomEffects0[3] = 0.0f;
-        gUbo.uCustomEffects1[0] = 0.0f; gUbo.uCustomEffects1[1] = 0.0f; gUbo.uCustomEffects1[2] = 2.0f; gUbo.uCustomEffects1[3] = 0.0f;
-        gUbo.uTintColorR[3] = 0.0f; gUbo.uTintColorG[3] = 0.0f; gUbo.uTintColorB[3] = 0.0f; gUbo.uTintColorA[3] = 0.0f;
-        gUbo.uDetailBentParams[0] = 0.0f; gUbo.uDetailBentParams[1] = 1.0f; gUbo.uDetailBentParams[2] = 0.0f; gUbo.uDetailBentParams[3] = 0.0f;
-        gUbo.uSubsurfaceExtra[0] = 1.0f; gUbo.uSubsurfaceExtra[1] = 0.0f; gUbo.uSubsurfaceExtra[2] = 0.0f; gUbo.uSubsurfaceExtra[3] = 0.0f;
-        gUbo.uUvTransform[0] = 1.0f; gUbo.uUvTransform[1] = 1.0f; gUbo.uUvTransform[2] = 0.0f; gUbo.uUvTransform[3] = 0.0f;
-        gUbo.uUvAnimExtra[0] = 0.0f; gUbo.uUvAnimExtra[1] = 0.0f; gUbo.uUvAnimExtra[2] = 1.0f; gUbo.uUvAnimExtra[3] = 1.0f;
-        std::memcpy(m_groundUbo.mapped, &gUbo, sizeof(gUbo));
-    }
-
-    for (auto& cs : m_companionSlots) {
-        if (!cs.active || !cs.ubo.mapped) continue;
-        const auto& cd = cs.data;
-        VkPbrFrameUniforms cUbo = ubo;
-        cUbo.uBaseColorWeight[0] = float(cd.baseFallback.redF());
-        cUbo.uBaseColorWeight[1] = float(cd.baseFallback.greenF());
-        cUbo.uBaseColorWeight[2] = float(cd.baseFallback.blueF());
-        cUbo.uBaseColorWeight[3] = cd.colorScale;
-        cUbo.uBaseTintOpacity[0] = cd.tint.x();
-        cUbo.uBaseTintOpacity[1] = cd.tint.y();
-        cUbo.uBaseTintOpacity[2] = cd.tint.z();
-        cUbo.uBaseTintOpacity[3] = cd.opacity * cd.globalOpacity;
-        cUbo.uRmaosFallback[0] = cd.roughness;
-        cUbo.uRmaosFallback[1] = cd.metallic;
-        cUbo.uRmaosFallback[2] = cd.ao;
-        cUbo.uRmaosFallback[3] = cd.specularWeight;
-        cUbo.uSpecColorIor[0] = cd.specularColor.x(); cUbo.uSpecColorIor[1] = cd.specularColor.y(); cUbo.uSpecColorIor[2] = cd.specularColor.z(); cUbo.uSpecColorIor[3] = 1.5f;
-        if (cs.envCube.view) {
-            cUbo.uEnvParams[1] = cs.envCubeMaxMip;
-        }
-        cUbo.uKeyColor[3] *= cd.iblIntensity;
-        cUbo.uEmissiveColorLum[0] = float(cd.emissiveColor.redF());
-        cUbo.uEmissiveColorLum[1] = float(cd.emissiveColor.greenF());
-        cUbo.uEmissiveColorLum[2] = float(cd.emissiveColor.blueF());
-        cUbo.uEmissiveColorLum[3] = cd.emissiveIntensity;
-        cUbo.uCoatParams[0] = 0.0f; cUbo.uFilmFuzzWeights[0] = 0.0f; cUbo.uFilmFuzzWeights[1] = 0.0f; cUbo.uSubsurfaceColorW[3] = 0.0f;
-        cUbo.uFlags0[0] = (cd.hasBase && !cd.overrideBaseColor) ? 1.0f : 0.0f;
-        cUbo.uFlags0[1] = (cd.hasNormal && !cd.overrideNormal) ? 1.0f : 0.0f;
-        cUbo.uFlags0[2] = cd.hasRmaos ? 1.0f : 0.0f;
-        cUbo.uFlags0[3] = (cd.hasEmissive && !cd.overrideEmissiveColor) ? 1.0f : 0.0f;
-        cUbo.uSubsurfaceParams[3] = cd.normalStrength;
-        cUbo.uViewportSize[2] = cd.alphaThreshold;
-        cUbo.uViewportSize[3] = float(cd.compositionMode);
-        cUbo.uParallaxParams[0] = 0.0f; cUbo.uParallaxParams[3] = 0.0f;
-        cUbo.uRmaosMapMask[0] = cd.useRoughness ? 1.0f : 0.0f;
-        cUbo.uRmaosMapMask[1] = cd.useMetallic ? 1.0f : 0.0f;
-        cUbo.uRmaosMapMask[2] = cd.useAo ? 1.0f : 0.0f;
-        cUbo.uRmaosMapMask[3] = cd.useSpecularWeight ? 1.0f : 0.0f;
-        cUbo.uStateTint[0] = 1.0f; cUbo.uStateTint[1] = 1.0f; cUbo.uStateTint[2] = 1.0f; cUbo.uStateTint[3] = 0.0f;
-        cUbo.uStateCoatColor[3] = 0.0f; cUbo.uStateParams[1] = 0.0f; cUbo.uStateParams[2] = 0.0f; cUbo.uStateParams[3] = 0.0f;
-        cUbo.uStateGlowColor[3] = 0.0f;
-        cUbo.uSubsurfaceBaseShape[0] = 0.0f;
-        cUbo.uSubsurfaceBaseShape[3] = (cd.hasBase && !cd.overrideOpacity) ? 4.0f : 0.0f;
-        cUbo.uCustomEffects0[0] = 0.0f; cUbo.uCustomEffects0[1] = 0.0f; cUbo.uCustomEffects0[3] = 0.0f;
-        cUbo.uCustomEffects1[0] = 0.0f; cUbo.uCustomEffects1[1] = 0.0f; cUbo.uCustomEffects1[3] = 0.0f;
-        cUbo.uTintColorR[3] = 0.0f; cUbo.uTintColorG[3] = 0.0f; cUbo.uTintColorB[3] = 0.0f; cUbo.uTintColorA[3] = 0.0f;
-        cUbo.uDetailBentParams[0] = 0.0f; cUbo.uDetailBentParams[2] = 0.0f; cUbo.uDetailBentParams[3] = 0.0f;
-        cUbo.uSubsurfaceExtra[0] = 1.0f; cUbo.uSubsurfaceExtra[1] = 0.0f; cUbo.uSubsurfaceExtra[2] = 0.0f; cUbo.uSubsurfaceExtra[3] = 0.0f;
-        cUbo.uUvTransform[0] = cd.uvTransform.x(); cUbo.uUvTransform[1] = cd.uvTransform.y(); cUbo.uUvTransform[2] = cd.uvTransform.z(); cUbo.uUvTransform[3] = cd.uvTransform.w();
-        cUbo.uUvAnimExtra[0] = cd.uvRotation * 0.01745329252f; cUbo.uUvAnimExtra[1] = 0.0f; cUbo.uUvAnimExtra[2] = 1.0f; cUbo.uUvAnimExtra[3] = 1.0f;
-        std::memcpy(cs.ubo.mapped, &cUbo, sizeof(cUbo));
-    }
-
     const int batchCount = std::clamp(batchSamples, 1, 64);
     const int endSample = std::max(0, sampleIndex) + batchCount;
 
@@ -2719,8 +2658,9 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
     const float exposure = ubo.uCameraPos[3];
 
     // Step 1: Run the batched Ray Query path tracing dispatches (+ optional Vulkan A-Trous or HDR readback for OptiX)
+    const bool needPtInit = !m_ptImagesInitialized || sampleIndex <= 0;
     const bool ok = ctx.executeImmediate([&](VkCommandBuffer cmd) {
-        if (sampleIndex <= 0) {
+        if (needPtInit) {
             VkContext::transitionImageLayout(cmd, m_ptAccum.image,  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
             VkContext::transitionImageLayout(cmd, m_ptAlbedo.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
             VkContext::transitionImageLayout(cmd, m_ptNormal.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -2908,15 +2848,27 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
             if (!tmOk) return {};
         } else {
             // Seamless fallback: read back the raw m_postOut already written by pathtrace_rq
-            ctx.executeImmediate([&](VkCommandBuffer cmd) {
+            const bool fbOk = ctx.executeImmediate([&](VkCommandBuffer cmd) {
                 VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
                 VkBufferImageCopy dn{};
                 dn.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 dn.imageExtent = {m_rtWidth, m_rtHeight, 1};
                 vkCmdCopyImageToBuffer(cmd, m_postOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readbackStaging.buffer, 1, &dn);
+
+                VkBufferMemoryBarrier hb{};
+                hb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                hb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                hb.buffer = m_readbackStaging.buffer;
+                hb.size = VK_WHOLE_SIZE;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &hb, 0, nullptr);
             });
+            if (!fbOk) return {};
         }
     }
+    m_ptImagesInitialized = true;
 
     QImage out(int(m_rtWidth), int(m_rtHeight), QImage::Format_RGBA8888);
     const uchar* src = static_cast<const uchar*>(m_readbackStaging.mapped);

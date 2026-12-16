@@ -4,7 +4,6 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QStyleOptionSpinBox>
 
 DragNumericEdit::DragNumericEdit(QWidget* parent)
     : QDoubleSpinBox(parent)

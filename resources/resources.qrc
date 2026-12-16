@@ -1,7 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file>style.qss</file>
-        <file>check.svg</file>
         <file>check.xpm</file>
         <file>chevron_down.xpm</file>
         <file>chevron_down_disabled.xpm</file>

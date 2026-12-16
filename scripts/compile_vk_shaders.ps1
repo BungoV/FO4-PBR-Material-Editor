@@ -25,7 +25,8 @@ $shaders = @(
     @{ File = "pbr_mesh.hlsl";      Entry = "PSMain"; Profile = "ps_6_0"; Out = "pbr_mesh.frag.spv" },
     @{ File = "post_bloom.hlsl";    Entry = "CSMain"; Profile = "cs_6_0"; Out = "post_bloom.comp.spv" },
     @{ File = "glare.hlsl";         Entry = "CSMain"; Profile = "cs_6_0"; Out = "glare.comp.spv" },
-    @{ File = "pathtrace_rq.hlsl";  Entry = "CSMain"; Profile = "cs_6_5"; Out = "pathtrace_rq.comp.spv" }
+    @{ File = "pathtrace_rq.hlsl";  Entry = "CSMain"; Profile = "cs_6_5"; Out = "pathtrace_rq.comp.spv" },
+    @{ File = "pt_atrous.hlsl";     Entry = "CSMain"; Profile = "cs_6_0"; Out = "pt_atrous.comp.spv" }
 )
 
 foreach ($s in $shaders) {

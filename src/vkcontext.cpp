@@ -247,17 +247,20 @@ bool VkContext::initialize(QString* error)
     devInfo.ppEnabledExtensionNames = enabledExtensions.empty() ? nullptr : enabledExtensions.data();
     devInfo.pEnabledFeatures = &enabledFeatures;
 
+    bool extMemEnabled = hasExtMemWin32;
     res = vkCreateDevice(m_physicalDevice, &devInfo, nullptr, &m_device);
     if (res != VK_SUCCESS && canEnableRayQuery) {
         // Fallback without RT extensions if driver rejects RT features
         devInfo.pNext = nullptr;
         devInfo.enabledExtensionCount = 0;
         devInfo.ppEnabledExtensionNames = nullptr;
+        extMemEnabled = false;
         res = vkCreateDevice(m_physicalDevice, &devInfo, nullptr, &m_device);
     }
     if (res != VK_SUCCESS) {
         m_lastError = QStringLiteral("vkCreateDevice failed (%1)").arg(int(res));
         if (error) *error = m_lastError;
+        shutdown();
         return false;
     }
     vkGetDeviceQueue(m_device, m_graphicsQueueFamily, 0, &m_graphicsQueue);
@@ -281,10 +284,12 @@ bool VkContext::initialize(QString* error)
         m_supportsRayQuery = false;
     }
 #ifdef Q_OS_WIN
-    if (hasExtMemWin32 && m_device) {
+    if (extMemEnabled && m_device) {
         m_pfnGetMemoryWin32Handle = reinterpret_cast<void*>(vkGetDeviceProcAddr(m_device, "vkGetMemoryWin32HandleKHR"));
         m_supportsExternalMemoryWin32 = (m_pfnGetMemoryWin32Handle != nullptr);
     }
+#else
+    (void)extMemEnabled;
 #endif
 
     VkCommandPoolCreateInfo poolInfo{};
@@ -295,6 +300,7 @@ bool VkContext::initialize(QString* error)
     if (res != VK_SUCCESS) {
         m_lastError = QStringLiteral("vkCreateCommandPool failed (%1)").arg(int(res));
         if (error) *error = m_lastError;
+        shutdown();
         return false;
     }
 
@@ -365,13 +371,9 @@ bool VkContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemo
         return false;
     }
 
-    VkMemoryAllocateFlagsInfo allocFlags{};
-    allocFlags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    allocFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-
     VkMemoryAllocateInfo alloc{};
     alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc.pNext = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) ? &allocFlags : nullptr;
+    alloc.pNext = nullptr;
     alloc.allocationSize = req.size;
     alloc.memoryTypeIndex = memType;
     if (vkAllocateMemory(m_device, &alloc, nullptr, &out.memory) != VK_SUCCESS) {
@@ -513,13 +515,9 @@ bool VkContext::createImage(uint32_t width, uint32_t height, uint32_t mipLevels,
         return false;
     }
 
-    VkMemoryAllocateFlagsInfo allocFlags{};
-    allocFlags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    allocFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-
     VkMemoryAllocateInfo alloc{};
     alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc.pNext = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) ? &allocFlags : nullptr;
+    alloc.pNext = nullptr;
     alloc.allocationSize = req.size;
     alloc.memoryTypeIndex = memType;
     if (vkAllocateMemory(m_device, &alloc, nullptr, &out.memory) != VK_SUCCESS) {
@@ -729,8 +727,11 @@ bool VkContext::uploadCubemap(const QVector<QImage>& faces, bool generateMips, b
     for (int f = 0; f < 6; ++f) {
         uchar* dstBase = static_cast<uchar*>(staging.mapped) + VkDeviceSize(f) * faceBytes;
         if (hdr) {
-            const QImage src = faces[f].format() == QImage::Format_RGBA32FPx4
-                ? faces[f] : faces[f].convertToFormat(QImage::Format_RGBA32FPx4);
+            QImage face = faces[f];
+            if (face.width() != int(size) || face.height() != int(size))
+                face = face.scaled(int(size), int(size));
+            const QImage src = face.format() == QImage::Format_RGBA32FPx4
+                ? face : face.convertToFormat(QImage::Format_RGBA32FPx4);
             for (uint32_t y = 0; y < size; ++y) {
                 const float* line = reinterpret_cast<const float*>(src.constScanLine(int(y)));
                 qfloat16* dst = reinterpret_cast<qfloat16*>(dstBase + VkDeviceSize(y) * size * 8u);

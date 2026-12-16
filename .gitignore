@@ -7,15 +7,22 @@ publish/
 tests/debug/
 tests/release/
 tests/build/
+cli/debug/
+cli/release/
+cli/build/
 
 # qmake artifacts
 Makefile
 Makefile.*
 tests/Makefile
 tests/Makefile.*
+cli/Makefile
+cli/Makefile.*
 .qmake.stash
 tests/.qmake.stash
+cli/.qmake.stash
 object_script.*
+*_resource.rc
 
 # Compiler intermediates
 *.o

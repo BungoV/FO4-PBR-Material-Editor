@@ -61,11 +61,12 @@ ProximityScrollBarController::ProximityScrollBarController(QApplication* app)
     : QObject(app)
 {
     s_instance = this;
-    app->setStyle(new AbsoluteSliderStyle(app->style()));
     m_timer.setInterval(16);
     connect(&m_timer, &QTimer::timeout, this, &ProximityScrollBarController::tick);
-    if (app)
+    if (app) {
+        app->setStyle(new AbsoluteSliderStyle(app->style()));
         app->installEventFilter(this);
+    }
 }
 
 ProximityScrollBarController::~ProximityScrollBarController()

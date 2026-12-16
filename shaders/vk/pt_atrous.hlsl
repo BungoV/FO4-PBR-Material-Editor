@@ -49,7 +49,6 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float3 safeAlb = max(alb.rgb, float3(0.03, 0.03, 0.03));
         float3 cDemod = c / safeAlb;
 
-        float3 nMin = float3(1e9, 1e9, 1e9);
         float3 nSum = float3(0.0, 0.0, 0.0);
         float3 max1 = float3(0.0, 0.0, 0.0);
         float3 max2 = float3(0.0, 0.0, 0.0);
@@ -66,7 +65,6 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 if (qAlb.a <= 0.5) continue;
                 float3 qDemod = uBeautyIn.Load(int3(q, 0)).rgb / max(qAlb.rgb, float3(0.03, 0.03, 0.03));
                 float qL = luminance(qDemod);
-                nMin = min(nMin, qDemod);
                 nSum += qDemod;
                 if (qL > max1L) {
                     max2L = max1L; max2 = max1;

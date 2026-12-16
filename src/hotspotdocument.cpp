@@ -52,8 +52,8 @@ HotspotDocument HotspotDocument::fromJson(const QJsonObject& obj)
         HotspotRect r;
         r.name = o.value(QStringLiteral("name")).toString(QStringLiteral("rect"));
         r.tag = o.value(QStringLiteral("tag")).toString();
-        r.x = std::clamp(o.value(QStringLiteral("x")).toDouble(0.0), 0.0, 1.0);
-        r.y = std::clamp(o.value(QStringLiteral("y")).toDouble(0.0), 0.0, 1.0);
+        r.x = std::clamp(o.value(QStringLiteral("x")).toDouble(0.0), 0.0, 0.999);
+        r.y = std::clamp(o.value(QStringLiteral("y")).toDouble(0.0), 0.0, 0.999);
         r.w = std::clamp(o.value(QStringLiteral("w")).toDouble(0.25), 0.001, 1.0 - r.x);
         r.h = std::clamp(o.value(QStringLiteral("h")).toDouble(0.25), 0.001, 1.0 - r.y);
         r.tileU = o.value(QStringLiteral("tileU")).toBool(false);

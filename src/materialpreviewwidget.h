@@ -290,7 +290,7 @@ private:
         float iblIntensity = 1, environmentYaw = 0, diffuseScale = 1, specularScale = 1;
         QString error;
     };
-    CompanionMaterial makeCompanionMaterial(const QString& pbrmPath) const;
+    static CompanionMaterial makeCompanionMaterial(const QString& pbrmPath, const QString& defaultTextureRoot);
 
     QMatrix4x4 viewMatrix() const;
     QMatrix4x4 projectionMatrix() const;

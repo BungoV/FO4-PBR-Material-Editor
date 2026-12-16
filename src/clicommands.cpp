@@ -221,9 +221,8 @@ int runMigrate(const QStringList& args)
             findings.append({file, true, error});
             continue;
         }
-        const QByteArray current = rawPayload(file);
-        const QByteArray next = QJsonDocument(document.toJson()).toJson(QJsonDocument::Compact);
-        if (current == next) continue;
+        const QJsonDocument curDoc = QJsonDocument::fromJson(rawPayload(file));
+        if (curDoc.isObject() && curDoc.object() == document.toJson()) continue;
         if (!dryRun && !document.save(file, &error)) {
             findings.append({file, true, QStringLiteral("save failed: ") + error});
             continue;
@@ -1004,7 +1003,7 @@ int runCompile(const QStringList& args)
         return 1;
     }
     if (textureRoot.isEmpty())
-        textureRoot = QSettings().value(QStringLiteral("Paths/textureRoot")).toString();
+        textureRoot = effectiveTextureRoot({});
 
     const QFileInfo fi(inputPath);
     TexturePacker::PackOptions opts;
@@ -1019,6 +1018,7 @@ int runCompile(const QStringList& args)
     opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
     opts.foldConstantChannels = target.foldConstantChannels;
     opts.toksvigRoughnessMips = target.toksvigRoughnessMips;
+    opts.grayscaleChromaThreshold = target.grayscaleChromaThreshold;
     opts.previousOutputHashes = target.lastOutputHashes;
 
     qint64 beforeBytes = 0;
@@ -1084,7 +1084,7 @@ int runDecompile(const QStringList& args)
         return 2;
     }
     if (textureRoot.isEmpty())
-        textureRoot = QSettings().value(QStringLiteral("Paths/textureRoot")).toString();
+        textureRoot = effectiveTextureRoot({});
     Pbr::MaterialDocument doc;
     QString err;
     if (!doc.load(pos.at(0), &err)) {
@@ -1189,7 +1189,6 @@ int runDecompileMod(const QStringList& args)
                 if (swapKey.isEmpty()) {
                     st.path = dstPng;
                 } else {
-                    st.path.clear();
                     st.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), dstPng}, {QStringLiteral("channel"), QStringLiteral("R")}});
                 }
                 unpackedDoc.setTextureSlot(QStringLiteral("UV0"), slotKey, st);
@@ -1354,6 +1353,7 @@ QString helpText()
         "                      (--list shapes; --shape/--material pick receivers; alpha cards cut out)\n"
         "  compile             auto-pack a .pbrmsrc or .pbrm into optimal BC4/BC5/BC7 .dds + v7 .pbrm\n"
         "  decompile           unpack a .pbrm's active channels to lossless PNGs + a .pbrmsrc authoring file\n"
+        "  decompile-mod       unpack an entire mod folder of .pbrm materials into lossless PNGs + .pbrmsrc\n"
         "  mcp                 start the Model Context Protocol (MCP) JSON-RPC 2.0 stdio server\n"
         "\n"
         "common options: --json (machine-readable reports), --dry-run (report only),\n"

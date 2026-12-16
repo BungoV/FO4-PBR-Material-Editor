@@ -211,7 +211,6 @@ void TextureBrowserDialog::updatePreview(QTreeWidgetItem* item)
         return;
     }
     const auto& resource = m_resources[index];
-    QString error;
     const QImage image = TextureCache::image(resource.path, m_textureRoot);
     const auto diagnostics = TextureImage::inspect(resource.path, m_textureRoot);
     if (!image.isNull()) {
@@ -219,7 +218,7 @@ void TextureBrowserDialog::updatePreview(QTreeWidgetItem* item)
         m_preview->setPixmap(pixmap);
     } else {
         m_preview->setPixmap({});
-        m_preview->setText(tr("Preview unavailable\n%1").arg(error));
+        m_preview->setText(tr("Preview unavailable"));
     }
     m_details->setText(tr("%1\nSource: %2 (%3)\n%4")
         .arg(resource.path, resource.source, resource.archived ? tr("BA2 archive") : tr("loose file"), diagnostics.summary()));
