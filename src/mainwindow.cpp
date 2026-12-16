@@ -1803,12 +1803,12 @@ void MainWindow::buildWindow()
     auto* pagesTabPane = new QFrame(pagesPanel);
     pagesTabPane->setObjectName(QStringLiteral("PagesTabPane"));
     auto* pagesLayout = new QVBoxLayout(pagesTabPane);
-    pagesLayout->setContentsMargins(4, 4, 4, 4);
+    pagesLayout->setContentsMargins(6, 6, 6, 6);
     pagesLayout->setSpacing(6);
 
     m_pbrSearchHost = new QWidget(pagesTabPane);
     auto* pbrSearchLay = new QHBoxLayout(m_pbrSearchHost);
-    pbrSearchLay->setContentsMargins(5, 5, 5, 0);
+    pbrSearchLay->setContentsMargins(0, 0, 0, 0);
     pbrSearchLay->setSpacing(0);
     m_search->setParent(m_pbrSearchHost);
     pbrSearchLay->addWidget(m_search, 1);

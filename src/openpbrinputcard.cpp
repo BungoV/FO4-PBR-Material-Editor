@@ -352,7 +352,7 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
     m_expanded = m_enabled && (!m_path.isEmpty() || spec.defaultExpanded);
 
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(6, 4, 6, 4);
+    outer->setContentsMargins(6, 3, 6, 3);
     outer->setSpacing(6);
 
     // Header row
