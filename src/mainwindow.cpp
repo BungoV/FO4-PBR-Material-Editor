@@ -1774,74 +1774,108 @@ void MainWindow::buildWindow()
             m_overlay->setStyleSheet(QStringLiteral(
                 "QFrame { background: rgba(51, 77, 128, 72); border: 2px solid #5c92e6; border-radius: 5px; }"));
             m_overlay->hide();
+            if (qApp) qApp->installEventFilter(this);
+        }
+        ~PanelReorderFilter() override {
+            cancelDrag();
+            if (qApp) qApp->removeEventFilter(this);
         }
         void registerHandle(QWidget* handle, QWidget* panel, bool isInspector = false, bool emptySpaceOnly = false) {
             if (!handle || !panel) return;
             m_handles.append({handle, panel, isInspector, emptySpaceOnly});
-            handle->installEventFilter(this);
         }
     protected:
+        void cancelDrag() {
+            const bool wasDragging = m_dragging;
+            m_pressing = false;
+            m_dragging = false;
+            m_dragHandleIdx = -1;
+            if (m_overlay) m_overlay->hide();
+            if (wasDragging) QApplication::restoreOverrideCursor();
+        }
         bool eventFilter(QObject* obj, QEvent* ev) override {
+            // Once a press began on a registered handle, track move/release/cancel globally via qApp
+            // so child widgets, tooltips, or QLabel grab quirks can never drop the drag.
+            if (m_pressing && m_dragHandleIdx >= 0 && m_dragHandleIdx < m_handles.size()) {
+                if (ev->type() == QEvent::MouseMove) {
+                    const auto& dh = m_handles[m_dragHandleIdx];
+                    auto* me = static_cast<QMouseEvent*>(ev);
+                    if (!(me->buttons() & Qt::LeftButton)) {
+                        cancelDrag();
+                        return false;
+                    }
+                    const QPoint gp = me->globalPosition().toPoint();
+                    const QPoint delta = gp - m_pressGlobal;
+                    const bool thresholdMet = m_fromTab
+                        ? (std::abs(delta.y()) >= 18)
+                        : (delta.manhattanLength() >= 10);
+                    if (!m_dragging && thresholdMet) {
+                        m_dragging = true;
+                        QApplication::setOverrideCursor(Qt::ClosedHandCursor);
+                    }
+                    if (m_dragging) {
+                        updateDropPreview(gp, dh.panel, dh.isInspector);
+                        return true;
+                    }
+                    return false;
+                }
+                if (ev->type() == QEvent::MouseButtonRelease) {
+                    const auto& dh = m_handles[m_dragHandleIdx];
+                    const bool wasDragging = m_dragging;
+                    m_pressing = false;
+                    m_dragging = false;
+                    m_dragHandleIdx = -1;
+                    m_overlay->hide();
+                    if (wasDragging) {
+                        QApplication::restoreOverrideCursor();
+                        commitDrop(static_cast<QMouseEvent*>(ev)->globalPosition().toPoint(), dh.panel, dh.isInspector);
+                        return true;
+                    }
+                    return false;
+                }
+                if (ev->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(ev)->key() == Qt::Key_Escape) {
+                    cancelDrag();
+                    return true;
+                }
+                if (ev->type() == QEvent::ApplicationDeactivate) {
+                    cancelDrag();
+                    return false;
+                }
+            }
+
+            if (ev->type() != QEvent::MouseButtonPress) return QObject::eventFilter(obj, ev);
+            if (m_pressing) return false;
             int hIdx = -1;
             for (int i = 0; i < m_handles.size(); ++i)
                 if (m_handles[i].handle == obj) { hIdx = i; break; }
             if (hIdx < 0) return QObject::eventFilter(obj, ev);
             const auto& h = m_handles[hIdx];
 
-            if (ev->type() == QEvent::MouseButtonPress) {
-                auto* me = static_cast<QMouseEvent*>(ev);
-                if (me->button() != Qt::LeftButton) return false;
-                bool onTabOrBtn = false;
-                if (h.emptySpaceOnly) {
-                    if (auto* tw = qobject_cast<QTabWidget*>(h.handle)) {
-                        QTabBar* tb = tw->tabBar();
-                        const QPoint pt = me->position().toPoint();
-                        if (!tb || pt.y() > tb->height() + 6) return false;
-                        onTabOrBtn = (tb->tabAt(tb->mapFrom(tw, pt)) >= 0);
-                    } else if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
-                        onTabOrBtn = (tb->tabAt(me->position().toPoint()) >= 0);
-                    } else if (QWidget* ch = h.handle->childAt(me->position().toPoint())) {
-                        onTabOrBtn = (qobject_cast<QAbstractButton*>(ch) != nullptr);
-                    }
+            auto* me = static_cast<QMouseEvent*>(ev);
+            if (me->button() != Qt::LeftButton) return false;
+            bool onTabOrBtn = false;
+            if (h.emptySpaceOnly) {
+                if (auto* tw = qobject_cast<QTabWidget*>(h.handle)) {
+                    QTabBar* tb = tw->tabBar();
+                    const QPoint pt = me->position().toPoint();
+                    if (!tb || pt.y() > tb->height() + 6) return false;
+                    onTabOrBtn = (tb->tabAt(tb->mapFrom(tw, pt)) >= 0);
+                } else if (auto* tb = qobject_cast<QTabBar*>(h.handle)) {
+                    onTabOrBtn = (tb->tabAt(me->position().toPoint()) >= 0);
+                } else if (QWidget* ch = h.handle->childAt(me->position().toPoint())) {
+                    onTabOrBtn = (qobject_cast<QAbstractButton*>(ch) != nullptr);
                 }
-                m_pressing = true;
-                m_dragging = false;
-                m_fromTab = onTabOrBtn;
-                m_dragHandleIdx = hIdx;
-                m_pressGlobal = me->globalPosition().toPoint();
-                return !onTabOrBtn;
             }
-            if (ev->type() == QEvent::MouseMove && m_pressing && m_dragHandleIdx == hIdx) {
-                auto* me = static_cast<QMouseEvent*>(ev);
-                const QPoint gp = me->globalPosition().toPoint();
-                const QPoint delta = gp - m_pressGlobal;
-                const bool thresholdMet = m_fromTab
-                    ? (std::abs(delta.y()) >= 18)
-                    : (delta.manhattanLength() >= 10);
-                if (!m_dragging && thresholdMet) {
-                    m_dragging = true;
-                    QApplication::setOverrideCursor(Qt::ClosedHandCursor);
-                }
-                if (m_dragging) {
-                    updateDropPreview(gp, h.panel, h.isInspector);
-                    return true;
-                }
-                return false;
+            m_pressing = true;
+            m_dragging = false;
+            m_fromTab = onTabOrBtn;
+            m_dragHandleIdx = hIdx;
+            m_pressGlobal = me->globalPosition().toPoint();
+            if (!onTabOrBtn) {
+                me->accept();
+                return true;
             }
-            if (ev->type() == QEvent::MouseButtonRelease && m_pressing && m_dragHandleIdx == hIdx) {
-                const bool wasDragging = m_dragging;
-                m_pressing = false;
-                m_dragging = false;
-                m_dragHandleIdx = -1;
-                m_overlay->hide();
-                if (wasDragging) {
-                    QApplication::restoreOverrideCursor();
-                    commitDrop(static_cast<QMouseEvent*>(ev)->globalPosition().toPoint(), h.panel, h.isInspector);
-                    return true;
-                }
-                return false;
-            }
-            return QObject::eventFilter(obj, ev);
+            return false;
         }
     private:
         struct HandleEntry { QWidget* handle; QWidget* panel; bool isInspector; bool emptySpaceOnly; };
@@ -1917,9 +1951,29 @@ void MainWindow::buildWindow()
                         }
                     }
                 }
-                if (hitPanel == draggedPanel) return t;
-
                 const int sideW = std::clamp(r.width() / 4, 28, 120);
+                if (hitPanel == draggedPanel) {
+                    // If this panel is stacked vertically with another panel, allow popping it out
+                    // horizontally to the left or right edge of its own column.
+                    auto* pSplit = qobject_cast<QSplitter*>(draggedPanel->parentWidget());
+                    if (!pSplit || pSplit->objectName() != QLatin1String("PanelColumnSplitter") || pSplit->count() < 2)
+                        return t;
+                    t.colIdx = c;
+                    t.targetPanel = colW;
+                    if (sp.x() < colR.left() + sideW) {
+                        t.zone = DropZone::Left;
+                        t.visualRect = QRect(colR.left(), colR.top(), std::max(44, colR.width() / 3), colR.height());
+                        return t;
+                    }
+                    if (sp.x() > colR.right() - sideW) {
+                        t.zone = DropZone::Right;
+                        const int w = std::max(44, colR.width() / 3);
+                        t.visualRect = QRect(colR.right() - w, colR.top(), w, colR.height());
+                        return t;
+                    }
+                    return DropTarget{};
+                }
+
                 t.colIdx = c;
                 t.targetPanel = hitPanel;
                 if (sp.x() < r.left() + sideW) {
@@ -1983,6 +2037,14 @@ void MainWindow::buildWindow()
                     const int movedW = sizes.takeAt(curCol);
                     sizes.insert(std::clamp(targetCol, 0, int(sizes.size())), movedW);
                     m_splitter->setSizes(sizes);
+                } else if (curCol < 0 && m_splitter->count() > 0) {
+                    const int total = std::max(400, m_splitter->width());
+                    QList<int> newSizes;
+                    for (int i = 0; i < m_splitter->count(); ++i) {
+                        QWidget* w = m_splitter->widget(i);
+                        newSizes << (w == m_browser ? 235 : (w == m_editor ? std::max(420, total / 3) : std::max(280, total / 4)));
+                    }
+                    m_splitter->setSizes(newSizes);
                 }
             } else {
                 // Vertical stack (Above / Below) onto ANY targetPanel
@@ -1991,6 +2053,8 @@ void MainWindow::buildWindow()
                     existingVs && existingVs->objectName() == QLatin1String("PanelColumnSplitter")) {
                     int idx = existingVs->indexOf(t.targetPanel);
                     if (!above) ++idx;
+                    const int oldIdx = existingVs->indexOf(panel);
+                    if (oldIdx >= 0 && oldIdx < idx) --idx;
                     existingVs->insertWidget(std::clamp(idx, 0, existingVs->count()), panel);
                     for (int i = 0; i < existingVs->count(); ++i) existingVs->setCollapsible(i, true);
                     panel->show();
@@ -2114,8 +2178,11 @@ void MainWindow::buildWindow()
         pTitle->setToolTip(tr("Drag to reorder Material Preview left, middle, right, above, or below."));
         reorderFilter->registerHandle(pTitle, m_preview, false, false);
     }
-    if (m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 1) {
-        reorderFilter->registerHandle(m_preview->previewSplitter()->widget(0), m_preview, false, true);
+    reorderFilter->registerHandle(m_preview, m_preview, false, true);
+    if (m_preview->previewSplitter()) {
+        reorderFilter->registerHandle(m_preview->previewSplitter(), m_preview, false, true);
+        if (m_preview->previewSplitter()->count() >= 1)
+            reorderFilter->registerHandle(m_preview->previewSplitter()->widget(0), m_preview, false, true);
     }
     if (inspectorPanel) {
         reorderFilter->registerHandle(inspectorPanel, inspectorPanel, true, true);
