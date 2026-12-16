@@ -1742,9 +1742,20 @@ void MainWindow::buildWindow()
             openFile(path);
         }
     });
+    QWidget* inspectorPanel = m_preview->detachInspectorPanel();
+    if (inspectorPanel) inspectorPanel->setObjectName(QStringLiteral("InspectorPanel"));
+    auto* defaultRightCol = new QSplitter(Qt::Vertical, m_splitter);
+    defaultRightCol->setObjectName(QStringLiteral("PanelColumnSplitter"));
+    defaultRightCol->setHandleWidth(3);
+    defaultRightCol->addWidget(m_preview);
+    if (inspectorPanel) defaultRightCol->addWidget(inspectorPanel);
+    defaultRightCol->setCollapsible(0, true);
+    if (inspectorPanel) defaultRightCol->setCollapsible(1, true);
+    defaultRightCol->setSizes({420, 460});
+
     m_splitter->addWidget(browserPanel);
     m_splitter->addWidget(editorPane);
-    m_splitter->addWidget(m_preview);
+    m_splitter->addWidget(defaultRightCol);
     m_splitter->setCollapsible(0, true);
     m_splitter->setCollapsible(1, true);
     m_splitter->setCollapsible(2, true);
@@ -1757,8 +1768,8 @@ void MainWindow::buildWindow()
     class PanelReorderFilter : public QObject {
     public:
         PanelReorderFilter(QSplitter* splitter, MaterialPreviewWidget* preview,
-                           QWidget* browser, QWidget* editor, QObject* parent)
-            : QObject(parent), m_splitter(splitter), m_preview(preview), m_browser(browser), m_editor(editor) {
+                           QWidget* browser, QWidget* editor, QWidget* inspector, QObject* parent)
+            : QObject(parent), m_splitter(splitter), m_preview(preview), m_browser(browser), m_editor(editor), m_inspector(inspector) {
             m_overlay = new QFrame(splitter->parentWidget());
             m_overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
             m_overlay->setStyleSheet(QStringLiteral(
@@ -1847,7 +1858,7 @@ void MainWindow::buildWindow()
             if (key == QLatin1String("workspace")) return m_browser;
             if (key == QLatin1String("editor")) return m_editor;
             if (key == QLatin1String("preview")) return m_preview;
-            if (key == QLatin1String("inspector")) return m_preview ? m_preview->detachInspectorPanel() : nullptr;
+            if (key == QLatin1String("inspector")) return m_inspector;
             return nullptr;
         }
         QString widgetToPanelKey(QWidget* w) const {
@@ -1950,23 +1961,12 @@ void MainWindow::buildWindow()
             m_overlay->raise();
             m_overlay->show();
         }
-        void commitDrop(const QPoint& globalPos, QWidget* draggedPanel, bool isInspector) {
-            const DropTarget t = computeTarget(globalPos, draggedPanel, isInspector);
+        void commitDrop(const QPoint& globalPos, QWidget* draggedPanel, bool /*isInspector*/) {
+            const DropTarget t = computeTarget(globalPos, draggedPanel, false);
             if (t.zone == DropZone::None || !t.targetPanel || !m_splitter) return;
             if (t.targetPanel == draggedPanel) return;
 
-            // Special case: stacking Inspector directly above/below Material Preview uses Preview's native vertical splitter
-            if (isInspector && t.targetPanel == m_preview && (t.zone == DropZone::Above || t.zone == DropZone::Below)) {
-                m_preview->attachInspectorPanel(draggedPanel, t.zone == DropZone::Above);
-                cleanupSingleChildSplitters();
-                saveOrder();
-                return;
-            }
-
             QWidget* panel = draggedPanel;
-            if (isInspector && m_preview && panel->parentWidget() == m_preview->previewSplitter()) {
-                panel = m_preview->detachInspectorPanel();
-            }
             if (!panel) return;
 
             if (t.zone == DropZone::Left || t.zone == DropZone::Right) {
@@ -2073,6 +2073,7 @@ void MainWindow::buildWindow()
         MaterialPreviewWidget* m_preview = nullptr;
         QWidget* m_browser = nullptr;
         QWidget* m_editor = nullptr;
+        QWidget* m_inspector = nullptr;
         QFrame* m_overlay = nullptr;
         QVector<HandleEntry> m_handles;
         bool m_pressing = false;
@@ -2082,7 +2083,7 @@ void MainWindow::buildWindow()
         QPoint m_pressGlobal;
     };
 
-    auto* reorderFilter = new PanelReorderFilter(m_splitter, m_preview, browserPanel, editorPane, this);
+    auto* reorderFilter = new PanelReorderFilter(m_splitter, m_preview, browserPanel, editorPane, inspectorPanel, this);
     browserTitle->setCursor(Qt::OpenHandCursor);
     browserTitle->setToolTip(tr("Drag to reorder Workspace left, middle, right, above, or below."));
     reorderFilter->registerHandle(browserTitle, browserPanel, false, false);
@@ -2097,11 +2098,9 @@ void MainWindow::buildWindow()
     if (m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 1) {
         reorderFilter->registerHandle(m_preview->previewSplitter()->widget(0), m_preview, false, true);
     }
-    if (QTabWidget* pTabs = m_preview->previewTabsWidget()) {
-        QWidget* inspectorPanel = m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 2
-            ? m_preview->previewSplitter()->widget(1) : nullptr;
-        if (inspectorPanel) {
-            reorderFilter->registerHandle(inspectorPanel, inspectorPanel, true, true);
+    if (inspectorPanel) {
+        reorderFilter->registerHandle(inspectorPanel, inspectorPanel, true, true);
+        if (QTabWidget* pTabs = m_preview->previewTabsWidget()) {
             reorderFilter->registerHandle(pTabs, inspectorPanel, true, true);
             if (QTabBar* tb = pTabs->tabBar())
                 reorderFilter->registerHandle(tb, inspectorPanel, true, true);
@@ -2561,7 +2560,11 @@ void MainWindow::buildMenus()
         syncViewChecks();
     });
     connect(inspectorAct, &QAction::toggled, this, [this, syncViewChecks](bool visible) {
-        if (m_preview) m_preview->setInspectorVisible(visible);
+        if (QWidget* insp = m_splitter ? m_splitter->findChild<QWidget*>(QStringLiteral("InspectorPanel")) : nullptr) {
+            insp->setVisible(visible);
+        } else if (m_preview) {
+            m_preview->setInspectorVisible(visible);
+        }
         syncViewChecks();
     });
     connect(m_splitter, &QSplitter::splitterMoved, this, [syncViewChecks](int, int) { syncViewChecks(); });
@@ -2576,35 +2579,27 @@ void MainWindow::buildMenus()
     view->addAction(tr("Reset Panel Layout"), this, [this, savedPaneWidths, syncViewChecks] {
         *savedPaneWidths = {235, 770, 495};
         if (m_splitter) {
-            // Unwrap any dynamic vertical PanelColumnSplitters first
             QWidget* browserPanel = m_splitter->findChild<QWidget*>(QStringLiteral("SidePanel"));
             QWidget* editorPane = m_splitter->findChild<QWidget*>(QStringLiteral("EditorPane"));
+            QWidget* inspPanel = m_splitter->findChild<QWidget*>(QStringLiteral("InspectorPanel"));
             QList<QSplitter*> colSplitters = m_splitter->findChildren<QSplitter*>(QStringLiteral("PanelColumnSplitter"));
-            QWidget* detachedInspector = nullptr;
-            auto collectInspector = [&](QWidget* w) {
-                if (w && w != browserPanel && w != editorPane && w != m_preview
-                    && w->objectName() != QLatin1String("PanelColumnSplitter")) {
-                    detachedInspector = w;
-                }
-            };
             for (QSplitter* vs : colSplitters) {
-                while (vs->count() > 0) {
-                    QWidget* cw = vs->widget(0);
-                    collectInspector(cw);
-                    cw->setParent(m_splitter);
-                }
+                while (vs->count() > 0) vs->widget(0)->setParent(m_splitter);
                 vs->setParent(nullptr);
                 vs->deleteLater();
             }
-            for (int i = 0; i < m_splitter->count(); ++i) collectInspector(m_splitter->widget(i));
-            if (m_preview) {
-                m_preview->show();
-                if (detachedInspector) m_preview->attachInspectorPanel(detachedInspector, false);
-                m_preview->setInspectorVisible(true);
-            }
+            if (m_preview) m_preview->show();
+            if (inspPanel) inspPanel->show();
+            auto* rightCol = new QSplitter(Qt::Vertical, m_splitter);
+            rightCol->setObjectName(QStringLiteral("PanelColumnSplitter"));
+            rightCol->setHandleWidth(3);
+            if (m_preview) rightCol->addWidget(m_preview);
+            if (inspPanel) rightCol->addWidget(inspPanel);
+            for (int i = 0; i < rightCol->count(); ++i) rightCol->setCollapsible(i, true);
+            if (rightCol->count() == 2) rightCol->setSizes({420, 460});
             if (browserPanel) m_splitter->insertWidget(0, browserPanel);
             if (editorPane) m_splitter->insertWidget(1, editorPane);
-            if (m_preview) m_splitter->insertWidget(2, m_preview);
+            m_splitter->insertWidget(2, rightCol);
             for (int i = 0; i < m_splitter->count(); ++i) {
                 if (QWidget* w = m_splitter->widget(i)) w->show();
                 m_splitter->setCollapsible(i, true);
