@@ -3019,16 +3019,29 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
         badgeFont.setPointSizeF(8.0);
         painter.setFont(badgeFont);
         const QFontMetrics fm(badgeFont);
-        const int tw = fm.horizontalAdvance(badge) + 14;
         const int th = fm.height() + 6;
-        const QRectF pill(10, bottomLeftStackY - th, tw, th);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(18, 20, 24, 155));
-        painter.drawRoundedRect(pill, 4.0, 4.0);
-        painter.setPen(QColor(195, 210, 228, 215));
-        painter.drawText(pill, Qt::AlignCenter, badge);
-        bottomLeftStackY -= (th + 6);
+        const int pillTop = bottomLeftStackY - th;
+        int rightBound = width() - 10;
+        for (QObject* child : children()) {
+            auto* w = qobject_cast<QWidget*>(child);
+            if (!w || !w->isVisible()) continue;
+            const QRect g = w->geometry();
+            if (g.bottom() >= pillTop - 2 && g.top() <= bottomLeftStackY + 2 && g.left() > 10)
+                rightBound = std::min(rightBound, g.left() - 10);
+        }
+        const int maxPillW = rightBound - 10;
+        if (maxPillW >= 36) {
+            const QString shown = fm.elidedText(badge, Qt::ElideRight, std::max(1, maxPillW - 14));
+            const int tw = std::min(maxPillW, fm.horizontalAdvance(shown) + 14);
+            const QRectF pill(10, pillTop, tw, th);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(18, 20, 24, 155));
+            painter.drawRoundedRect(pill, 4.0, 4.0);
+            painter.setPen(QColor(195, 210, 228, 215));
+            painter.drawText(pill, Qt::AlignCenter, shown);
+            bottomLeftStackY -= (th + 6);
+        }
     }
     if(m_pathTraced){
         // Convergence readout for the progressive path-traced render.
