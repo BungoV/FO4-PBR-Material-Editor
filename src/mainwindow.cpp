@@ -2524,7 +2524,6 @@ void MainWindow::buildMenus()
     auto* tools = addBarMenu(tr("&Tools"));
     tools->addAction(tr("Repair Texture Paths…"), this, &MainWindow::showPathRepairTool);
     tools->addAction(tr("Batch Operations…"), this, &MainWindow::showBatchOperations);
-    tools->addAction(tr("Texture Browser…"), this, [this] { TextureBrowserDialog(m_textureRoot, this).exec(); });
 
     auto* view = addBarMenu(tr("&View"));
     auto savedPaneWidths = std::make_shared<std::array<int, 3>>(std::array<int, 3>{235, 770, 495});
