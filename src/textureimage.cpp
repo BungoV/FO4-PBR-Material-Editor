@@ -337,8 +337,10 @@ QStringList archivePaths()
         QString gameData = settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString().trimmed();
 #ifdef Q_OS_WIN
         if (gameData.isEmpty()) {
+            static QMutex regMutex;
             static bool checkedReg = false;
             static QString regDataDir;
+            QMutexLocker lock(&regMutex);
             if (!checkedReg) {
                 checkedReg = true;
                 for (const QString& key : {
@@ -390,15 +392,22 @@ QStringList rootArchives(const QString& textureRoot)
     const QString root = QFileInfo(textureRoot.trimmed()).absoluteFilePath();
     if (root.isEmpty() || !QFileInfo(root).isDir()) return {};
     struct CacheEntry { QDateTime modified; QStringList archives; };
+    static QMutex cacheMutex;
     static QHash<QString, CacheEntry> cache;
     const QDateTime modified = QFileInfo(root).lastModified();
-    const auto found = cache.constFind(root.toLower());
-    if (found != cache.constEnd() && found->modified == modified) return found->archives;
+    {
+        QMutexLocker lock(&cacheMutex);
+        const auto found = cache.constFind(root.toLower());
+        if (found != cache.constEnd() && found->modified == modified) return found->archives;
+    }
     QStringList archives;
     const QDir dir(root);
     for (const QFileInfo& info : dir.entryInfoList({QStringLiteral("*.ba2")}, QDir::Files, QDir::Name))
         archives.append(info.absoluteFilePath());
-    cache.insert(root.toLower(), {modified, archives});
+    {
+        QMutexLocker lock(&cacheMutex);
+        cache.insert(root.toLower(), {modified, archives});
+    }
     return archives;
 }
 
