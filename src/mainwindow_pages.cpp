@@ -464,7 +464,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     const bool usePerInputOpenPbr = (m_document.shaderMode() == Pbr::ShaderMode::StandardSurface || m_document.shaderMode() == Pbr::ShaderMode::AllFeatures);
     if (usePerInputOpenPbr) {
         const QString prefix = tertiary ? QStringLiteral("tertiary") : (secondary ? QStringLiteral("secondary") : QStringLiteral("primary"));
-        const auto sk = [&](const char* suffix) { return prefix + QString::fromLatin1(suffix); };
+        const auto sk = [prefix](const char* suffix) { return prefix + QString::fromLatin1(suffix); };
         const bool isSrcFile = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
         QVector<OpenPbrInputSpec> allSpecs{
             // Base
@@ -1388,7 +1388,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             QPointer<QWidget> hostPtr(inactiveHost);
             QPointer<QCheckBox> enabledOnlyPtr(enabledOnly);
             *pumpPtr = [hostPtr, inactiveLay, inactiveSpecs, nextIdx, buildCard, cards, enabledOnlyPtr, pumpPtr]() {
-                if (!hostPtr) return;
+                if (!hostPtr) { *pumpPtr = nullptr; return; }
                 constexpr int kBatch = 6;
                 const int end = std::min(int(inactiveSpecs.size()), *nextIdx + kBatch);
                 for (int i = *nextIdx; i < end; ++i) {
@@ -1401,6 +1401,8 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 *nextIdx = end;
                 if (*nextIdx < inactiveSpecs.size())
                     QTimer::singleShot(16, hostPtr, *pumpPtr);
+                else
+                    *pumpPtr = nullptr;
             };
             QTimer::singleShot(16, inactiveHost, *pumpPtr);
         }
