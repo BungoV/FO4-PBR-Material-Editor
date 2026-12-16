@@ -146,6 +146,29 @@ QLineEdit:hover, QDoubleSpinBox:hover, QSpinBox:hover {
     border-color: #6b7280;
 }
 QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color: #5d92c5; }
+QPlainTextEdit, QTextEdit {
+    background: #202226;
+    color: #d8dce4;
+    border: 1px solid #444850;
+    border-radius: 3px;
+    padding: 4px 6px;
+    selection-background-color: #3d78ae;
+    selection-color: #ffffff;
+}
+QPlainTextEdit:focus, QTextEdit:focus { border-color: #5d92c5; }
+QProgressBar {
+    background: #232529;
+    border: 1px solid #444850;
+    border-radius: 3px;
+    text-align: center;
+    color: #d8dce4;
+    min-height: 18px;
+    max-height: 18px;
+}
+QProgressBar::chunk {
+    background: #3d78ae;
+    border-radius: 2px;
+}
 QComboBox {
     background: #232529;
     border: 1px solid #3c3f45;

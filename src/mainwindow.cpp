@@ -29,6 +29,7 @@
 #include <QDropEvent>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QProgressBar>
 #include <QUrl>
 #include <QWindow>
 #include <QComboBox>
@@ -3261,71 +3262,176 @@ void MainWindow::showBatchOperations()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Batch Operations"));
-    dialog.resize(820, 520);
+    dialog.resize(860, 580);
     auto* outer = new QVBoxLayout(&dialog);
-    auto* intro = new QLabel(tr("Applies one operation to every .pbrm under a folder. Dry Run reports what would change; Apply saves atomically. Autosave sidecars are never touched."), &dialog);
+    outer->setContentsMargins(10, 10, 10, 10);
+    outer->setSpacing(8);
+
+    auto* intro = new QLabel(
+        tr("Runs one operation across every matching material under a folder. "
+           "Dry Run previews changes without writing to disk; Apply writes atomically. Autosave sidecars are never touched."),
+        &dialog);
     intro->setWordWrap(true);
     outer->addWidget(intro);
 
     auto* form = new QFormLayout();
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(6);
+
+    const QString defaultFolder = !m_document.fileName().isEmpty()
+        ? QFileInfo(m_document.fileName()).absolutePath()
+        : (!m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory);
+
     auto* folderRow = new QWidget(&dialog);
     auto* folderLayout = new QHBoxLayout(folderRow);
     folderLayout->setContentsMargins(0, 0, 0, 0);
-    auto* folderEdit = new QLineEdit(m_recentDirectory, folderRow);
+    folderLayout->setSpacing(6);
+    auto* folderEdit = new QLineEdit(QDir::toNativeSeparators(defaultFolder), folderRow);
     auto* folderBrowse = new QPushButton(tr("Browse…"), folderRow);
     folderLayout->addWidget(folderEdit, 1);
     folderLayout->addWidget(folderBrowse);
     form->addRow(tr("Folder"), folderRow);
+
     auto* operation = new QComboBox(&dialog);
+    operation->addItem(tr("Batch Compile (.pbrmsrc -> .pbrm)"));
     operation->addItem(tr("Repair broken texture paths (by filename)"));
+    operation->addItem(tr("Rewrite texture path prefix"));
     operation->addItem(tr("Set a setting key"));
-    operation->addItem(tr("Re-save (normalize legacy fields)"));
-    operation->addItem(tr("Extract legacy surface states to definitions JSON"));
-    operation->addItem(tr("Strip legacy surface state data"));
+    operation->addItem(tr("Re-save (normalize fields)"));
     form->addRow(tr("Operation"), operation);
+
+    auto* targetCombo = new QComboBox(&dialog);
+    targetCombo->addItem(tr("Source Materials (*.pbrmsrc)"), QStringLiteral("pbrmsrc"));
+    targetCombo->addItem(tr("Compiled Materials (*.pbrm)"), QStringLiteral("pbrm"));
+    targetCombo->addItem(tr("All Materials (*.pbrmsrc, *.pbrm)"), QStringLiteral("both"));
+    auto* targetLabel = new QLabel(tr("Target files"), &dialog);
+    form->addRow(targetLabel, targetCombo);
+
+    // Contextual row: Fallback Mod Output Folder (for Batch Compile)
+    auto* modOutRow = new QWidget(&dialog);
+    auto* modOutLay = new QHBoxLayout(modOutRow);
+    modOutLay->setContentsMargins(0, 0, 0, 0);
+    modOutLay->setSpacing(6);
+    const QStringList savedModFolders = QSettings().value(QStringLiteral("Compile/modFolders")).toStringList();
+    auto* modOutEdit = new QLineEdit(savedModFolders.value(0), modOutRow);
+    modOutEdit->setPlaceholderText(tr("Optional fallback mod Data folder (used if a .pbrmsrc has no saved compile target)"));
+    auto* modOutBrowse = new QPushButton(tr("Browse…"), modOutRow);
+    modOutLay->addWidget(modOutEdit, 1);
+    modOutLay->addWidget(modOutBrowse);
+    auto* modOutLabel = new QLabel(tr("Output mod folder"), &dialog);
+    form->addRow(modOutLabel, modOutRow);
+
+    // Contextual rows: Prefix Rewrite
+    auto* oldPrefixEdit = new QLineEdit(&dialog);
+    oldPrefixEdit->setPlaceholderText(tr("e.g. OldMod/Textures/ or E:/OldPath/"));
+    auto* oldPrefixLabel = new QLabel(tr("Old prefix"), &dialog);
+    form->addRow(oldPrefixLabel, oldPrefixEdit);
+
+    auto* newPrefixEdit = new QLineEdit(&dialog);
+    newPrefixEdit->setPlaceholderText(tr("e.g. NewMod/Textures/ or E:/NewPath/"));
+    auto* newPrefixLabel = new QLabel(tr("New prefix"), &dialog);
+    form->addRow(newPrefixLabel, newPrefixEdit);
+
+    // Contextual rows: Set a setting key
     auto* sectionEdit = new QLineEdit(&dialog);
     sectionEdit->setPlaceholderText(tr("e.g. Shading/Core"));
+    auto* sectionLabel = new QLabel(tr("Section"), &dialog);
+    form->addRow(sectionLabel, sectionEdit);
+
     auto* keyEdit = new QLineEdit(&dialog);
     keyEdit->setPlaceholderText(tr("e.g. specularAa"));
+    auto* keyLabel = new QLabel(tr("Key"), &dialog);
+    form->addRow(keyLabel, keyEdit);
+
     auto* valueEdit = new QLineEdit(&dialog);
     valueEdit->setPlaceholderText(tr("true, false, a number, or text"));
-    form->addRow(tr("Section"), sectionEdit);
-    form->addRow(tr("Key"), keyEdit);
-    form->addRow(tr("Value"), valueEdit);
+    auto* valueLabel = new QLabel(tr("Value"), &dialog);
+    form->addRow(valueLabel, valueEdit);
+
     outer->addLayout(form);
+
     auto* report = new QPlainTextEdit(&dialog);
     report->setReadOnly(true);
+    report->setPlaceholderText(tr("Dry Run or Apply output will appear here…"));
+    QFont monoFont = report->font();
+    monoFont.setFamily(QStringLiteral("Consolas"));
+    report->setFont(monoFont);
     outer->addWidget(report, 1);
+
+    auto* progress = new QProgressBar(&dialog);
+    progress->setVisible(false);
+    outer->addWidget(progress);
+
     auto* buttons = new QDialogButtonBox(&dialog);
     auto* dryRunButton = buttons->addButton(tr("Dry Run"), QDialogButtonBox::ActionRole);
     auto* applyButton = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
     buttons->addButton(QDialogButtonBox::Close);
     outer->addWidget(buttons);
 
-    const auto updateFieldState = [operation, sectionEdit, keyEdit, valueEdit] {
-        const bool settingOp = operation->currentIndex() == 1;
-        sectionEdit->setEnabled(settingOp);
-        keyEdit->setEnabled(settingOp);
-        valueEdit->setEnabled(settingOp);
+    const auto setRowVisible = [](QLabel* lbl, QWidget* field, bool vis) {
+        lbl->setVisible(vis);
+        field->setVisible(vis);
+    };
+    const auto updateFieldState = [&] {
+        const int op = operation->currentIndex();
+        setRowVisible(targetLabel, targetCombo, op != 0);
+        setRowVisible(modOutLabel, modOutRow, op == 0);
+        setRowVisible(oldPrefixLabel, oldPrefixEdit, op == 2);
+        setRowVisible(newPrefixLabel, newPrefixEdit, op == 2);
+        setRowVisible(sectionLabel, sectionEdit, op == 3);
+        setRowVisible(keyLabel, keyEdit, op == 3);
+        setRowVisible(valueLabel, valueEdit, op == 3);
     };
     updateFieldState();
     connect(operation, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [updateFieldState](int) { updateFieldState(); });
     connect(folderBrowse, &QPushButton::clicked, &dialog, [&dialog, folderEdit] {
         const QString folder = QFileDialog::getExistingDirectory(&dialog, tr("Choose material folder"), folderEdit->text());
-        if (!folder.isEmpty()) folderEdit->setText(folder);
+        if (!folder.isEmpty()) folderEdit->setText(QDir::toNativeSeparators(folder));
+    });
+    connect(modOutBrowse, &QPushButton::clicked, &dialog, [&dialog, modOutEdit] {
+        const QString folder = QFileDialog::getExistingDirectory(&dialog, tr("Choose fallback mod Data folder"), modOutEdit->text());
+        if (!folder.isEmpty()) modOutEdit->setText(QDir::toNativeSeparators(folder));
     });
 
-    const auto runBatch = [this, folderEdit, operation, sectionEdit, keyEdit, valueEdit, report](bool apply) {
+    const auto runBatch = [&, this](bool apply) {
         report->clear();
+        const int op = operation->currentIndex();
+        const QString rootDir = folderEdit->text().trimmed();
+        if (rootDir.isEmpty() || !QDir(rootDir).exists()) {
+            report->appendPlainText(tr("Folder does not exist: %1").arg(rootDir));
+            return;
+        }
+
+        QStringList filters;
+        if (op == 0) {
+            filters << QStringLiteral("*.pbrmsrc");
+        } else {
+            const QString mode = targetCombo->currentData().toString();
+            if (mode == QLatin1String("pbrmsrc") || mode == QLatin1String("both")) filters << QStringLiteral("*.pbrmsrc");
+            if (mode == QLatin1String("pbrm") || mode == QLatin1String("both")) filters << QStringLiteral("*.pbrm");
+        }
+
         QStringList files;
-        QDirIterator it(folderEdit->text().trimmed(), {QStringLiteral("*.pbrm")}, QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(rootDir, filters, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) files.append(it.next());
-        if (files.isEmpty()) { report->appendPlainText(tr("No .pbrm files found.")); return; }
+        files.sort(Qt::CaseInsensitive);
+        if (files.isEmpty()) {
+            report->appendPlainText(tr("No matching files (%1) found under %2.").arg(filters.join(QStringLiteral(", ")), rootDir));
+            return;
+        }
 
         QVector<TextureImage::Resource> resources;
-        if (operation->currentIndex() == 0) resources = TextureImage::enumerate(m_textureRoot);
+        if (op == 1) resources = TextureImage::enumerate(m_textureRoot);
+
+        const QString oldPref = QDir::fromNativeSeparators(oldPrefixEdit->text().trimmed());
+        const QString newPref = QDir::fromNativeSeparators(newPrefixEdit->text().trimmed());
+        if (op == 2 && oldPref.isEmpty()) {
+            report->appendPlainText(tr("Old prefix is required for prefix rewrite."));
+            return;
+        }
+
         QJsonValue settingValue;
-        if (operation->currentIndex() == 1) {
+        if (op == 3) {
             const QString raw = valueEdit->text().trimmed();
             bool isNumber = false;
             const double number = raw.toDouble(&isNumber);
@@ -3339,79 +3445,190 @@ void MainWindow::showBatchOperations()
             }
         }
 
-        int changed = 0, failed = 0;
-        for (const QString& file : files) {
+        progress->setRange(0, files.size());
+        progress->setValue(0);
+        progress->setVisible(true);
+        dryRunButton->setEnabled(false);
+        applyButton->setEnabled(false);
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        int changed = 0, skippedCount = 0, failed = 0;
+        const QString fallbackMod = QDir::cleanPath(QDir::fromNativeSeparators(modOutEdit->text().trimmed()));
+
+        for (int fiIdx = 0; fiIdx < files.size(); ++fiIdx) {
+            const QString& file = files[fiIdx];
+            progress->setValue(fiIdx);
+            QApplication::processEvents();
+
+            const bool isSrc = file.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
             Pbr::MaterialDocument document;
+            TexturePacker::SourceCompileTarget srcTarget;
             QString error;
-            if (!document.load(file, &error)) {
-                report->appendPlainText(tr("%1: load failed: %2").arg(file, error));
+            const bool loaded = isSrc
+                ? TexturePacker::loadSourceFile(file, &document, &srcTarget, &error)
+                : document.load(file, &error);
+            if (!loaded) {
+                report->appendPlainText(tr("[FAIL] %1: load failed: %2").arg(QDir::toNativeSeparators(file), error));
                 ++failed;
                 continue;
             }
+
+            if (op == 0) {
+                // Batch Compile (.pbrmsrc -> .pbrm)
+                QString outPbrm = srcTarget.outputPbrmPath;
+                QString outTexDir = srcTarget.outputTextureDir;
+                QString relPref = srcTarget.relativeTexturePrefix;
+                const QString baseName = srcTarget.baseName.isEmpty() ? QFileInfo(file).completeBaseName() : srcTarget.baseName;
+
+                if (outPbrm.isEmpty() || outTexDir.isEmpty()) {
+                    const QString modRoot = !srcTarget.modFolder.isEmpty() ? srcTarget.modFolder : fallbackMod;
+                    if (modRoot.isEmpty()) {
+                        report->appendPlainText(tr("[SKIP] %1: no saved compile target and no fallback Output mod folder set.").arg(QDir::toNativeSeparators(file)));
+                        ++skippedCount;
+                        continue;
+                    }
+                    QString subdir;
+                    const QString normFile = QDir::fromNativeSeparators(file);
+                    const int mIdx = normFile.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+                    if (mIdx >= 0) {
+                        const QString after = normFile.mid(mIdx + 11);
+                        const QString dirPart = QFileInfo(after).path();
+                        if (dirPart != QLatin1String(".")) subdir = dirPart;
+                    }
+                    const QDir modDir(modRoot);
+                    const QString matRel = subdir.isEmpty() ? QStringLiteral("Materials") : (QStringLiteral("Materials/") + subdir);
+                    const QString texRel = subdir.isEmpty() ? QStringLiteral("Textures") : (QStringLiteral("Textures/") + subdir);
+                    outPbrm = QDir::cleanPath(modDir.filePath(matRel + QLatin1Char('/') + baseName + QStringLiteral(".pbrm")));
+                    outTexDir = QDir::cleanPath(modDir.filePath(texRel));
+                    relPref = subdir;
+                }
+
+                if (!apply) {
+                    report->appendPlainText(tr("[WOULD COMPILE] %1 -> %2").arg(QFileInfo(file).fileName(), QDir::toNativeSeparators(outPbrm)));
+                    ++changed;
+                    continue;
+                }
+
+                const QVector<TexturePacker::PackInput> inputs = TexturePacker::extractInputsFromDocument(document, m_textureRoot);
+                TexturePacker::PackOptions opts;
+                opts.baseName = baseName;
+                opts.outputTextureDir = outTexDir;
+                opts.relativeTexturePrefix = relPref;
+                opts.opaqueBaseColor = document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+                opts.packIntoOpaqueBaseColorAlpha = srcTarget.packIntoOpaqueBaseColorAlpha;
+                opts.packIntoNormalBA = srcTarget.packIntoNormalBA;
+                opts.normalPackMode = srcTarget.normalPackMode;
+                opts.allowCrossSlotPacking = srcTarget.allowCrossSlotPacking;
+                opts.foldConstantChannels = srcTarget.foldConstantChannels;
+                opts.toksvigRoughnessMips = srcTarget.toksvigRoughnessMips;
+                opts.grayscaleChromaThreshold = srcTarget.grayscaleChromaThreshold;
+                opts.previousOutputHashes = srcTarget.lastOutputHashes;
+
+                TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+                TexturePacker::deduplicateAgainstModFolder(plan, outPbrm, outTexDir);
+                QStringList removedStale;
+                int packSkipped = 0;
+                const bool okPack = TexturePacker::executePack(plan, inputs, opts, srcTarget.lastCompiledFiles, &removedStale, &packSkipped, &error);
+                const bool okSave = okPack && TexturePacker::saveCompiledV7(outPbrm, document, plan, &error);
+                if (!okSave) {
+                    report->appendPlainText(tr("[FAIL] %1: %2").arg(QFileInfo(file).fileName(), error));
+                    ++failed;
+                    continue;
+                }
+                srcTarget.baseName = baseName;
+                srcTarget.outputPbrmPath = outPbrm;
+                srcTarget.outputTextureDir = outTexDir;
+                srcTarget.relativeTexturePrefix = relPref;
+                srcTarget.lastCompiledFiles.clear();
+                srcTarget.lastOutputHashes.clear();
+                for (const auto& out : plan.outputs) {
+                    if (out.linked) continue;
+                    srcTarget.lastCompiledFiles.append(out.fileName);
+                    if (!out.contentHash.isEmpty()) srcTarget.lastOutputHashes.insert(out.fileName, out.contentHash);
+                }
+                TexturePacker::saveSourceFile(file, document, srcTarget);
+                report->appendPlainText(tr("[COMPILED] %1 -> %2 (%3 output(s), %4 cached)")
+                    .arg(QFileInfo(file).fileName(), QDir::toNativeSeparators(outPbrm)).arg(plan.outputs.size()).arg(packSkipped));
+                ++changed;
+                continue;
+            }
+
             const QJsonObject before = document.toJson();
             QStringList notes;
-            if (operation->currentIndex() == 0) {
+            if (op == 1 || op == 2) {
+                auto rewritePath = [&](const QString& curPath, const QString& label) -> QString {
+                    if (curPath.trimmed().isEmpty()) return curPath;
+                    if (op == 1) {
+                        if (!TextureImage::resolvePath(curPath, m_textureRoot).isEmpty()) return curPath;
+                        const QString fileName = QFileInfo(curPath).fileName();
+                        for (const TextureImage::Resource& resource : resources) {
+                            if (QFileInfo(resource.path).fileName().compare(fileName, Qt::CaseInsensitive) != 0) continue;
+                            notes << tr("%1: %2 -> %3").arg(label, curPath, resource.path);
+                            return resource.path;
+                        }
+                        return curPath;
+                    }
+                    const QString norm = QDir::fromNativeSeparators(curPath);
+                    if (norm.startsWith(oldPref, Qt::CaseInsensitive)) {
+                        const QString updated = newPref + norm.mid(oldPref.size());
+                        if (updated != curPath) {
+                            notes << tr("%1: %2 -> %3").arg(label, curPath, updated);
+                            return updated;
+                        }
+                    }
+                    return curPath;
+                };
+
                 for (const QString& setName : {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")}) {
                     const QJsonObject set = document.textureSet(setName);
                     for (auto slotIt = set.constBegin(); slotIt != set.constEnd(); ++slotIt) {
                         auto state = Pbr::TextureSlotState::fromJson(slotIt.value().toObject());
-                        if (state.path.trimmed().isEmpty()) continue;
-                        if (!TextureImage::resolvePath(state.path, m_textureRoot).isEmpty()) continue;
-                        const QString fileName = QFileInfo(state.path).fileName();
-                        for (const TextureImage::Resource& resource : resources) {
-                            if (QFileInfo(resource.path).fileName().compare(fileName, Qt::CaseInsensitive) != 0) continue;
-                            notes << tr("%1/%2: %3 -> %4").arg(setName, slotIt.key(), state.path, resource.path);
-                            state.path = resource.path;
-                            document.setTextureSlot(setName, slotIt.key(), state);
-                            break;
+                        bool slotChanged = false;
+                        const QString nextMain = rewritePath(state.path, setName + QLatin1Char('/') + slotIt.key());
+                        if (nextMain != state.path) { state.path = nextMain; slotChanged = true; }
+                        for (const QString& swKey : {QStringLiteral("swapR"), QStringLiteral("swapG"), QStringLiteral("swapB"), QStringLiteral("swapA")}) {
+                            if (!state.values.contains(swKey) || !state.values.value(swKey).isObject()) continue;
+                            QJsonObject swObj = state.values.value(swKey).toObject();
+                            const QString swPath = swObj.value(QStringLiteral("path")).toString();
+                            const QString nextSw = rewritePath(swPath, setName + QLatin1Char('/') + slotIt.key() + QLatin1Char('.') + swKey);
+                            if (nextSw != swPath) {
+                                swObj.insert(QStringLiteral("path"), nextSw);
+                                state.values.insert(swKey, swObj);
+                                slotChanged = true;
+                            }
                         }
+                        if (slotChanged) document.setTextureSlot(setName, slotIt.key(), state);
                     }
                 }
-            } else if (operation->currentIndex() == 1) {
+            } else if (op == 3) {
                 document.setSetting(sectionEdit->text().trimmed(), keyEdit->text().trimmed(), settingValue);
-            } else if (operation->currentIndex() == 3) {
-                // Extract: materialize this material's legacy per-material
-                // states as a standalone definitions JSON beside the file, so
-                // the authored tuning survives the strip.
-                if (Pbr::hasLegacySurfaceStateGroups(document)) {
-                    const QFileInfo info(file);
-                    const QString target = info.absolutePath() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral(".SurfaceStates.json");
-                    const int stateCount = Pbr::resolveSurfaceStates(document).size();
-                    if (apply) {
-                        if (Pbr::extractLegacyStates(document, target, &error))
-                            notes << tr("extracted %1 state(s) to %2").arg(stateCount).arg(target);
-                        else
-                            notes << tr("extraction FAILED: %1").arg(error);
-                    } else {
-                        notes << tr("would extract %1 state(s) to %2").arg(stateCount).arg(target);
-                    }
-                }
-            } else if (operation->currentIndex() == 4) {
-                // Strip: remove legacy state groups, retired response slots,
-                // and retired layer-mask keys. Constants were already folded
-                // into their v5 homes by the load-time migration.
-                const int removed = Pbr::stripLegacySurfaceData(document);
-                if (removed > 0) notes << tr("stripped %1 legacy surface item(s)").arg(removed);
             }
+
             const bool wouldChange = document.toJson() != before;
-            // Extraction writes a sidecar JSON, never the material itself.
-            const bool reportOnly = operation->currentIndex() == 3;
-            if (reportOnly && notes.isEmpty()) continue;
-            if (!reportOnly && !wouldChange && operation->currentIndex() != 2) continue;
+            if (!wouldChange && op != 4) continue;
             ++changed;
-            if (apply && !reportOnly) {
-                if (!document.save(file, &error)) {
-                    report->appendPlainText(tr("%1: save failed: %2").arg(file, error));
+            if (apply) {
+                const bool saved = isSrc
+                    ? TexturePacker::saveSourceFile(file, document, srcTarget, &error)
+                    : document.save(file, &error);
+                if (!saved) {
+                    report->appendPlainText(tr("[FAIL] %1: save failed: %2").arg(QDir::toNativeSeparators(file), error));
                     ++failed; --changed;
                     continue;
                 }
             }
-            report->appendPlainText((apply ? tr("%1: updated") : tr("%1: would update")).arg(file)
+            report->appendPlainText((apply ? tr("[UPDATED] %1") : tr("[WOULD UPDATE] %1")).arg(QDir::toNativeSeparators(file))
                 + (notes.isEmpty() ? QString() : QStringLiteral("\n  ") + notes.join(QStringLiteral("\n  "))));
         }
-        report->appendPlainText(tr("— %1 file(s) scanned, %2 %3, %4 failed")
-            .arg(files.size()).arg(changed).arg(apply ? tr("updated") : tr("would update")).arg(failed));
-        if (apply && m_document.fileName().isEmpty() == false && files.contains(QDir::toNativeSeparators(m_document.fileName())))
+
+        progress->setValue(files.size());
+        QApplication::restoreOverrideCursor();
+        dryRunButton->setEnabled(true);
+        applyButton->setEnabled(true);
+
+        report->appendPlainText(tr("--- %1 file(s) scanned, %2 %3, %4 skipped, %5 failed ---")
+            .arg(files.size()).arg(changed).arg(apply ? tr("processed") : tr("would process")).arg(skippedCount).arg(failed));
+        if (apply && !m_document.fileName().isEmpty() && files.contains(QDir::fromNativeSeparators(m_document.fileName())))
             openFile(m_document.fileName());
     };
     connect(dryRunButton, &QPushButton::clicked, &dialog, [runBatch] { runBatch(false); });
