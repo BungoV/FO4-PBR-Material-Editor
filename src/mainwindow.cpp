@@ -4750,39 +4750,40 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
             && (pathSpec.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive)
                 || pathSpec.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive));
         const QString srcExt = (liveMat->kind == Bgsm::Kind::Bgem) ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
-        auto* saveSrcBtn = new QPushButton(isSrcExt ? tr("Save") : tr("Save %1…").arg(srcExt), bulkCard);
-        saveSrcBtn->setToolTip(isSrcExt
-            ? tr("Save edits to %1").arg(QDir::toNativeSeparators(pathSpec))
-            : tr("Save editable source copy as %1").arg(srcExt));
-        connect(saveSrcBtn, &QPushButton::clicked, bulkCard, [this, isSrcExt, pathSpec, displayPath, srcExt, liveMat] {
-            QString outPath = isSrcExt ? pathSpec : QString();
-            if (outPath.isEmpty()) {
-                const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory;
-                const QString defName = QFileInfo(displayPath).completeBaseName() + srcExt;
-                outPath = QFileDialog::getSaveFileName(this, tr("Save Legacy Material Source"),
-                    QDir(startDir).filePath(defName),
-                    (liveMat->kind == Bgsm::Kind::Bgem)
-                        ? tr("BGEM Source (*.bgemsrc);;All Files (*.*)")
-                        : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
-                if (outPath.isEmpty()) return;
-            }
-            QFile f(outPath);
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1").arg(QDir::toNativeSeparators(outPath)));
-                return;
-            }
-            f.write(Bgsm::writeJson(*liveMat));
-            f.close();
-            if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm) {
-                m_tabs[m_activeTab].legacyPath = QDir::cleanPath(outPath);
-                updateWindowTitle();
-            }
-            statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(outPath).fileName()), 2500);
-            rebuildMaterialBrowser();
-            if (m_preview) m_preview->reloadSubmeshMaterials();
-        });
-        bulkRow->addWidget(saveSrcBtn);
-        if (!isSourceFormat) {
+        if (isSourceFormat) {
+            auto* saveSrcBtn = new QPushButton(isSrcExt ? tr("Save") : tr("Save %1…").arg(srcExt), bulkCard);
+            saveSrcBtn->setToolTip(isSrcExt
+                ? tr("Save edits to %1").arg(QDir::toNativeSeparators(pathSpec))
+                : tr("Save editable source copy as %1").arg(srcExt));
+            connect(saveSrcBtn, &QPushButton::clicked, bulkCard, [this, isSrcExt, pathSpec, displayPath, srcExt, liveMat] {
+                QString outPath = isSrcExt ? pathSpec : QString();
+                if (outPath.isEmpty()) {
+                    const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory;
+                    const QString defName = QFileInfo(displayPath).completeBaseName() + srcExt;
+                    outPath = QFileDialog::getSaveFileName(this, tr("Save Legacy Material Source"),
+                        QDir(startDir).filePath(defName),
+                        (liveMat->kind == Bgsm::Kind::Bgem)
+                            ? tr("BGEM Source (*.bgemsrc);;All Files (*.*)")
+                            : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
+                    if (outPath.isEmpty()) return;
+                }
+                QFile f(outPath);
+                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1").arg(QDir::toNativeSeparators(outPath)));
+                    return;
+                }
+                f.write(Bgsm::writeJson(*liveMat));
+                f.close();
+                if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm) {
+                    m_tabs[m_activeTab].legacyPath = QDir::cleanPath(outPath);
+                    updateWindowTitle();
+                }
+                statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(outPath).fileName()), 2500);
+                rebuildMaterialBrowser();
+                if (m_preview) m_preview->reloadSubmeshMaterials();
+            });
+            bulkRow->addWidget(saveSrcBtn);
+        } else {
             auto* decompBtn = new QPushButton(tr("Decompile to %1…").arg(srcExt), bulkCard);
             decompBtn->setObjectName(QStringLiteral("DecompileButton"));
             decompBtn->setToolTip(tr("Unpack DDS maps to lossless PNGs and create an editable %1 source file.").arg(srcExt));
