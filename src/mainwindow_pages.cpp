@@ -75,7 +75,7 @@ MainWindow::PageLayout MainWindow::createPage(const QString& title, const QStrin
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     auto* host = new QWidget(scroll);
     auto* content = new QVBoxLayout(host);
-    content->setContentsMargins(0, 0, 0, 0);
+    content->setContentsMargins(0, 0, 6, 0);
     content->setSpacing(6);
     auto* intro = new QFrame(host);
     intro->setObjectName(QStringLiteral("Card"));
