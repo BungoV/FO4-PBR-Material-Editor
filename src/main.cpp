@@ -672,7 +672,27 @@ int main(int argc, char* argv[])
         startupFile = argument;
         break;
     }
+#ifdef Q_OS_WIN
+    // Cloak the Win32 window via DWMWA_CLOAK before showMaximized() so Windows never flashes
+    // an un-painted white frame before Qt flushes the dark backing store.
+    using DwmSetAttrFn = long(__stdcall*)(void*, unsigned long, const void*, unsigned long);
+    auto dwmSetAttr = reinterpret_cast<DwmSetAttrFn>(
+        QLibrary::resolve(QStringLiteral("dwmapi"), "DwmSetWindowAttribute"));
+    void* winHwnd = reinterpret_cast<void*>(window.winId());
+    if (dwmSetAttr && winHwnd) {
+        const unsigned long cloakOn = 1ul;
+        dwmSetAttr(winHwnd, 13ul /*DWMWA_CLOAK*/, &cloakOn, sizeof(cloakOn));
+    }
+#endif
     window.showMaximized();
+#ifdef Q_OS_WIN
+    // Flush the initial dark frame into Qt's backing store, then uncloak seamlessly.
+    QApplication::processEvents();
+    if (dwmSetAttr && winHwnd) {
+        const unsigned long cloakOff = 0ul;
+        dwmSetAttr(winHwnd, 13ul /*DWMWA_CLOAK*/, &cloakOff, sizeof(cloakOff));
+    }
+#endif
     logStartup("showMaximized()");
     // Restore tabs and build the active editor page after the first paint flushes
     // so the dark UI window appears immediately before thumbnails and the 3D viewport load.

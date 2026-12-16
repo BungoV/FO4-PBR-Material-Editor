@@ -33,6 +33,8 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QPointer>
+#include <QThreadPool>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -402,36 +404,47 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     bulkRow->addWidget(bulkMenuButton);
     page.content->insertWidget(0, bulkActions);
 
-    // Live Source 2-style compiled v7 output summary strip on UV0 (metadata-only, <0.1 ms).
+    // Live Source 2-style compiled v7 output summary strip on UV0 (computed asynchronously off the GUI thread).
     if (!secondary) {
-        qint64 beforeBytes = 0;
-        const auto packInputs = TexturePacker::extractInputsFromDocument(m_document, m_textureRoot, &beforeBytes);
-        if (!packInputs.isEmpty()) {
+        auto* packStrip = new QFrame(page.page);
+        packStrip->setObjectName(QStringLiteral("Card"));
+        auto* stripRow = new QHBoxLayout(packStrip);
+        stripRow->setContentsMargins(8, 4, 5, 4);
+        stripRow->setSpacing(6);
+        auto* stripLabel = new QLabel(packStrip);
+        stripLabel->setObjectName(QStringLiteral("Muted"));
+        stripLabel->setWordWrap(true);
+        stripRow->addWidget(stripLabel, 1);
+        packStrip->hide();
+        page.content->insertWidget(1, packStrip);
+
+        const Pbr::MaterialDocument docSnap = m_document;
+        const QString texRootSnap = m_textureRoot;
+        QPointer<QFrame> stripPtr(packStrip);
+        QPointer<QLabel> labelPtr(stripLabel);
+        QThreadPool::globalInstance()->start([docSnap, texRootSnap, stripPtr, labelPtr]() {
+            qint64 beforeBytes = 0;
+            const auto packInputs = TexturePacker::extractInputsFromDocument(docSnap, texRootSnap, &beforeBytes);
+            if (packInputs.isEmpty()) return;
             TexturePacker::PackOptions previewOpts;
-            const QFileInfo fi(m_document.fileName());
+            const QFileInfo fi(docSnap.fileName());
             previewOpts.baseName = fi.completeBaseName().isEmpty() ? QStringLiteral("Material") : fi.completeBaseName();
-            previewOpts.opaqueBaseColor = m_document.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+            previewOpts.opaqueBaseColor = docSnap.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
             previewOpts.foldConstantChannels = false;
             const TexturePacker::PackPlan plan = TexturePacker::planPack(packInputs, previewOpts);
-            if (!plan.outputs.isEmpty()) {
-                auto* packStrip = new QFrame(page.page);
-                packStrip->setObjectName(QStringLiteral("Card"));
-                auto* stripRow = new QHBoxLayout(packStrip);
-                stripRow->setContentsMargins(8, 4, 5, 4);
-                stripRow->setSpacing(6);
-                QStringList parts;
-                for (const auto& o : plan.outputs)
-                    parts.append(QStringLiteral("%1 (%2)").arg(o.fileName, TexturePacker::formatLabel(o.format)));
-                const double afterMib = double(plan.afterBytes) / (1024.0 * 1024.0);
-                auto* stripLabel = new QLabel(
-                    tr("Compiled v7: %1 - %2 MiB").arg(parts.join(QStringLiteral(" - "))).arg(afterMib, 0, 'f', 1),
-                    packStrip);
-                stripLabel->setObjectName(QStringLiteral("Muted"));
-                stripLabel->setWordWrap(true);
-                stripRow->addWidget(stripLabel, 1);
-                page.content->insertWidget(1, packStrip);
-            }
-        }
+            if (plan.outputs.isEmpty()) return;
+            QStringList parts;
+            for (const auto& o : plan.outputs)
+                parts.append(QStringLiteral("%1 (%2)").arg(o.fileName, TexturePacker::formatLabel(o.format)));
+            const double afterMib = double(plan.afterBytes) / (1024.0 * 1024.0);
+            const QString summary = QObject::tr("Compiled v7: %1 - %2 MiB")
+                .arg(parts.join(QStringLiteral(" - "))).arg(afterMib, 0, 'f', 1);
+            QMetaObject::invokeMethod(stripPtr, [stripPtr, labelPtr, summary]() {
+                if (!stripPtr || !labelPtr) return;
+                labelPtr->setText(summary);
+                stripPtr->show();
+            }, Qt::QueuedConnection);
+        });
     }
     bulkActions->setContextMenuPolicy(Qt::CustomContextMenu);
     bulkActions->setToolTip(tr("Right-click for Copy Layer, Paste Layer, and Reset Layer."));

@@ -80,6 +80,18 @@ QMenu::right-arrow {
 QMenu::item:selected { background: #3d6f9f; }
 QMenu::item:disabled { color: #6f7580; background: transparent; }
 QMenu::separator { height: 1px; background: #3a3d45; margin: 4px 6px; }
+QToolButton#CustomRemoveButton {
+    background: transparent;
+    color: #d96b6b;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    font-size: 13pt;
+    font-weight: 700;
+    padding: 0px 0px 2px 0px;
+}
+QToolButton#CustomRemoveButton:hover { background: rgba(217, 107, 107, 36); color: #ff8080; border-color: #d96b6b; }
+QToolButton#CustomRemoveButton:pressed { background: rgba(217, 107, 107, 64); color: #ffffff; }
+
 QFrame#TopBar, QFrame#SidePanel, QFrame#PagesPanel, QFrame#PreviewViewportPanel, QFrame#PreviewSettingsPanel {
     background-color: #2d2f33;
     border: 1px solid #444850;

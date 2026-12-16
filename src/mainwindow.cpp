@@ -337,6 +337,13 @@ QString autosaveFileName(const QString& fileName)
 MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     : QMainWindow(parent)
 {
+    {
+        QPalette pal = palette();
+        pal.setColor(QPalette::Window, QColor(0x1e, 0x20, 0x24));
+        pal.setColor(QPalette::Base, QColor(0x28, 0x2a, 0x2e));
+        setPalette(pal);
+        setAutoFillBackground(true);
+    }
     QSettings settings;
     m_recentDirectory = settings.value(QStringLiteral("recentDirectory")).toString();
     m_textureRoot = settings.value(QStringLiteral("textureRoot")).toString();
@@ -3434,9 +3441,20 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
     if (m_compileDropButton)
         m_compileDropButton->setVisible(!readOnly);
 
+    const QString profPath = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
+    QElapsedTimer rwTimer;
+    if (!profPath.isEmpty()) rwTimer.start();
+    auto logRw = [&](const char* step) {
+        if (profPath.isEmpty()) return;
+        QFile f(profPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+            f.write(QStringLiteral("  rebuildWorkspace.%1 = +%2 ms\n").arg(QLatin1String(step)).arg(rwTimer.elapsed()).toUtf8());
+    };
     rebuildNavigation();
+    logRw("rebuildNavigation");
     const QString fallback = landscape ? QStringLiteral("Landscape") : QStringLiteral("Overview");
     showPage(m_pageFactories.contains(preferredPage) ? preferredPage : fallback);
+    logRw("showPage");
     for (auto it = tabIndices.cbegin(); it != tabIndices.cend(); ++it) {
         if (auto* tabs = qobject_cast<QTabWidget*>(m_pageByName.value(it.key(), nullptr))) {
             if (tabs->count() > 0)
@@ -3444,7 +3462,9 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         }
     }
     filterCurrentPage(m_search->text());
+    logRw("filterCurrentPage");
     m_preview->setMaterial(m_document);
+    logRw("previewSetMaterial");
     QTimer::singleShot(200, this, &MainWindow::updateTextureWatcher);
     for (auto it = scrollOffsets.cbegin(); it != scrollOffsets.cend(); ++it) {
         QWidget* scope = m_pageByName.value(it.key(), nullptr);

@@ -418,10 +418,6 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
     m_removeButton->setFixedSize(26, 26);
     m_removeButton->setCursor(Qt::PointingHandCursor);
     m_removeButton->setToolTip(tr("Remove %1").arg(spec.title));
-    m_removeButton->setStyleSheet(QStringLiteral(
-        "QToolButton { background: transparent; color: #d96b6b; border: 1px solid transparent; border-radius: 3px; font-size: 13pt; font-weight: 700; padding: 0px 0px 2px 0px; }"
-        "QToolButton:hover { background: rgba(217, 107, 107, 36); color: #ff8080; border-color: #d96b6b; }"
-        "QToolButton:pressed { background: rgba(217, 107, 107, 64); color: #ffffff; }"));
     m_removeButton->hide();
     connect(m_removeButton, &QToolButton::clicked, this, &OpenPbrInputCard::removeRequested);
     header->addWidget(m_removeButton, 0, Qt::AlignTop);
@@ -580,13 +576,17 @@ void OpenPbrInputCard::resetToDefaults()
 void OpenPbrInputCard::updateGearButtonStyle()
 {
     if (!m_gearButton) return;
+    static const QIcon kGearDefault = makeGearIcon(QColor(0xc8, 0xcd, 0xd4));
+    static const QIcon kGearCustom  = makeGearIcon(QColor(0xff, 0xaa, 0x40));
     const bool customized = !isDefaultTexSettings(m_texSettings, m_spec.isColor);
-    m_gearButton->setIcon(makeGearIcon(customized ? QColor(0xff, 0xaa, 0x40) : QColor(0xc8, 0xcd, 0xd4)));
+    m_gearButton->setIcon(customized ? kGearCustom : kGearDefault);
 }
 
 void OpenPbrInputCard::updateLinkButtonStyle()
 {
     if (!m_linkButton) return;
+    static const QIcon kLinkDefault = makeLinkIcon(QColor(0xc8, 0xcd, 0xd4));
+    static const QIcon kLinkActive  = makeLinkIcon(QColor(0xff, 0xff, 0xff));
     const bool linked = !m_linkInfo.isEmpty();
     if (property("linked").toBool() != linked) {
         setProperty("linked", linked);
@@ -594,13 +594,15 @@ void OpenPbrInputCard::updateLinkButtonStyle()
         style()->polish(this);
         update();
     }
-    m_linkButton->setIcon(makeLinkIcon(linked ? QColor(0xff, 0xff, 0xff) : QColor(0xc8, 0xcd, 0xd4)));
-    m_linkButton->setStyleSheet(linked
-        ? QStringLiteral(
+    m_linkButton->setIcon(linked ? kLinkActive : kLinkDefault);
+    if (linked) {
+        m_linkButton->setStyleSheet(QStringLiteral(
             "QToolButton { padding: 0px; min-height: 24px; max-height: 24px; min-width: 24px; max-width: 24px; "
             "border: 1px solid #f0a54a; background: #a66524; border-radius: 3px; }"
-            "QToolButton:hover { background: #bf762c; border-color: #ffbe6b; }")
-        : QString());
+            "QToolButton:hover { background: #bf762c; border-color: #ffbe6b; }"));
+    } else if (!m_linkButton->styleSheet().isEmpty()) {
+        m_linkButton->setStyleSheet(QString());
+    }
     if (linked) {
         const QString rel = m_linkInfo.value(QStringLiteral("relativePath")).toString();
         const QString swz = m_linkInfo.value(QStringLiteral("swizzle")).toString().toUpper();
