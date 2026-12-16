@@ -1483,8 +1483,7 @@ void PbrPreviewGL::setShape(Shape shape)
         const int subs = m_displacementTessellation ? std::max(64, m_planeSubdivisions) : m_planeSubdivisions;
         setBaseMesh(subs > 1 ? PreviewMeshes::planeGrid(m_planeOrientation, subs, m_planeAspect) : PreviewMeshes::plane(m_planeOrientation, m_planeTwoSided, m_planeAspect));
     }
-    else if (shape == Shape::Cube) setBaseMesh(PreviewMeshes::cube());
-    else if (shape == Shape::BeveledCube) setBaseMesh(PreviewMeshes::beveledCube(m_cubeBevel));
+    else if (shape == Shape::Cube) setBaseMesh(m_cubeBevel <= 1e-4f ? PreviewMeshes::cube() : PreviewMeshes::beveledCube(m_cubeBevel));
     else if (shape == Shape::Sphere) setBaseMesh(PreviewMeshes::sphere());
     else if (!m_mesh.isValid()) return;
     m_submesh = 0; frameObject(); update();
@@ -1495,8 +1494,8 @@ void PbrPreviewGL::setCubeBevel(float bevel)
     const float clamped = std::clamp(bevel, 0.0f, 1.0f);
     if (std::abs(clamped - m_cubeBevel) < 1e-5f) return;
     m_cubeBevel = clamped;
-    if (m_shape == Shape::BeveledCube) {
-        setBaseMesh(PreviewMeshes::beveledCube(m_cubeBevel));
+    if (m_shape == Shape::Cube) {
+        setBaseMesh(m_cubeBevel <= 1e-4f ? PreviewMeshes::cube() : PreviewMeshes::beveledCube(m_cubeBevel));
         update();
     }
 }
@@ -5573,14 +5572,13 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_shape=new QComboBox(modelField);m_shape->setObjectName(QStringLiteral("PreviewModel"));
     m_shape->addItem(tr("Plane"), int(PbrPreviewGL::Shape::Plane));
     m_shape->addItem(tr("Cube"), int(PbrPreviewGL::Shape::Cube));
-    m_shape->addItem(tr("Beveled Cube"), int(PbrPreviewGL::Shape::BeveledCube));
     m_shape->addItem(tr("Sphere"), int(PbrPreviewGL::Shape::Sphere));
     m_shape->addItem(tr("Imported Mesh"), int(PbrPreviewGL::Shape::Custom));
     m_shape->setToolTip(tr("Choose the geometry used to preview the current material."));modelRow->addWidget(m_shape,1);
     m_loadMesh=new QPushButton(tr("Import…"),modelField);m_loadMesh->setToolTip(tr("Import a static NIF, FBX, OBJ, or glTF/GLB preview mesh (or drag-and-drop onto the viewport)."));modelRow->addWidget(m_loadMesh);sceneForm->addRow(tr("Model"),modelField);
     m_cubeBevelLabel=new QLabel(tr("Bevel"),scene);
-    m_cubeBevel=new DragNumericEdit(scene);m_cubeBevel->setRange(0.0,1.0);m_cubeBevel->setSingleStep(0.02);m_cubeBevel->setDecimals(2);m_cubeBevel->setDragSensitivity(0.005);m_cubeBevel->setValue(0.12);
-    m_cubeBevel->setToolTip(tr("Edge bevel radius for the Beveled Cube preview mesh (0 = sharp cube, 1 = sphere)."));
+    m_cubeBevel=new DragNumericEdit(scene);m_cubeBevel->setRange(0.0,1.0);m_cubeBevel->setSingleStep(0.02);m_cubeBevel->setDecimals(2);m_cubeBevel->setDragSensitivity(0.005);m_cubeBevel->setValue(0.0);
+    m_cubeBevel->setToolTip(tr("Edge bevel radius for the Cube preview mesh (0 = no bevel, 1 = sphere)."));
     sceneForm->addRow(m_cubeBevelLabel,m_cubeBevel);
     m_planeOptionsLabel=new QLabel(tr("Plane setup"),scene);
     m_planeOptions=new QWidget(scene);auto* planeRow=new QHBoxLayout(m_planeOptions);planeRow->setContentsMargins(0,0,0,0);planeRow->setSpacing(6);
@@ -5716,7 +5714,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(m_uvTiling,[this]{m_uvTiling->setValue(1.0);});
         r.add(m_ground,[this]{m_ground->setChecked(true);});
         r.add(m_groundColor,[this]{m_groundColor->setColor(QColor(0x7f,0x7f,0x7f));});
-        r.add(m_cubeBevel,[this]{m_cubeBevel->setValue(0.12);});
+        r.add(m_cubeBevel,[this]{m_cubeBevel->setValue(0.0);});
         r.add(m_grid,[this]{m_grid->setChecked(true);});
         r.add(m_projection,[this]{m_projection->setCurrentIndex(0);});
         r.add(m_fov,[this]{m_fov->setValue(45.0);});
@@ -6289,7 +6287,7 @@ void MaterialPreviewWidget::refreshMeshControls()
     const QString uvHint=mesh.hasUv1?tr("Uses the mesh's authored UV1 coordinates."):tr("This mesh has no distinct UV1 coordinates; UV1 mirrors UV0 for preview.");
     m_uvSet->setItemData(1,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(2,uvHint,Qt::ToolTipRole);m_uvSet->setItemData(3,uvHint,Qt::ToolTipRole);
     const bool showPlaneOptions=curShape==PbrPreviewGL::Shape::Plane;m_planeOptionsLabel->setVisible(showPlaneOptions);m_planeOptions->setVisible(showPlaneOptions);m_planeSubdivisionsLabel->setVisible(showPlaneOptions);m_planeSubdivisions->setVisible(showPlaneOptions);
-    const bool showBevelOptions=curShape==PbrPreviewGL::Shape::BeveledCube;m_cubeBevelLabel->setVisible(showBevelOptions);m_cubeBevel->setVisible(showBevelOptions);
+    const bool showBevelOptions=curShape==PbrPreviewGL::Shape::Cube;m_cubeBevelLabel->setVisible(showBevelOptions);m_cubeBevel->setVisible(showBevelOptions);
     QString status=mesh.sourcePath.isEmpty()?tr("Built-in mesh: %1 vertices, %2 triangles.").arg(mesh.vertices.size()).arg(mesh.indices.size()/3):mesh.diagnostics.join(QStringLiteral(" "));
     m_shape->setToolTip(status);m_importStatus->setText(status);m_importStatus->setToolTip(mesh.sourcePath);m_importStatus->setVisible(curShape==PbrPreviewGL::Shape::Custom);m_materialCanvas->setSubmesh(m_submesh->currentIndex(),m_allSubmeshes->isChecked());
 }
@@ -6957,13 +6955,14 @@ void MaterialPreviewWidget::loadPreviewSettings()
     QSignalBlocker a(m_shape),b(m_projection),c(m_background),d(m_debug),e(m_ground),f(m_compare),gridBlocker(m_grid),h(m_planeOrientation),i(m_twoSided),j(m_allSubmeshes),k(m_uvSet),landscapeBlocker(m_landscapeLayer),aaBlocker(m_antiAliasing);
     QSignalBlocker l(m_keyIntensity),m(m_keyYaw),n(m_keyPitch),o(m_environmentIntensity),p(m_environmentYaw),q(m_exposure),r(m_temperature),shadowBlocker(m_shadows),shadowIntensityBlocker(m_shadowIntensity),deriveBlocker(m_deriveExrLighting),presetBlocker(m_lightingPreset);
     {
-        const int savedShape = std::clamp(s.value(QStringLiteral("Preview/shape"), 0).toInt(), 0, 4);
+        int savedShape = std::clamp(s.value(QStringLiteral("Preview/shape"), 0).toInt(), 0, 4);
+        if (savedShape == 4) savedShape = int(PbrPreviewGL::Shape::Cube); // migrated legacy BeveledCube
         const int idx = m_shape->findData(savedShape);
         m_shape->setCurrentIndex(idx >= 0 ? idx : 0);
     }
     {
         QSignalBlocker bb(m_cubeBevel);
-        m_cubeBevel->setValue(std::clamp(s.value(QStringLiteral("Preview/cubeBevel"), 0.12).toDouble(), 0.0, 1.0));
+        m_cubeBevel->setValue(std::clamp(s.value(QStringLiteral("Preview/cubeBevel"), 0.0).toDouble(), 0.0, 1.0));
         m_materialCanvas->setCubeBevel(float(m_cubeBevel->value()));
         m_referenceCanvas->setCubeBevel(float(m_cubeBevel->value()));
     }

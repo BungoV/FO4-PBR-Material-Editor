@@ -66,7 +66,7 @@ private:
 class PbrPreviewGL final : public QWidget {
     Q_OBJECT
 public:
-    enum class Shape { Plane = 0, Cube = 1, Sphere = 2, Custom = 3, BeveledCube = 4 };
+    enum class Shape { Plane = 0, Cube = 1, Sphere = 2, Custom = 3 };
     enum class Projection { Perspective, Orthographic };
     enum class Background { Cubemap, Gray, Black, White, Checkerboard };
     enum class DebugView {
@@ -379,7 +379,7 @@ private:
     void setBaseMesh(PreviewMesh mesh);
     void applyWindAnimation(double timeSec);
     Shape m_shape = Shape::Plane;
-    float m_cubeBevel = 0.12f;
+    float m_cubeBevel = 0.0f;
     PreviewMeshes::PlaneOrientation m_planeOrientation = PreviewMeshes::PlaneOrientation::XY;
     bool m_planeTwoSided = true;
     int m_planeSubdivisions = 16;
