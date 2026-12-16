@@ -652,7 +652,6 @@ signals:
     // thing rather than isolate one of its maps.
     void splitMapChanged(const QString& portId);
     void materialActivated(const QString& materialPath);
-    void extractEmbeddedNifMaterialRequested(const QString& nifPath, int submeshIndex, bool toPbr);
     void inspectorVisibilityChanged(bool visible);
 
 public:

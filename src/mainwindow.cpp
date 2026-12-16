@@ -336,16 +336,6 @@ QString autosaveFileName(const QString& fileName)
 } // namespace
 
 
-namespace {
-void buildPbrFromLegacyBgsm(const Bgsm::Material& mat,
-                            const QString& srcPath,
-                            bool isSavedSrc,
-                            const QString& cleanOut,
-                            const QString& texRoot,
-                            Pbr::MaterialDocument* outDoc,
-                            TexturePacker::SourceCompileTarget* outTarget);
-} // namespace
-
 MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     : QMainWindow(parent)
 {
@@ -1870,118 +1860,6 @@ void MainWindow::buildWindow()
             openFile(path);
         }
     });
-    connect(m_preview, &MaterialPreviewWidget::extractEmbeddedNifMaterialRequested, this,
-        [this](const QString& nifPath, int submeshIndex, bool toPbr) {
-            if (!m_preview) return;
-            const PreviewMesh mesh = m_preview->activeMesh();
-            if (submeshIndex < 0 || submeshIndex >= mesh.submeshes.size()) return;
-            const PreviewSubmesh& sm = mesh.submeshes[submeshIndex];
-
-            Bgsm::Material mat;
-            mat.kind = sm.shaderIsEffect ? Bgsm::Kind::Bgem : Bgsm::Kind::Bgsm;
-            mat.version = 2;
-            mat.uOffset = sm.uOffset; mat.vOffset = sm.vOffset;
-            mat.uScale = sm.uScale; mat.vScale = sm.vScale;
-            mat.alpha = sm.alpha;
-            mat.alphaTest = sm.alphaTest;
-            mat.alphaTestRef = quint8(std::clamp(sm.alphaThreshold, 0, 255));
-            mat.blendMode = sm.alphaBlend ? Bgsm::AlphaBlendMode::Standard : Bgsm::AlphaBlendMode::None;
-            mat.zBufferWrite = sm.zBufferWrite;
-            mat.zBufferTest = sm.zBufferTest;
-            mat.twoSided = sm.twoSided;
-            mat.specularEnabled = sm.specularEnabled;
-            mat.specularColor = sm.specularColor;
-            mat.specularMult = sm.specularMult;
-            mat.smoothness = sm.smoothness;
-            mat.environmentMapping = sm.environmentMapping;
-            mat.environmentMappingMaskScale = sm.envMapScale;
-            mat.emitEnabled = sm.emitEnabled;
-            mat.emittanceColor = sm.emissiveColor;
-            mat.emittanceMult = sm.emissiveMult;
-            if (mat.kind == Bgsm::Kind::Bgsm) {
-                mat.diffuseTexture = sm.diffuseTexture;
-                mat.normalTexture = sm.normalTexture;
-                mat.smoothSpecTexture = sm.smoothSpecTexture;
-                mat.glowTexture = sm.glowTexture;
-                mat.envmapTexture = sm.envmapTexture;
-                mat.greyscaleTexture = sm.greyscaleTexture;
-            } else {
-                mat.baseTexture = sm.diffuseTexture;
-                mat.normalTexture = sm.normalTexture;
-                mat.envmapTexture = sm.envmapTexture;
-                mat.envmapMaskTexture = sm.envmapMaskTexture;
-                mat.greyscaleTexture = sm.greyscaleTexture;
-                mat.baseColor = sm.emissiveColor;
-                mat.baseColorScale = sm.emissiveMult;
-            }
-
-            QString stem = sm.name;
-            for (QChar& c : stem) {
-                if (!c.isLetterOrNumber() && c != QLatin1Char('_') && c != QLatin1Char('-')) c = QLatin1Char('_');
-            }
-            if (stem.isEmpty()) stem = QStringLiteral("EmbeddedMaterial");
-            const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : QFileInfo(nifPath).absolutePath();
-            const QString ext = toPbr ? QStringLiteral(".pbrmsrc")
-                : (sm.shaderIsEffect ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc"));
-            const QString filter = toPbr
-                ? tr("PBR Material Source (*.pbrmsrc);;All Files (*.*)")
-                : tr("Legacy Material Source (*.bgsmsrc *.bgemsrc);;All Files (*.*)");
-            const QString outPath = QFileDialog::getSaveFileName(this,
-                toPbr ? tr("Extract Embedded NIF Material to .pbrmsrc") : tr("Extract Embedded NIF Material to Legacy Source"),
-                QDir(startDir).filePath(stem + ext), filter);
-            if (outPath.isEmpty()) return;
-            const QString cleanOut = QDir::cleanPath(QDir::fromNativeSeparators(outPath));
-
-            QString err;
-            if (toPbr) {
-                Pbr::MaterialDocument doc;
-                TexturePacker::SourceCompileTarget target;
-                buildPbrFromLegacyBgsm(mat, nifPath, false, cleanOut, m_textureRoot, &doc, &target);
-                if (!TexturePacker::saveSourceFile(cleanOut, doc, target, &err)) {
-                    QMessageBox::critical(this, tr("Extract Failed"), err);
-                    return;
-                }
-            } else {
-                QFile f(cleanOut);
-                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                    QMessageBox::critical(this, tr("Extract Failed"), f.errorString());
-                    return;
-                }
-                f.write(Bgsm::writeJson(mat));
-            }
-
-            if (sm.shaderBlockRef != 0xFFFFFFFFu && QFileInfo::exists(nifPath)) {
-                const QString normOut = QDir::fromNativeSeparators(cleanOut);
-                const int mIdx = normOut.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
-                QString relMat = (mIdx >= 0) ? normOut.mid(mIdx + 1) : (QStringLiteral("Materials/") + QFileInfo(cleanOut).fileName());
-                if (relMat.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
-                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".pbrm");
-                else if (relMat.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive))
-                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".bgsm");
-                else if (relMat.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive))
-                    relMat = relMat.left(relMat.size() - 8) + QStringLiteral(".bgem");
-                relMat = QDir::toNativeSeparators(relMat);
-
-                if (QMessageBox::question(this, tr("Patch NIF Material Path?"),
-                        tr("Extracted \"%1\".\n\nPatch \"%2\" (%3) so its shader points to:\n%4\n\n(You can choose to save a new copy or overwrite.)")
-                            .arg(QFileInfo(cleanOut).fileName(), QFileInfo(nifPath).fileName(), sm.name, relMat),
-                        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
-                    const QString outNif = QFileDialog::getSaveFileName(this, tr("Save Patched NIF"),
-                        nifPath, tr("Fallout 4 NIF (*.nif);;All Files (*.*)"));
-                    if (!outNif.isEmpty()) {
-                        if (!PreviewMeshes::patchNifShaderMaterialPath(nifPath, sm.shaderBlockRef, sm.shaderIsEffect, relMat, outNif, &err))
-                            QMessageBox::warning(this, tr("Patch NIF Failed"), err);
-                        else
-                            m_preview->importMeshFile(outNif, true);
-                    }
-                }
-            }
-
-            rebuildMaterialBrowser();
-            if (toPbr) openFile(cleanOut);
-            else openLegacyBgsmTab(cleanOut);
-            statusBar()->showMessage(tr("Extracted embedded NIF material (%1) -> %2").arg(sm.name, QFileInfo(cleanOut).fileName()), 5000);
-        });
     QWidget* inspectorPanel = m_preview->detachInspectorPanel();
     auto* defaultRightCol = new QSplitter(Qt::Vertical, m_splitter);
     defaultRightCol->setObjectName(QStringLiteral("PanelColumnSplitter"));
@@ -3854,51 +3732,6 @@ void buildPbrFromLegacyBgsm(const Bgsm::Material& mat,
     }
 }
 
-Bgsm::Material bgsmFromPreviewSubmesh(const PreviewSubmesh& sm)
-{
-    Bgsm::Material mat;
-    mat.kind = sm.shaderIsEffect ? Bgsm::Kind::Bgem : Bgsm::Kind::Bgsm;
-    mat.version = 2;
-    mat.uOffset = sm.uOffset; mat.vOffset = sm.vOffset;
-    mat.uScale = sm.uScale; mat.vScale = sm.vScale;
-    mat.alpha = sm.alpha;
-    mat.alphaTest = sm.alphaTest;
-    mat.alphaTestRef = quint8(std::clamp(sm.alphaThreshold, 0, 255));
-    mat.blendMode = sm.alphaBlend ? Bgsm::AlphaBlendMode::Standard : Bgsm::AlphaBlendMode::None;
-    mat.zBufferWrite = sm.zBufferWrite;
-    mat.zBufferTest = sm.zBufferTest;
-    mat.twoSided = sm.twoSided;
-    mat.specularEnabled = sm.specularEnabled;
-    mat.specularColor = sm.specularColor;
-    mat.specularMult = sm.specularMult;
-    mat.smoothness = sm.smoothness;
-    mat.environmentMapping = sm.environmentMapping;
-    mat.environmentMappingMaskScale = sm.envMapScale;
-    mat.emitEnabled = sm.emitEnabled;
-    mat.emittanceColor = sm.emissiveColor;
-    mat.emittanceMult = sm.emissiveMult;
-    mat.castShadows = true;
-    mat.receiveShadows = true;
-    if (mat.kind == Bgsm::Kind::Bgsm) {
-        mat.diffuseTexture = sm.diffuseTexture;
-        mat.normalTexture = sm.normalTexture;
-        mat.smoothSpecTexture = sm.smoothSpecTexture;
-        mat.glowTexture = sm.glowTexture;
-        mat.glowmap = !sm.glowTexture.isEmpty();
-        mat.envmapTexture = sm.envmapTexture;
-        mat.greyscaleTexture = sm.greyscaleTexture;
-    } else {
-        mat.baseTexture = sm.diffuseTexture;
-        mat.normalTexture = sm.normalTexture;
-        mat.envmapTexture = sm.envmapTexture;
-        mat.envmapMaskTexture = sm.envmapMaskTexture;
-        mat.greyscaleTexture = sm.greyscaleTexture;
-        mat.baseColor = sm.emissiveColor;
-        mat.baseColorScale = sm.emissiveMult;
-    }
-    return mat;
-}
-
 } // namespace
 
 void MainWindow::showBatchOperations()
@@ -3943,7 +3776,6 @@ void MainWindow::showBatchOperations()
     operation->addItem(tr("Re-save (normalize fields)"));
     operation->addItem(tr("Batch Convert Legacy (.bgsmsrc / .bgemsrc -> .pbrmsrc)"));
     operation->addItem(tr("Batch Decompile (.bgsm / .bgem -> .bgsmsrc / .bgemsrc)"));
-    operation->addItem(tr("Patch NIF Embedded Materials (.nif -> .bgsm / .bgem)"));
     form->addRow(tr("Operation"), operation);
 
     auto* targetCombo = new QComboBox(&dialog);
@@ -4021,10 +3853,7 @@ void MainWindow::showBatchOperations()
     const auto updateFieldState = [&] {
         const int op = operation->currentIndex();
         setRowVisible(targetLabel, targetCombo, op >= 1 && op <= 4);
-        setRowVisible(modOutLabel, modOutRow, op == 0 || op == 7);
-        modOutEdit->setPlaceholderText(op == 7
-            ? tr("Optional output Data folder (writes patched Meshes/ + Materials/ here; leave blank to patch in-place with .bak backup)")
-            : tr("Optional fallback mod Data folder (used if a .pbrmsrc has no saved compile target)"));
+        setRowVisible(modOutLabel, modOutRow, op == 0);
         setRowVisible(oldPrefixLabel, oldPrefixEdit, op == 2);
         setRowVisible(newPrefixLabel, newPrefixEdit, op == 2);
         setRowVisible(sectionLabel, sectionEdit, op == 3);
@@ -4058,8 +3887,6 @@ void MainWindow::showBatchOperations()
             filters << QStringLiteral("*.bgsmsrc") << QStringLiteral("*.bgemsrc");
         } else if (op == 6) {
             filters << QStringLiteral("*.bgsm") << QStringLiteral("*.bgem");
-        } else if (op == 7) {
-            filters << QStringLiteral("*.nif");
         } else {
             const QString mode = targetCombo->currentData().toString();
             if (mode == QLatin1String("pbrmsrc") || mode == QLatin1String("both")) filters << QStringLiteral("*.pbrmsrc");
@@ -4175,140 +4002,6 @@ void MainWindow::showBatchOperations()
                     continue;
                 }
                 report->appendPlainText(tr("[DECOMPILED] %1 -> %2 (%3 texture(s))").arg(fi.fileName(), QFileInfo(outSrc).fileName()).arg(extracted));
-                ++changed;
-                continue;
-            }
-
-            if (op == 7) {
-                // Batch Patch NIF Embedded Materials (.nif -> real binary .bgsm/.bgem + patched .nif)
-                QString err;
-                const QVector<PreviewSubmesh> embedded = PreviewMeshes::scanNifEmbeddedMaterials(file, &err);
-                if (!err.isEmpty()) {
-                    report->appendPlainText(tr("[FAIL] %1: %2").arg(QDir(rootDir).relativeFilePath(file), err));
-                    ++failed;
-                    continue;
-                }
-                if (embedded.isEmpty()) {
-                    ++skippedCount;
-                    continue;
-                }
-
-                const QString normFile = QDir::cleanPath(QDir::fromNativeSeparators(file));
-                const QFileInfo fi(normFile);
-                const QString nifStem = fi.completeBaseName();
-
-                // Determine relative path under Meshes/ (or relative to rootDir)
-                QString relUnderMeshes;
-                QString dataRoot;
-                const int meshesIdx = normFile.indexOf(QStringLiteral("/meshes/"), 0, Qt::CaseInsensitive);
-                if (meshesIdx >= 0) {
-                    dataRoot = normFile.left(meshesIdx);
-                    relUnderMeshes = normFile.mid(meshesIdx + 8); // after "/meshes/"
-                } else {
-                    dataRoot = QDir::cleanPath(QDir::fromNativeSeparators(rootDir));
-                    relUnderMeshes = QDir(dataRoot).relativeFilePath(normFile);
-                }
-                const QString relDirPart = QFileInfo(relUnderMeshes).path();
-                const QString matSubdir = (relDirPart == QLatin1String(".") || relDirPart.isEmpty()) ? QString() : relDirPart;
-
-                const QString targetDataRoot = !fallbackMod.isEmpty() ? fallbackMod : dataRoot;
-                const QString outNifPath = !fallbackMod.isEmpty()
-                    ? QDir::cleanPath(QDir(targetDataRoot).filePath(QStringLiteral("Meshes/") + relUnderMeshes))
-                    : normFile;
-
-                auto sanitizeName = [](QString s) {
-                    for (QChar& c : s) {
-                        if (!c.isLetterOrNumber() && c != QLatin1Char('_') && c != QLatin1Char('-')) c = QLatin1Char('_');
-                    }
-                    while (s.contains(QStringLiteral("__"))) s.replace(QStringLiteral("__"), QStringLiteral("_"));
-                    return s.trimmed();
-                };
-
-                // Deduplicate identical BGSM/BGEM binary payloads within the same NIF
-                QHash<QByteArray, QString> payloadToRelMat;
-                QVector<QPair<QString, QByteArray>> filesToWrite;
-                QVector<PreviewMeshes::NifShaderPatch> patches;
-                QStringList shapeLines;
-
-                for (int si = 0; si < embedded.size(); ++si) {
-                    const PreviewSubmesh& sm = embedded[si];
-                    const Bgsm::Material mat = bgsmFromPreviewSubmesh(sm);
-                    const QByteArray binBytes = Bgsm::writeBinary(mat);
-                    const QString ext = sm.shaderIsEffect ? QStringLiteral(".bgem") : QStringLiteral(".bgsm");
-
-                    QString relMatGamePath;
-                    const auto dupIt = payloadToRelMat.constFind(binBytes);
-                    if (dupIt != payloadToRelMat.constEnd()) {
-                        relMatGamePath = dupIt.value();
-                    } else {
-                        QString matBase = nifStem;
-                        if (embedded.size() > 1) {
-                            QString sh = sanitizeName(sm.name);
-                            if (sh.isEmpty()) sh = QStringLiteral("shader_%1").arg(si);
-                            if (sh.compare(nifStem, Qt::CaseInsensitive) != 0)
-                                matBase += QLatin1Char('_') + sh;
-                        }
-                        // Avoid filename collisions within this NIF
-                        QString candidateRel = matSubdir.isEmpty()
-                            ? (QStringLiteral("Materials/") + matBase + ext)
-                            : (QStringLiteral("Materials/") + matSubdir + QLatin1Char('/') + matBase + ext);
-                        int suffix = 2;
-                        while (std::any_of(filesToWrite.cbegin(), filesToWrite.cend(), [&](const auto& kv) {
-                            return kv.first.compare(candidateRel, Qt::CaseInsensitive) == 0;
-                        })) {
-                            const QString numbered = QStringLiteral("%1_%2").arg(matBase).arg(suffix++);
-                            candidateRel = matSubdir.isEmpty()
-                                ? (QStringLiteral("Materials/") + numbered + ext)
-                                : (QStringLiteral("Materials/") + matSubdir + QLatin1Char('/') + numbered + ext);
-                        }
-                        relMatGamePath = QDir::toNativeSeparators(candidateRel);
-                        payloadToRelMat.insert(binBytes, relMatGamePath);
-                        filesToWrite.push_back({candidateRel, binBytes});
-                    }
-
-                    patches.push_back({sm.shaderBlockRef, sm.shaderIsEffect, relMatGamePath});
-                    shapeLines << tr("    %1 -> %2").arg(sm.name, relMatGamePath);
-                }
-
-                if (!apply) {
-                    report->appendPlainText(tr("[WOULD PATCH] %1 (%2 shader(s), %3 material file(s))")
-                        .arg(QDir(rootDir).relativeFilePath(file)).arg(patches.size()).arg(filesToWrite.size()));
-                    for (const QString& ln : shapeLines) report->appendPlainText(ln);
-                    ++changed;
-                    continue;
-                }
-
-                // Write binary .bgsm / .bgem files
-                bool writeOk = true;
-                for (const auto& kv : filesToWrite) {
-                    const QString absMat = QDir::cleanPath(QDir(targetDataRoot).filePath(kv.first));
-                    QDir().mkpath(QFileInfo(absMat).absolutePath());
-                    QFile mf(absMat);
-                    if (!mf.open(QIODevice::WriteOnly | QIODevice::Truncate) || mf.write(kv.second) != kv.second.size()) {
-                        err = tr("Failed writing %1: %2").arg(absMat, mf.errorString());
-                        writeOk = false;
-                        break;
-                    }
-                }
-                if (!writeOk) {
-                    report->appendPlainText(tr("[FAIL] %1: %2").arg(QDir(rootDir).relativeFilePath(file), err));
-                    ++failed;
-                    continue;
-                }
-
-                // If patching in-place, create a one-time .bak backup if not already present
-                if (fallbackMod.isEmpty()) {
-                    const QString bakPath = normFile + QStringLiteral(".bak");
-                    if (!QFileInfo::exists(bakPath)) QFile::copy(normFile, bakPath);
-                }
-
-                if (!PreviewMeshes::patchNifShaderMaterialPaths(normFile, patches, outNifPath, &err)) {
-                    report->appendPlainText(tr("[FAIL] %1: %2").arg(QDir(rootDir).relativeFilePath(file), err));
-                    ++failed;
-                    continue;
-                }
-                report->appendPlainText(tr("[PATCHED] %1 (%2 shader(s), %3 material file(s))")
-                    .arg(QDir(rootDir).relativeFilePath(file)).arg(patches.size()).arg(filesToWrite.size()));
                 ++changed;
                 continue;
             }
