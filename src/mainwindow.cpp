@@ -5301,10 +5301,10 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
                     [liveMat](int idx) { liveMat->modelSpaceNormals = (idx == 1); });
             }});
         if (isSourceFormat) {
-            specs.push_back({tr("Smoothness (Source)"), tr("Unpacked smoothness [0..1] - packs into _s.dds R"), QStringLiteral("SM"), QColor(110, 152, 124), &liveMat->smoothnessSource, false, {}});
-            specs.push_back({tr("Specular Mask (Source)"), tr("Unpacked specular mask [0..1] - packs into _s.dds G"), QStringLiteral("SP"), QColor(142, 146, 108), &liveMat->specularMaskSource, false, {}});
+            specs.push_back({tr("Gloss (Source)"), tr("Unpacked gloss [0..1] - packs into _s.dds R"), QStringLiteral("GL"), QColor(110, 152, 124), &liveMat->smoothnessSource, false, {}});
+            specs.push_back({tr("Specular (Source)"), tr("Unpacked specular [0..1] - packs into _s.dds G"), QStringLiteral("SP"), QColor(142, 146, 108), &liveMat->specularMaskSource, false, {}});
         }
-        specs.push_back({tr("Smooth Spec"), tr("R = Smoothness, G = Specular Mask - sSmoothSpecTexture"), QStringLiteral("S"), QColor(126, 148, 112), &liveMat->smoothSpecTexture, false,
+        specs.push_back({tr("Smooth Spec"), tr("R = Gloss, G = Specular - sSmoothSpecTexture"), QStringLiteral("S"), QColor(126, 148, 112), &liveMat->smoothSpecTexture, false,
             [&](QVBoxLayout* f, QWidget* p) {
                 addColorPicker(f, p, tr("Specular Color"), liveMat->specularColor, [liveMat](const QVector3D& c) { liveMat->specularColor = c; });
                 addDragNum(f, p, tr("Specular Multiplier"), liveMat->specularMult, 0.0, 10.0, 0.01, 4, [liveMat](double v) { liveMat->specularMult = float(v); });

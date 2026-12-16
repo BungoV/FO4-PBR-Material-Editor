@@ -1069,13 +1069,19 @@ bool decompileFromBinary(const Material& binaryMaterial,
 
     const QString outDir = QFileInfo(outputSrcPath).absolutePath();
     const QString baseName = QFileInfo(outputSrcPath).completeBaseName();
+    QString modRoot;
+    const QString relSubdir = deriveTextureSubdir(outputSrcPath, &modRoot);
+    const QString texDirAbs = relSubdir.isEmpty()
+        ? QDir(modRoot).filePath(QStringLiteral("Textures"))
+        : QDir(modRoot).filePath(QStringLiteral("Textures/") + relSubdir);
     QDir().mkpath(outDir);
+    QDir().mkpath(texDirAbs);
 
     std::atomic<int> extracted{0};
     auto savePng = [&](const QImage& img, const QString& suffix) -> QString {
         if (img.isNull()) return {};
         const QString fileName = baseName + suffix + QStringLiteral(".png");
-        const QString absOut = QDir(outDir).filePath(fileName);
+        const QString absOut = QDir(texDirAbs).filePath(fileName);
         // quality = 90 maps to fast lossless zlib level 1 in Qt's PNG writer (4-6x faster on 4K maps, still 100% lossless)
         if (img.save(absOut, "PNG", 90)) {
             extracted.fetch_add(1, std::memory_order_relaxed);
@@ -1137,9 +1143,9 @@ bool decompileFromBinary(const Material& binaryMaterial,
         QImage smImg = extractChannel(img, 0);
         QImage spImg = extractChannel(img, 1);
         auto futSp = std::async(std::launch::async, [&, spImg = std::move(spImg)]() {
-            return savePng(spImg, QStringLiteral("_specular_mask"));
+            return savePng(spImg, QStringLiteral("_specular"));
         });
-        QString smPath = savePng(smImg, QStringLiteral("_smoothness"));
+        QString smPath = savePng(smImg, QStringLiteral("_gloss"));
         QString spPath = futSp.get();
         return {smPath, spPath};
     });
