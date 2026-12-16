@@ -65,6 +65,7 @@
 #include <algorithm>
 #include <utility>
 #include "mainwindow_detail.h"
+#include "normaltoao.h"
 
 MainWindow::PageLayout MainWindow::createPage(const QString& title, const QString& description)
 {
@@ -801,6 +802,57 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     addSettingField(QStringLiteral("Shading/Core"),
                         numberField("specularAaStrength", "Specular AA scale", 1.0, 0.0, 4.0, 0.01, "Scales specular anti-aliasing."));
                 }
+            } else if (pid == QLatin1String("ambient_occlusion")) {
+                auto* genBtn = new QPushButton(tr("Generate from Normal…"), grid);
+                genBtn->setToolTip(tr("Generate a normal-map-based Ambient Occlusion PNG from this layer's Geometry Normal (no mesh bake required)."));
+                connect(genBtn, &QPushButton::clicked, this, [this, uvSet, sk, pageTitle] {
+                    const Pbr::TextureSlotState nrmSlot = m_document.textureSlot(uvSet, sk("Normal"));
+                    QString nrmPath = nrmSlot.path.trimmed();
+                    if (nrmPath.isEmpty()) {
+                        nrmPath = QFileDialog::getOpenFileName(this, tr("Select Normal Map for AO Generation"), m_recentDirectory,
+                            tr("Textures (*.png *.tga *.dds *.tif *.tiff *.jpg *.webp *.bmp);;All Files (*.*)"));
+                        if (nrmPath.isEmpty()) return;
+                    }
+                    const QString resolved = TextureImage::resolvePath(nrmPath, m_textureRoot);
+                    const QImage nrmImg = TextureImage::load(resolved.isEmpty() ? nrmPath : resolved, m_textureRoot);
+                    if (nrmImg.isNull()) {
+                        QMessageBox::warning(this, tr("Normal Map Unavailable"),
+                            tr("Could not load normal map:\n%1").arg(QDir::toNativeSeparators(nrmPath)));
+                        return;
+                    }
+                    const QFileInfo nfi(resolved.isEmpty() ? nrmPath : resolved);
+                    QString stem = nfi.completeBaseName();
+                    for (const QString& suf : {QStringLiteral("_geometry_normal"), QStringLiteral("_normal"), QStringLiteral("_norm"), QStringLiteral("_nrm"), QStringLiteral("_n")}) {
+                        if (stem.endsWith(suf, Qt::CaseInsensitive) && stem.size() > suf.size()) {
+                            stem.chop(suf.size());
+                            break;
+                        }
+                    }
+                    const QString defOut = QDir::cleanPath(nfi.absoluteDir().filePath(stem + QStringLiteral("_ambient_occlusion.png")));
+                    const bool defFlip = nrmSlot.values.value(QStringLiteral("texSettings_geometry_normal")).toObject()
+                        .value(QStringLiteral("flipGreen")).toBool(false);
+
+                    NormalToAo::NormalToAoDialog dlg(nrmImg, defOut, defFlip, this);
+                    if (dlg.exec() != QDialog::Accepted || dlg.savedPath().isEmpty()) return;
+
+                    const QString aoAuthored = TextureImage::authoredPathForFile(dlg.savedPath(), m_textureRoot);
+                    applyDocumentChange(tr("Generate Ambient Occlusion from Normal"), [this, uvSet, sk, aoAuthored] {
+                        Pbr::TextureSlotState s = m_document.textureSlot(uvSet, sk("Rmaos"));
+                        s.enabled = true;
+                        s.values.insert(QStringLiteral("ambient_occlusion_enabled"), true);
+                        s.values.insert(QStringLiteral("ambient_occlusion_override"), false);
+                        s.values.insert(QStringLiteral("swapB"), QJsonObject{
+                            {QStringLiteral("path"), aoAuthored},
+                            {QStringLiteral("channel"), QStringLiteral("R")}
+                        });
+                        m_document.setTextureSlot(uvSet, sk("Rmaos"), s);
+                    });
+                    statusBar()->showMessage(tr("Generated AO -> %1").arg(QFileInfo(dlg.savedPath()).fileName()), 5000);
+                    QTimer::singleShot(0, this, [this, pageTitle] { rebuildWorkspace(pageTitle); });
+                });
+                auto* lbl = new QLabel(tr("Generator"), grid);
+                lbl->setFixedWidth(OpenPbrInputCard::LabelColumnWidth);
+                form->addRow(lbl, genBtn);
             } else if (pid == QLatin1String("geometry_height")) {
                 if (!secondary) {
                     addSettingField(QStringLiteral("Geometry/Source"), toggleField("invert", "Invert height", false, "Reverses high and low values."));
