@@ -5315,7 +5315,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     // Scene Outliner (placed in the Outliner tab below the 3D viewport)
     m_outlinerPanel = new QWidget(this);
     auto* outlinerLayout = new QVBoxLayout(m_outlinerPanel);
-    outlinerLayout->setContentsMargins(8, 8, 8, 8);
+    outlinerLayout->setContentsMargins(6, 6, 6, 6);
     outlinerLayout->setSpacing(6);
     m_outlinerFilter = new QLineEdit(m_outlinerPanel);
     m_outlinerFilter->setPlaceholderText(tr("Filter scene…"));
@@ -5830,7 +5830,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
 
     const auto addHeading=[](QFormLayout* form,const QString& text){auto* heading=new QLabel(text,form->parentWidget());heading->setObjectName(QStringLiteral("PreviewSubheading"));form->addRow(heading);};
 
-    auto* scene=new QWidget(tabs);auto* sceneForm=new QFormLayout(scene);sceneForm->setContentsMargins(8,8,8,8);sceneForm->setVerticalSpacing(6);
+    auto* scene=new QWidget(tabs);auto* sceneForm=new QFormLayout(scene);sceneForm->setContentsMargins(6,6,6,6);sceneForm->setVerticalSpacing(6);
     addHeading(sceneForm,tr("Preview Object"));
     auto* modelField=new QWidget(scene);auto* modelRow=new QHBoxLayout(modelField);modelRow->setContentsMargins(0,0,0,0);modelRow->setSpacing(6);
     m_shape=new QComboBox(modelField);m_shape->setObjectName(QStringLiteral("PreviewModel"));
@@ -5997,7 +5997,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     }
     tabs->addTab(wrapSettingsTab(scene),tr("Scene"));
 
-    auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(8,8,8,8);lightingForm->setVerticalSpacing(6);
+    auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(6,6,6,6);lightingForm->setVerticalSpacing(6);
     addHeading(lightingForm,tr("Environment"));
     m_cubemap=new QComboBox(lighting);
     m_cubemap->setObjectName(QStringLiteral("PreviewEnvironment"));m_cubemap->setToolTip(tr("Choose an HDRI panorama (.exr / .hdr) or DDS cubemap for reflections and ambient light."));
@@ -6114,7 +6114,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     }
     tabs->addTab(wrapSettingsTab(lighting),tr("Lighting"));
 
-    auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(8,8,8,8);displayForm->setVerticalSpacing(6);
+    auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(6,6,6,6);displayForm->setVerticalSpacing(6);
     m_exposure=spin(-8,8,.25,tr(" EV"),display);
     m_tonemap=new QComboBox(display);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)"),tr("GT7 (Physical)")});m_tonemap->setCurrentIndex(4);
     m_tonemap->setToolTip(tr("HDR-to-display transform. ACES is filmic and punchy, AgX keeps saturated emissives from skewing hue, Reinhard is the soft legacy curve, Linear clamps raw output for honest comparisons. "
@@ -6317,7 +6317,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         m_referenceLabel->setText(tr("None"));
     });
     tabs->addTab(wrapSettingsTab(display),tr("Display"));
-    auto* states=new QWidget(tabs);auto* statesForm=new QFormLayout(states);statesForm->setContentsMargins(8,8,8,8);statesForm->setVerticalSpacing(6);
+    auto* states=new QWidget(tabs);auto* statesForm=new QFormLayout(states);statesForm->setContentsMargins(6,6,6,6);statesForm->setVerticalSpacing(6);
     auto* statesIntro=new QLabel(tr("Simulates the runtime's per-state amounts, with the tag interaction physics applied. Preview-only; never stored in the material."),states);
     statesIntro->setObjectName(QStringLiteral("Muted"));statesIntro->setWordWrap(true);statesForm->addRow(statesIntro);
     m_stateRows=new QWidget(states);auto* stateRowsForm=new QFormLayout(m_stateRows);stateRowsForm->setContentsMargins(0,0,0,0);stateRowsForm->setVerticalSpacing(6);

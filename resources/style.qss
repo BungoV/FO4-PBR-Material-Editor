@@ -114,7 +114,7 @@ QLabel#PreviewSubheading {
     border-bottom: 1px solid #484b50;
 }
 QLabel#Muted { color: #aeb3ba; }
-QLabel#GroupTitle { color: #f0a54a; font-weight: 600; padding-top: 5px; }
+QLabel#GroupTitle { color: #f0a54a; font-weight: 600; padding-top: 0px; }
 QLabel#StateBadge { font-size: 10pt; font-weight: 600; padding: 0 2px; background:transparent; color:#777c84; }
 QLabel#StateBadge[stateKind="override"] { color:#68b7f0; }
 QLabel#StateBadge[stateKind="invalid"] { color:#ff8484; }
@@ -369,7 +369,7 @@ QTabWidget::pane {
     border-bottom-left-radius: 4px;
     border-bottom-right-radius: 4px;
     background: #2d2f33;
-    padding: 3px;
+    padding: 0px;
     top: -1px;
 }
 QTabBar { background: transparent; border: none; outline: none; }

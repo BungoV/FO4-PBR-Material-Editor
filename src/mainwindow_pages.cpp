@@ -75,7 +75,7 @@ MainWindow::PageLayout MainWindow::createPage(const QString& title, const QStrin
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     auto* host = new QWidget(scroll);
     auto* content = new QVBoxLayout(host);
-    content->setContentsMargins(0, 0, 5, 6);
+    content->setContentsMargins(0, 0, 0, 0);
     content->setSpacing(6);
     auto* intro = new QFrame(host);
     intro->setObjectName(QStringLiteral("Card"));
@@ -363,7 +363,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
     bulkActions->setObjectName(QStringLiteral("Card"));
     bulkActions->setProperty("searchText", tr("copy paste reset UV layer texture overrides expand collapse all"));
     auto* bulkRow = new QHBoxLayout(bulkActions);
-    bulkRow->setContentsMargins(8, 5, 5, 5);
+    bulkRow->setContentsMargins(6, 6, 6, 6);
     if (secondary) {
         auto* layerToggle = new QToolButton(bulkActions);
         layerToggle->setObjectName(QStringLiteral("InputToggle"));
@@ -423,7 +423,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
         auto* packStrip = new QFrame(page.page);
         packStrip->setObjectName(QStringLiteral("Card"));
         auto* stripRow = new QHBoxLayout(packStrip);
-        stripRow->setContentsMargins(8, 4, 5, 4);
+        stripRow->setContentsMargins(6, 6, 6, 6);
         stripRow->setSpacing(6);
         auto* stripLabel = new QLabel(packStrip);
         stripLabel->setObjectName(QStringLiteral("Muted"));

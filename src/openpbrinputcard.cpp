@@ -469,7 +469,7 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
     // Body: single texture row + single constant value row (+ optional CS2 map-owned params)
     m_body = new QWidget(this);
     m_bodyLayout = new QVBoxLayout(m_body);
-    m_bodyLayout->setContentsMargins(64, 2, 0, 2);
+    m_bodyLayout->setContentsMargins(64, 0, 0, 3);
     m_bodyLayout->setSpacing(6);
     auto* bodyLayout = m_bodyLayout;
 
