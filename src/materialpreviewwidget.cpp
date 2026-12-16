@@ -3030,7 +3030,7 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
                 rightBound = std::min(rightBound, g.left() - 10);
         }
         const int maxPillW = rightBound - 10;
-        if (maxPillW >= 36) {
+        if (maxPillW >= 84) {
             const QString shown = fm.elidedText(badge, Qt::ElideRight, std::max(1, maxPillW - 14));
             const int tw = std::min(maxPillW, fm.horizontalAdvance(shown) + 14);
             const QRectF pill(10, pillTop, tw, th);
@@ -3040,19 +3040,32 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
             painter.drawRoundedRect(pill, 4.0, 4.0);
             painter.setPen(QColor(195, 210, 228, 215));
             painter.drawText(pill, Qt::AlignCenter, shown);
-            bottomLeftStackY -= (th + 6);
         }
+        bottomLeftStackY -= (th + 6);
     }
     if(m_pathTraced){
-        // Convergence readout for the progressive path-traced render.
-        painter.setPen(QColor(223,226,230,200));
-        const QString denName = activeTraceDenoiserName();
-        const QString denTag = denName.isEmpty() ? QString() : (QStringLiteral(" - ") + denName);
-        painter.drawText(QRectF(10,bottomLeftStackY-18,width()-20,18),Qt::AlignLeft|Qt::AlignVCenter,
-            m_accumSamples>=m_traceMaxSamples
+        // Convergence readout for the progressive path-traced render (elide or hide when viewport is very narrow).
+        const int lineTop = bottomLeftStackY - 18;
+        int ptRight = width() - 10;
+        for (QObject* child : children()) {
+            auto* w = qobject_cast<QWidget*>(child);
+            if (!w || !w->isVisible()) continue;
+            const QRect g = w->geometry();
+            if (g.bottom() >= lineTop - 2 && g.top() <= bottomLeftStackY + 2 && g.left() > 10)
+                ptRight = std::min(ptRight, g.left() - 10);
+        }
+        const int maxPtW = ptRight - 10;
+        if (maxPtW >= 96) {
+            painter.setPen(QColor(223,226,230,200));
+            const QString denName = activeTraceDenoiserName();
+            const QString denTag = denName.isEmpty() ? QString() : (QStringLiteral(" - ") + denName);
+            const QString fullPt = m_accumSamples>=m_traceMaxSamples
                 ? tr("Path Traced - converged (%1 spp)%2").arg(m_traceMaxSamples).arg(denTag)
-                : tr("Path Traced - %1 / %2 spp%3").arg(m_accumSamples).arg(m_traceMaxSamples).arg(denTag));
-        bottomLeftStackY -= 20;
+                : tr("Path Traced - %1 / %2 spp%3").arg(m_accumSamples).arg(m_traceMaxSamples).arg(denTag);
+            const QString elidedPt = QFontMetrics(painter.font()).elidedText(fullPt, Qt::ElideRight, maxPtW);
+            painter.drawText(QRectF(10, lineTop, maxPtW, 18), Qt::AlignLeft|Qt::AlignVCenter, elidedPt);
+            bottomLeftStackY -= 20;
+        }
     }
     if(m_freeCamera){
         // FPS crosshair + flight hint.
