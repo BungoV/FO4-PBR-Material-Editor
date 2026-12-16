@@ -4450,7 +4450,7 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
         painter.fillRect(rect(), QColor(26, 26, 29));
         painter.setPen(QColor(138, 144, 156));
         painter.drawText(rect(), Qt::AlignCenter, tr("Initializing Vulkan 1.2 viewport…"));
-        QTimer::singleShot(0, this, [this] {
+        QTimer::singleShot(40, this, [this] {
             const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
             QElapsedTimer et;
             if (!prof.isEmpty()) et.start();

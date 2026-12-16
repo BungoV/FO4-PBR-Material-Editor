@@ -33,6 +33,8 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QTimer>
+#include <QPointer>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -1257,33 +1259,40 @@ void OpenPbrInputCard::updateThumbnail()
         return;
     }
 
-    const TextureImage::Diagnostics info = TextureImage::inspect(trimmed, m_textureRoot);
-    if (info.valid) {
-        const bool isLooseSource = m_isSourceFile
-            || trimmed.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".tga"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".tiff"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".psd"), Qt::CaseInsensitive)
-            || trimmed.endsWith(QStringLiteral(".psb"), Qt::CaseInsensitive);
-        const bool isPot = (info.width > 0 && (info.width & (info.width - 1)) == 0)
-            && (info.height > 0 && (info.height & (info.height - 1)) == 0);
-        const double mib = double(info.fileSize) / (1024.0 * 1024.0);
-        if (isLooseSource) {
-            const QString potNote = isPot ? QString() : tr(" - non-power-of-two");
-            m_infoLabel->setText(tr("%1×%2 - %3 - %4 MiB (source)%5")
-                .arg(info.width).arg(info.height).arg(info.format).arg(mib, 0, 'f', 2).arg(potNote));
-        } else {
-            m_infoLabel->setText(info.summary());
-        }
-        m_infoLabel->setStyleSheet(isPot ? QString() : QStringLiteral("color: #d4a259;"));
-        m_infoLabel->show();
-    } else {
-        m_infoLabel->setText(tr("Unresolved texture path"));
-        m_infoLabel->setStyleSheet(QStringLiteral("color: #d96b6b;"));
-        m_infoLabel->show();
-    }
+    const bool isLooseSource = m_isSourceFile
+        || trimmed.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".tga"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".tiff"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".psd"), Qt::CaseInsensitive)
+        || trimmed.endsWith(QStringLiteral(".psb"), Qt::CaseInsensitive);
+    const QString texRoot = m_textureRoot;
+    QPointer<OpenPbrInputCard> self(this);
+    QThreadPool::globalInstance()->start([self, trimmed, texRoot, isLooseSource]() {
+        const TextureImage::Diagnostics info = TextureImage::inspect(trimmed, texRoot);
+        QMetaObject::invokeMethod(self, [self, trimmed, isLooseSource, info]() {
+            if (!self || self->m_path.trimmed() != trimmed) return;
+            if (info.valid) {
+                const bool isPot = (info.width > 0 && (info.width & (info.width - 1)) == 0)
+                    && (info.height > 0 && (info.height & (info.height - 1)) == 0);
+                const double mib = double(info.fileSize) / (1024.0 * 1024.0);
+                if (isLooseSource) {
+                    const QString potNote = isPot ? QString() : tr(" - non-power-of-two");
+                    self->m_infoLabel->setText(tr("%1×%2 - %3 - %4 MiB (source)%5")
+                        .arg(info.width).arg(info.height).arg(info.format).arg(mib, 0, 'f', 2).arg(potNote));
+                } else {
+                    self->m_infoLabel->setText(info.summary());
+                }
+                self->m_infoLabel->setStyleSheet(isPot ? QString() : QStringLiteral("color: #d4a259;"));
+                self->m_infoLabel->show();
+            } else {
+                self->m_infoLabel->setText(tr("Unresolved texture path"));
+                self->m_infoLabel->setStyleSheet(QStringLiteral("color: #d96b6b;"));
+                self->m_infoLabel->show();
+            }
+        }, Qt::QueuedConnection);
+    });
 
     Pbr::TextureSlotState thumbState;
     thumbState.enabled = true;

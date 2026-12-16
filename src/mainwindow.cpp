@@ -44,6 +44,8 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QPointer>
+#include <QThreadPool>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocalServer>
@@ -3546,13 +3548,13 @@ void MainWindow::rebuildMaterialBrowser()
             collectExpanded(m_materialBrowser->topLevelItem(i));
     }
 
-    m_materialBrowser->clear();
     QStringList validRoots;
     for (const QString& r : m_browserRoots) {
         if (!r.isEmpty() && QDir(r).exists() && !validRoots.contains(r, Qt::CaseInsensitive))
             validRoots.append(r);
     }
     if (validRoots.isEmpty()) {
+        m_materialBrowser->clear();
         if (m_browserRootLabel) {
             m_browserRootLabel->setText(tr("No workspace folder selected"));
             m_browserRootLabel->setToolTip(QString());
@@ -3574,128 +3576,161 @@ void MainWindow::rebuildMaterialBrowser()
         }
     }
     const QString filter = m_browserFilter ? m_browserFilter->text().trimmed() : QString();
-    const bool multiRoot = validRoots.size() > 1;
+    QStringList nameFilters;
+    if (m_filterPbrmSrc) nameFilters << QStringLiteral("*.pbrmsrc");
+    if (m_filterPbrm) nameFilters << QStringLiteral("*.pbrm");
+    if (m_filterBgsmSrc) nameFilters << QStringLiteral("*.bgsmsrc") << QStringLiteral("*.bgemsrc");
+    if (m_filterBgsm) nameFilters << QStringLiteral("*.bgsm") << QStringLiteral("*.bgem");
+    if (m_filterNif) nameFilters << QStringLiteral("*.nif");
 
-    QHash<QString, QTreeWidgetItem*> folderNodes;
-    QTreeWidgetItem* restoredCurrent = nullptr;
-
-    for (const QString& rootPath : validRoots) {
-        const QDir rootDir(rootPath);
-        QTreeWidgetItem* wsNode = nullptr;
-        if (multiRoot) {
-            wsNode = new QTreeWidgetItem(m_materialBrowser);
-            const QString wsLabel = QFileInfo(rootPath).fileName().isEmpty()
-                ? QDir::toNativeSeparators(rootPath) : QFileInfo(rootPath).fileName();
-            wsNode->setText(0, wsLabel);
-            wsNode->setToolTip(0, QDir::toNativeSeparators(rootPath));
-            wsNode->setData(0, Qt::UserRole, rootPath);
-            wsNode->setData(0, Qt::UserRole + 1, true);
-            wsNode->setForeground(0, QColor(0xd8, 0xde, 0xe8));
-            QFont wf = wsNode->font(0);
-            wf.setBold(true);
-            wsNode->setFont(0, wf);
-            folderNodes.insert(rootPath, wsNode);
-        }
-
-        auto ensureFolderNode = [&](const QString& relDir) -> QTreeWidgetItem* {
-            if (relDir.isEmpty() || relDir == QLatin1String(".")) return wsNode;
-            const QString fullKey = rootPath + QLatin1Char('/') + relDir;
-            if (auto* existing = folderNodes.value(fullKey, nullptr)) return existing;
-            const QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-            QString accum;
-            QTreeWidgetItem* parent = wsNode;
-            for (const QString& part : parts) {
-                accum = accum.isEmpty() ? part : (accum + QLatin1Char('/') + part);
-                const QString nodeKey = rootPath + QLatin1Char('/') + accum;
-                if (auto* found = folderNodes.value(nodeKey, nullptr)) {
-                    parent = found;
-                    continue;
+    // Walk workspace folders off the GUI thread so startup and refreshes never stall the UI.
+    const int gen = ++m_browserScanGen;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, gen, validRoots, nameFilters, filter,
+                                          expandedPaths, selectedPaths, currentPath, scrollVal, hadItems]() {
+        QVector<QPair<QString, QStringList>> perRootFiles;
+        perRootFiles.reserve(validRoots.size());
+        QStringList watchDirs;
+        constexpr int kMaxWatchedDirs = 200;
+        for (const QString& rootPath : validRoots) {
+            const QDir rootDir(rootPath);
+            QStringList files;
+            if (!nameFilters.isEmpty()) {
+                QDirIterator it(rootPath, nameFilters, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    const QString f = it.next();
+                    if (!filter.isEmpty() && !QFileInfo(f).fileName().contains(filter, Qt::CaseInsensitive)
+                        && !rootDir.relativeFilePath(f).contains(filter, Qt::CaseInsensitive))
+                        continue;
+                    files.append(f);
                 }
-                auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
-                node->setText(0, part);
-                node->setData(0, Qt::UserRole, rootDir.filePath(accum));
-                node->setForeground(0, QColor(0xa6, 0xae, 0xbc));
-                folderNodes.insert(nodeKey, node);
-                parent = node;
+                files.sort(Qt::CaseInsensitive);
             }
-            return parent;
-        };
-
-        QStringList nameFilters;
-        if (m_filterPbrmSrc) nameFilters << QStringLiteral("*.pbrmsrc");
-        if (m_filterPbrm) nameFilters << QStringLiteral("*.pbrm");
-        if (m_filterBgsmSrc) nameFilters << QStringLiteral("*.bgsmsrc") << QStringLiteral("*.bgemsrc");
-        if (m_filterBgsm) nameFilters << QStringLiteral("*.bgsm") << QStringLiteral("*.bgem");
-        if (m_filterNif) nameFilters << QStringLiteral("*.nif");
-        QStringList files;
-        if (!nameFilters.isEmpty()) {
-            QDirIterator it(rootPath, nameFilters, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                const QString f = it.next();
-                if (!filter.isEmpty() && !QFileInfo(f).fileName().contains(filter, Qt::CaseInsensitive)
-                    && !rootDir.relativeFilePath(f).contains(filter, Qt::CaseInsensitive))
-                    continue;
-                files.append(f);
+            perRootFiles.append({rootPath, std::move(files)});
+            if (watchDirs.size() < kMaxWatchedDirs) {
+                watchDirs.append(QDir::cleanPath(rootPath));
+                QDirIterator dit(rootPath, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
+                                 QDirIterator::Subdirectories);
+                while (dit.hasNext() && watchDirs.size() < kMaxWatchedDirs)
+                    watchDirs.append(QDir::cleanPath(dit.next()));
             }
-            files.sort(Qt::CaseInsensitive);
         }
+        QMetaObject::invokeMethod(self, [self, gen, validRoots, filter, perRootFiles = std::move(perRootFiles),
+                                         watchDirs = std::move(watchDirs),
+                                         expandedPaths, selectedPaths, currentPath, scrollVal, hadItems]() {
+            if (!self || self->m_browserScanGen != gen || !self->m_materialBrowser) return;
+            self->m_materialBrowser->setUpdatesEnabled(false);
+            self->m_materialBrowser->clear();
+            const bool multiRoot = validRoots.size() > 1;
+            QHash<QString, QTreeWidgetItem*> folderNodes;
+            QTreeWidgetItem* restoredCurrent = nullptr;
 
-        for (const QString& full : files) {
-            const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(full));
-            const QString relDir = QFileInfo(rel).path();
-            QTreeWidgetItem* parent = ensureFolderNode(relDir);
-            auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_materialBrowser);
-            const QString name = QFileInfo(full).fileName();
-            leaf->setText(0, name);
-            leaf->setToolTip(0, QDir::toNativeSeparators(full));
-            leaf->setData(0, Qt::UserRole, full);
             static const QIcon kBrowserIconPbrmSrc = makeFormatMatIcon(QColor(0xd2, 0x65, 0x6f));
             static const QIcon kBrowserIconPbrm    = makeFormatMatIcon(QColor(0xe2, 0xb4, 0x6a));
             static const QIcon kBrowserIconBgsmSrc = makeFormatMatIcon(QColor(0x5b, 0xc0, 0xbe));
             static const QIcon kBrowserIconBgsm    = makeFormatMatIcon(QColor(0x7d, 0x9e, 0xc4));
             static const QIcon kBrowserIconNif     = makeFormatMeshIcon();
-            QColor col(0xe6, 0xe9, 0xef);
-            QIcon icon = kBrowserIconPbrmSrc;
-            if (name.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
-                col = QColor(0xe2, 0xb4, 0x6a);
-                icon = kBrowserIconPbrm;
-            } else if (name.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) {
-                col = QColor(0x6e, 0xc8, 0xc4);
-                icon = kBrowserIconBgsmSrc;
-            } else if (name.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)) {
-                col = QColor(0x8e, 0xb2, 0xdb);
-                icon = kBrowserIconBgsm;
-            } else if (name.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
-                col = QColor(0xe6, 0x91, 0x45);
-                icon = kBrowserIconNif;
+
+            for (const auto& [rootPath, files] : perRootFiles) {
+                const QDir rootDir(rootPath);
+                QTreeWidgetItem* wsNode = nullptr;
+                if (multiRoot) {
+                    wsNode = new QTreeWidgetItem(self->m_materialBrowser);
+                    const QString wsLabel = QFileInfo(rootPath).fileName().isEmpty()
+                        ? QDir::toNativeSeparators(rootPath) : QFileInfo(rootPath).fileName();
+                    wsNode->setText(0, wsLabel);
+                    wsNode->setToolTip(0, QDir::toNativeSeparators(rootPath));
+                    wsNode->setData(0, Qt::UserRole, rootPath);
+                    wsNode->setData(0, Qt::UserRole + 1, true);
+                    wsNode->setForeground(0, QColor(0xd8, 0xde, 0xe8));
+                    QFont wf = wsNode->font(0);
+                    wf.setBold(true);
+                    wsNode->setFont(0, wf);
+                    folderNodes.insert(rootPath, wsNode);
+                }
+
+                auto ensureFolderNode = [&](const QString& relDir) -> QTreeWidgetItem* {
+                    if (relDir.isEmpty() || relDir == QLatin1String(".")) return wsNode;
+                    const QString fullKey = rootPath + QLatin1Char('/') + relDir;
+                    if (auto* existing = folderNodes.value(fullKey, nullptr)) return existing;
+                    const QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+                    QString accum;
+                    QTreeWidgetItem* parent = wsNode;
+                    for (const QString& part : parts) {
+                        accum = accum.isEmpty() ? part : (accum + QLatin1Char('/') + part);
+                        const QString nodeKey = rootPath + QLatin1Char('/') + accum;
+                        if (auto* found = folderNodes.value(nodeKey, nullptr)) {
+                            parent = found;
+                            continue;
+                        }
+                        auto* node = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(self->m_materialBrowser);
+                        node->setText(0, part);
+                        node->setData(0, Qt::UserRole, rootDir.filePath(accum));
+                        node->setForeground(0, QColor(0xa6, 0xae, 0xbc));
+                        folderNodes.insert(nodeKey, node);
+                        parent = node;
+                    }
+                    return parent;
+                };
+
+                for (const QString& full : files) {
+                    const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(full));
+                    const QString relDir = QFileInfo(rel).path();
+                    QTreeWidgetItem* parent = ensureFolderNode(relDir);
+                    auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(self->m_materialBrowser);
+                    const QString name = QFileInfo(full).fileName();
+                    leaf->setText(0, name);
+                    leaf->setToolTip(0, QDir::toNativeSeparators(full));
+                    leaf->setData(0, Qt::UserRole, full);
+                    QColor col(0xe6, 0xe9, 0xef);
+                    QIcon icon = kBrowserIconPbrmSrc;
+                    if (name.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive)) {
+                        col = QColor(0xe2, 0xb4, 0x6a);
+                        icon = kBrowserIconPbrm;
+                    } else if (name.endsWith(QStringLiteral(".bgsmsrc"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgemsrc"), Qt::CaseInsensitive)) {
+                        col = QColor(0x6e, 0xc8, 0xc4);
+                        icon = kBrowserIconBgsmSrc;
+                    } else if (name.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive) || name.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)) {
+                        col = QColor(0x8e, 0xb2, 0xdb);
+                        icon = kBrowserIconBgsm;
+                    } else if (name.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
+                        col = QColor(0xe6, 0x91, 0x45);
+                        icon = kBrowserIconNif;
+                    }
+                    leaf->setIcon(0, icon);
+                    leaf->setForeground(0, col);
+                    if (selectedPaths.contains(full)) leaf->setSelected(true);
+                    if (full == currentPath) restoredCurrent = leaf;
+                }
             }
-            leaf->setIcon(0, icon);
-            leaf->setForeground(0, col);
-            if (selectedPaths.contains(full)) leaf->setSelected(true);
-            if (full == currentPath) restoredCurrent = leaf;
-        }
-    }
 
-    if (!filter.isEmpty()) {
-        m_materialBrowser->expandAll();
-    } else if (hadItems) {
-        for (auto itNode = folderNodes.cbegin(); itNode != folderNodes.cend(); ++itNode) {
-            const QString p = itNode.value()->data(0, Qt::UserRole).toString();
-            if (expandedPaths.contains(p)) itNode.value()->setExpanded(true);
-            if (selectedPaths.contains(p)) itNode.value()->setSelected(true);
-            if (p == currentPath) restoredCurrent = itNode.value();
-        }
-    } else if (m_materialBrowser->topLevelItemCount() <= 8) {
-        for (int i = 0; i < m_materialBrowser->topLevelItemCount(); ++i)
-            m_materialBrowser->topLevelItem(i)->setExpanded(true);
-    }
+            if (!filter.isEmpty()) {
+                self->m_materialBrowser->expandAll();
+            } else if (hadItems) {
+                for (auto itNode = folderNodes.cbegin(); itNode != folderNodes.cend(); ++itNode) {
+                    const QString p = itNode.value()->data(0, Qt::UserRole).toString();
+                    if (expandedPaths.contains(p)) itNode.value()->setExpanded(true);
+                    if (selectedPaths.contains(p)) itNode.value()->setSelected(true);
+                    if (p == currentPath) restoredCurrent = itNode.value();
+                }
+            } else if (self->m_materialBrowser->topLevelItemCount() <= 8) {
+                for (int i = 0; i < self->m_materialBrowser->topLevelItemCount(); ++i)
+                    self->m_materialBrowser->topLevelItem(i)->setExpanded(true);
+            }
 
-    if (restoredCurrent)
-        m_materialBrowser->setCurrentItem(restoredCurrent, 0, QItemSelectionModel::NoUpdate);
-    if (hadItems && m_materialBrowser->verticalScrollBar())
-        m_materialBrowser->verticalScrollBar()->setValue(scrollVal);
+            if (restoredCurrent)
+                self->m_materialBrowser->setCurrentItem(restoredCurrent, 0, QItemSelectionModel::NoUpdate);
+            if (hadItems && self->m_materialBrowser->verticalScrollBar())
+                self->m_materialBrowser->verticalScrollBar()->setValue(scrollVal);
+            self->m_materialBrowser->setUpdatesEnabled(true);
 
-    updateBrowserWatcher();
+            if (self->m_browserWatcher) {
+                const QStringList existing = self->m_browserWatcher->directories();
+                if (!existing.isEmpty()) self->m_browserWatcher->removePaths(existing);
+                if (!watchDirs.isEmpty()) self->m_browserWatcher->addPaths(watchDirs);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::rebuildNavigation()

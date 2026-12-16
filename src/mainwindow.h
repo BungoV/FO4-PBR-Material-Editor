@@ -218,6 +218,7 @@ private:
     QStringList m_browserRoots;
     QFileSystemWatcher* m_browserWatcher = nullptr;
     QTimer* m_browserReloadTimer = nullptr;
+    int m_browserScanGen = 0;
     MaterialPreviewWidget* m_preview = nullptr;
     QSplitter* m_splitter = nullptr;
     QMap<QString, QWidget*> m_pageByName;
