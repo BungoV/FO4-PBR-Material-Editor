@@ -110,6 +110,7 @@ struct Material {
     QString smoothnessSource;
     QString specularMaskSource;
     QString compiledOutputPath;
+    QString linkedPbrSourcePath;
 
     bool isFallout76() const { return version > 2; }
 };

@@ -3966,6 +3966,13 @@ void MainWindow::showBatchOperations()
                     ++failed;
                     continue;
                 }
+                // Two-way link: record linked .pbrmsrc path back into the .bgsmsrc / .bgemsrc JSON
+                if (mat.linkedPbrSourcePath != outPbrmSrc) {
+                    mat.linkedPbrSourcePath = outPbrmSrc;
+                    QFile lf(file);
+                    if (lf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        lf.write(Bgsm::writeJson(mat));
+                }
                 report->appendPlainText(tr("[CONVERTED] %1 -> %2").arg(fi.fileName(), QFileInfo(outPbrmSrc).fileName()));
                 ++changed;
                 continue;
@@ -5836,9 +5843,16 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
             bulkRow->addWidget(saveSrcBtn);
             auto* toPbrBtn = new QPushButton(tr("Convert to PBR…"), bulkCard);
             toPbrBtn->setObjectName(QStringLiteral("DecompileButton"));
-            toPbrBtn->setToolTip(tr("Create a .pbrmsrc linked to this %1 and its input textures (with Gloss auto-inverted to Roughness).").arg(srcExt));
+            toPbrBtn->setToolTip(tr("Create a .pbrmsrc linked two-way with this %1 and its input textures (GARDEN OpenPBR math).").arg(srcExt));
             connect(toPbrBtn, &QPushButton::clicked, this, &MainWindow::convertLegacySourceToPbr);
             bulkRow->addWidget(toPbrBtn);
+            if (!mat.linkedPbrSourcePath.isEmpty() && QFileInfo::exists(mat.linkedPbrSourcePath)) {
+                const QString linkedPbr = mat.linkedPbrSourcePath;
+                auto* openPbrBtn = new QPushButton(tr("Open Linked PBR"), bulkCard);
+                openPbrBtn->setToolTip(tr("Open linked PBR material:\n%1").arg(QDir::toNativeSeparators(linkedPbr)));
+                connect(openPbrBtn, &QPushButton::clicked, this, [this, linkedPbr] { openFile(linkedPbr); });
+                bulkRow->addWidget(openPbrBtn);
+            }
         } else {
             auto* decompBtn = new QPushButton(tr("Decompile to %1…").arg(srcExt), bulkCard);
             decompBtn->setObjectName(QStringLiteral("DecompileButton"));
@@ -8074,9 +8088,101 @@ void MainWindow::convertLegacySourceToPbr()
         return;
     }
 
-    statusBar()->showMessage(tr("Converted %1 -> %2 (linked to original textures)")
+    // Two-way link: persist linkedPbrSourcePath back into the .bgsmsrc / .bgemsrc file so both know about each other
+    if (isSavedSrc) {
+        m_activeLegacyMat->linkedPbrSourcePath = cleanOut;
+        QFile sf(srcPath);
+        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            sf.write(Bgsm::writeJson(*m_activeLegacyMat));
+    }
+
+    statusBar()->showMessage(tr("Converted %1 -> %2 (two-way linked)")
         .arg(QFileInfo(srcPath).fileName(), QFileInfo(cleanOut).fileName()), 5000);
     rebuildMaterialBrowser();
     if (m_preview) m_preview->reloadSubmeshMaterials();
     openFile(cleanOut);
+}
+
+void MainWindow::regenerateFromLegacySource(const QString& singleSlotKey, const QString& singleSwapKey,
+                                            const QString& singleOverrideKey, const QString& singleParam)
+{
+    const QString legacySrc = m_document.setting(QStringLiteral("LegacySource"), QStringLiteral("file"), QString()).toString().trimmed();
+    if (legacySrc.isEmpty() || !QFileInfo::exists(legacySrc)) {
+        QMessageBox::warning(this, tr("Missing Legacy Source"),
+            tr("No linked legacy source (.bgsmsrc / .bgemsrc) found:\n%1").arg(QDir::toNativeSeparators(legacySrc)));
+        return;
+    }
+    Bgsm::Material mat;
+    QString err;
+    if (!Bgsm::readFile(legacySrc, &mat, &err)) {
+        QMessageBox::warning(this, tr("Regenerate Failed"), tr("Could not read %1:\n%2").arg(QFileInfo(legacySrc).fileName(), err));
+        return;
+    }
+
+    const QString outPath = m_document.fileName().isEmpty() ? legacySrc : m_document.fileName();
+    Pbr::MaterialDocument regen;
+    buildPbrFromLegacyBgsm(mat, QDir::cleanPath(QDir::fromNativeSeparators(legacySrc)), true,
+                           QDir::cleanPath(QDir::fromNativeSeparators(outPath)), m_textureRoot, &regen, nullptr);
+
+    if (singleParam.isEmpty()) {
+        if (QMessageBox::question(this, tr("Regenerate All from Legacy Source"),
+                tr("Re-derive all PBR inputs and settings from \"%1\" using GARDEN OpenPBR math?\n\nYou can Undo (Ctrl+Z) at any time.")
+                    .arg(QFileInfo(legacySrc).fileName()),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+            return;
+        applyDocumentChange(tr("Regenerate All from Legacy Source"), [this, regen] {
+            const QString curFile = m_document.fileName();
+            const QJsonObject regenJson = regen.toJson();
+            const QJsonObject uv0 = regenJson.value(QStringLiteral("textures")).toObject().value(QStringLiteral("UV0")).toObject();
+            for (auto it = uv0.constBegin(); it != uv0.constEnd(); ++it)
+                m_document.setTextureSlot(QStringLiteral("UV0"), it.key(), Pbr::TextureSlotState::fromJson(it.value().toObject()));
+            const QJsonObject settings = regenJson.value(QStringLiteral("settings")).toObject();
+            for (auto sit = settings.constBegin(); sit != settings.constEnd(); ++sit) {
+                const QJsonObject grp = sit.value().toObject();
+                for (auto kit = grp.constBegin(); kit != grp.constEnd(); ++kit)
+                    m_document.setSetting(sit.key(), kit.key(), kit.value());
+            }
+            m_document.setThinWalled(regen.thinWalled());
+            if (!curFile.isEmpty()) m_document.setFileName(curFile);
+        });
+        rebuildWorkspace(m_currentPage);
+        statusBar()->showMessage(tr("Regenerated all PBR inputs from %1").arg(QFileInfo(legacySrc).fileName()), 5000);
+        return;
+    }
+
+    // Regenerate just a single OpenPBR input from the linked legacy source without touching other authored inputs
+    const Pbr::TextureSlotState regenSlot = regen.textureSlot(QStringLiteral("UV0"), singleSlotKey);
+    applyDocumentChange(tr("Regenerate %1 from Legacy Source").arg(singleParam), [this, regenSlot, singleSlotKey, singleSwapKey, singleOverrideKey, singleParam] {
+        Pbr::TextureSlotState cur = m_document.textureSlot(QStringLiteral("UV0"), singleSlotKey);
+        const QString ek = singleParam + QStringLiteral("_enabled");
+        const QString tsk = QStringLiteral("texSettings_") + singleParam;
+        const QString lk = QStringLiteral("link_") + singleParam;
+
+        if (regenSlot.enabled) cur.enabled = true;
+        if (regenSlot.values.contains(ek)) cur.values.insert(ek, regenSlot.values.value(ek));
+        else cur.values.remove(ek);
+
+        if (!singleOverrideKey.isEmpty()) {
+            if (regenSlot.values.contains(singleOverrideKey)) cur.values.insert(singleOverrideKey, regenSlot.values.value(singleOverrideKey));
+            else cur.values.remove(singleOverrideKey);
+        }
+        if (regenSlot.values.contains(singleParam)) cur.values.insert(singleParam, regenSlot.values.value(singleParam));
+        else cur.values.remove(singleParam);
+
+        if (regenSlot.values.contains(tsk)) cur.values.insert(tsk, regenSlot.values.value(tsk));
+        else cur.values.remove(tsk);
+
+        if (regenSlot.values.contains(lk)) cur.values.insert(lk, regenSlot.values.value(lk));
+        else cur.values.remove(lk);
+
+        if (singleSwapKey.isEmpty()) {
+            cur.path = regenSlot.path;
+        } else {
+            if (regenSlot.values.contains(singleSwapKey)) cur.values.insert(singleSwapKey, regenSlot.values.value(singleSwapKey));
+            else cur.values.remove(singleSwapKey);
+        }
+        m_document.setTextureSlot(QStringLiteral("UV0"), singleSlotKey, cur);
+    });
+    rebuildWorkspace(m_currentPage);
+    statusBar()->showMessage(tr("Regenerated %1 from %2").arg(singleParam, QFileInfo(legacySrc).fileName()), 5000);
 }

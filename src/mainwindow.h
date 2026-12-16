@@ -186,6 +186,8 @@ private:
     void compileLegacyMaterial(bool askOutputPath);
     void decompileLegacyMaterial();
     void convertLegacySourceToPbr();
+    void regenerateFromLegacySource(const QString& singleSlotKey = {}, const QString& singleSwapKey = {},
+                                    const QString& singleOverrideKey = {}, const QString& singleParam = {});
     std::shared_ptr<Bgsm::Material> m_activeLegacyMat;
     QString m_activeLegacyPath;
     QString m_activeLegacyTexRoot;

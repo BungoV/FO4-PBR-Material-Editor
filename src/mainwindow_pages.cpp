@@ -234,7 +234,11 @@ QWidget* MainWindow::createMaterialInfoPage()
                 if (QFileInfo::exists(legacySrc)) openLegacyBgsmTab(legacySrc);
                 else QMessageBox::warning(this, tr("Missing Legacy Source"), tr("Could not find:\n%1").arg(QDir::toNativeSeparators(legacySrc)));
             });
+            auto* regenAllBtn = new QPushButton(tr("Regenerate All from Source"), linkCard);
+            regenAllBtn->setToolTip(tr("Re-derive all PBR inputs and settings from the linked legacy source using GARDEN OpenPBR math (undoable)."));
+            connect(regenAllBtn, &QPushButton::clicked, this, [this] { regenerateFromLegacySource(); });
             lay->addWidget(openBtn);
+            lay->addWidget(regenAllBtn);
             page.content->addWidget(linkCard);
         }
     }
@@ -1440,6 +1444,15 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     }
                     return QDir::cleanPath(fi.absoluteDir().filePath(stem + suffix + QStringLiteral(".png")));
                 };
+
+                // 0. Per-input Regeneration from Linked Legacy Source (.bgsmsrc / .bgemsrc)
+                const QString linkedLegacy = m_document.setting(QStringLiteral("LegacySource"), QStringLiteral("file"), QString()).toString().trimmed();
+                if (!linkedLegacy.isEmpty() && uvSet == QLatin1String("UV0")) {
+                    menu.addAction(tr("Regenerate %1 from Legacy Source").arg(spec.title), this, [this, slotKey, swapKey = spec.swapKey, overrideKey = spec.overrideKey, paramName] {
+                        regenerateFromLegacySource(slotKey, swapKey, overrideKey, paramName);
+                    });
+                    menu.addSeparator();
+                }
 
                 // 1. Contextual Generators
                 if (paramName == QLatin1String("ambient_occlusion")) {

@@ -442,6 +442,7 @@ bool readJsonMaterial(const QJsonObject& object, Kind kindHint, bool hasKindHint
         parsed.smoothnessSource = srcObj.value(QLatin1String("smoothnessSource")).toString();
         parsed.specularMaskSource = srcObj.value(QLatin1String("specularMaskSource")).toString();
         parsed.compiledOutputPath = srcObj.value(QLatin1String("compiledOutputPath")).toString();
+        parsed.linkedPbrSourcePath = srcObj.value(QLatin1String("linkedPbrSource")).toString();
     }
     Q_UNUSED(error);
     *material = parsed;
@@ -706,12 +707,14 @@ QByteArray writeJson(const Material& m)
         o.insert(QStringLiteral("fSoftDepth"), double(m.softDepth));
     }
     if (!m.opacitySource.isEmpty() || !m.smoothnessSource.isEmpty()
-        || !m.specularMaskSource.isEmpty() || !m.compiledOutputPath.isEmpty()) {
+        || !m.specularMaskSource.isEmpty() || !m.compiledOutputPath.isEmpty()
+        || !m.linkedPbrSourcePath.isEmpty()) {
         QJsonObject srcObj;
         if (!m.opacitySource.isEmpty()) srcObj.insert(QStringLiteral("opacitySource"), m.opacitySource);
         if (!m.smoothnessSource.isEmpty()) srcObj.insert(QStringLiteral("smoothnessSource"), m.smoothnessSource);
         if (!m.specularMaskSource.isEmpty()) srcObj.insert(QStringLiteral("specularMaskSource"), m.specularMaskSource);
         if (!m.compiledOutputPath.isEmpty()) srcObj.insert(QStringLiteral("compiledOutputPath"), m.compiledOutputPath);
+        if (!m.linkedPbrSourcePath.isEmpty()) srcObj.insert(QStringLiteral("linkedPbrSource"), m.linkedPbrSourcePath);
         o.insert(QStringLiteral("_editorSource"), srcObj);
     }
     return QJsonDocument(o).toJson(QJsonDocument::Indented);
