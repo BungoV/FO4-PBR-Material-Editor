@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -1939,6 +1940,312 @@ private:
     QLabel* m_warningLabel = nullptr;
     QLineEdit* m_outputEdit = nullptr;
     QTimer* m_rebakeTimer = nullptr;
+};
+
+// Interactive Smart Metalness Mask Starter (Specular Threshold + Target Color/Hue Match)
+class MetalnessStarterDialog final : public QDialog {
+public:
+    MetalnessStarterDialog(const QImage& fullBaseColor, const QImage& fullSpecMask,
+                           const QString& defaultOutputPath, QWidget* parent = nullptr)
+        : QDialog(parent), m_fullColor(fullBaseColor), m_fullSpec(fullSpecMask)
+    {
+        setWindowTitle(tr("Smart Metalness Mask Starter"));
+        resize(820, 540);
+
+        const int w = !fullBaseColor.isNull() ? fullBaseColor.width() : fullSpecMask.width();
+        const int h = !fullBaseColor.isNull() ? fullBaseColor.height() : fullSpecMask.height();
+        const int maxDim = std::max(w, h);
+        const float sc = (maxDim > 512) ? (512.0f / float(maxDim)) : 1.0f;
+        const int pw = std::max(1, int(std::lround(w * sc)));
+        const int ph = std::max(1, int(std::lround(h * sc)));
+        if (!fullBaseColor.isNull())
+            m_prevColor = fullBaseColor.scaled(pw, ph, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+        if (!fullSpecMask.isNull())
+            m_prevSpec = fullSpecMask.scaled(pw, ph, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(10, 10, 10, 10);
+        root->setSpacing(8);
+
+        auto* mainRow = new QHBoxLayout();
+        mainRow->setSpacing(10);
+
+        auto* prevWrap = new QFrame(this);
+        prevWrap->setObjectName(QStringLiteral("Card"));
+        auto* prevLay = new QVBoxLayout(prevWrap);
+        prevLay->setContentsMargins(6, 6, 6, 6);
+        prevLay->setSpacing(4);
+        m_previewLabel = new QLabel(prevWrap);
+        m_previewLabel->setMinimumSize(360, 360);
+        m_previewLabel->setAlignment(Qt::AlignCenter);
+        prevLay->addWidget(m_previewLabel, 1);
+
+        auto* prevBar = new QHBoxLayout();
+        m_splitCheck = new QCheckBox(tr("Split Color | Metalness"), prevWrap);
+        m_splitCheck->setChecked(true);
+        prevBar->addWidget(m_splitCheck);
+        prevBar->addStretch(1);
+        auto* resInfo = new QLabel(tr("Output: %1 x %2").arg(w).arg(h), prevWrap);
+        resInfo->setObjectName(QStringLiteral("Muted"));
+        prevBar->addWidget(resInfo);
+        prevLay->addLayout(prevBar);
+        mainRow->addWidget(prevWrap, 1);
+
+        auto* ctrlWrap = new QWidget(this);
+        ctrlWrap->setFixedWidth(340);
+        auto* ctrlLay = new QVBoxLayout(ctrlWrap);
+        ctrlLay->setContentsMargins(0, 0, 0, 0);
+        ctrlLay->setSpacing(8);
+
+        auto* intro = new QLabel(
+            tr("Build a starting Base Metalness mask from specular intensity and/or target color/hue range (e.g. gold trim, brass, chrome)."),
+            ctrlWrap);
+        intro->setObjectName(QStringLiteral("Muted"));
+        intro->setWordWrap(true);
+        ctrlLay->addWidget(intro);
+
+        auto* form = new QFormLayout();
+        form->setSpacing(6);
+
+        m_modeCombo = new QComboBox(ctrlWrap);
+        m_modeCombo->addItems({tr("Specular AND Color"), tr("Specular OR Color"), tr("Specular Only"), tr("Color Only")});
+        if (m_prevSpec.isNull()) m_modeCombo->setCurrentIndex(3);
+        else if (m_prevColor.isNull()) m_modeCombo->setCurrentIndex(2);
+        else m_modeCombo->setCurrentIndex(2);
+        form->addRow(tr("Mode"), m_modeCombo);
+
+        m_specThresh = new DragNumericEdit(ctrlWrap);
+        m_specThresh->setRange(0.0, 1.0);
+        m_specThresh->setSingleStep(0.01);
+        m_specThresh->setDecimals(3);
+        m_specThresh->setValue(0.55);
+        m_specThresh->setEnabled(!m_prevSpec.isNull());
+        form->addRow(tr("Specular threshold"), m_specThresh);
+
+        auto* colorRow = new QWidget(ctrlWrap);
+        auto* colorLay = new QHBoxLayout(colorRow);
+        colorLay->setContentsMargins(0, 0, 0, 0);
+        colorLay->setSpacing(6);
+        m_targetColor = QColor(200, 175, 95);
+        m_colorBtn = new QPushButton(tr("Pick Color…"), colorRow);
+        m_colorSwatch = new QLabel(colorRow);
+        m_colorSwatch->setFixedSize(26, 22);
+        updateSwatch();
+        colorLay->addWidget(m_colorSwatch);
+        colorLay->addWidget(m_colorBtn, 1);
+        form->addRow(tr("Target color"), colorRow);
+
+        m_hueTol = new DragNumericEdit(ctrlWrap);
+        m_hueTol->setRange(1.0, 180.0);
+        m_hueTol->setSingleStep(1.0);
+        m_hueTol->setDecimals(0);
+        m_hueTol->setSuffix(QStringLiteral("°"));
+        m_hueTol->setValue(25.0);
+        form->addRow(tr("Hue tolerance"), m_hueTol);
+
+        m_minSat = new DragNumericEdit(ctrlWrap);
+        m_minSat->setRange(0.0, 1.0);
+        m_minSat->setSingleStep(0.01);
+        m_minSat->setDecimals(2);
+        m_minSat->setValue(0.15);
+        form->addRow(tr("Min saturation"), m_minSat);
+
+        m_minVal = new DragNumericEdit(ctrlWrap);
+        m_minVal->setRange(0.0, 1.0);
+        m_minVal->setSingleStep(0.01);
+        m_minVal->setDecimals(2);
+        m_minVal->setValue(0.10);
+        form->addRow(tr("Min brightness"), m_minVal);
+
+        m_softness = new DragNumericEdit(ctrlWrap);
+        m_softness->setRange(0.0, 0.25);
+        m_softness->setSingleStep(0.005);
+        m_softness->setDecimals(3);
+        m_softness->setValue(0.04);
+        form->addRow(tr("Edge softness"), m_softness);
+
+        m_invertCheck = new QCheckBox(tr("Invert mask"), ctrlWrap);
+        form->addRow(QString(), m_invertCheck);
+
+        auto* outRow = new QWidget(ctrlWrap);
+        auto* outLay = new QHBoxLayout(outRow);
+        outLay->setContentsMargins(0, 0, 0, 0);
+        outLay->setSpacing(4);
+        m_outputEdit = new QLineEdit(QDir::toNativeSeparators(defaultOutputPath), outRow);
+        auto* browseBtn = new QPushButton(tr("…"), outRow);
+        browseBtn->setFixedWidth(28);
+        outLay->addWidget(m_outputEdit, 1);
+        outLay->addWidget(browseBtn);
+        form->addRow(tr("Save to"), outRow);
+
+        ctrlLay->addLayout(form);
+        ctrlLay->addStretch(1);
+        mainRow->addWidget(ctrlWrap);
+        root->addLayout(mainRow, 1);
+
+        auto* btns = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+        auto* saveBtn = btns->addButton(tr("Save && Assign Metalness"), QDialogButtonBox::AcceptRole);
+        root->addWidget(btns);
+
+        auto refresh = [this] { updatePreview(); };
+        connect(m_splitCheck, &QCheckBox::toggled, this, refresh);
+        connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, refresh);
+        connect(m_specThresh, qOverload<double>(&QDoubleSpinBox::valueChanged), this, refresh);
+        connect(m_hueTol, qOverload<double>(&QDoubleSpinBox::valueChanged), this, refresh);
+        connect(m_minSat, qOverload<double>(&QDoubleSpinBox::valueChanged), this, refresh);
+        connect(m_minVal, qOverload<double>(&QDoubleSpinBox::valueChanged), this, refresh);
+        connect(m_softness, qOverload<double>(&QDoubleSpinBox::valueChanged), this, refresh);
+        connect(m_invertCheck, &QCheckBox::toggled, this, refresh);
+        connect(m_colorBtn, &QPushButton::clicked, this, [this] {
+            const QColor picked = QColorDialog::getColor(m_targetColor, this, tr("Select Target Metal Color"));
+            if (picked.isValid()) {
+                m_targetColor = picked;
+                updateSwatch();
+                updatePreview();
+            }
+        });
+        connect(browseBtn, &QPushButton::clicked, this, [this] {
+            const QString p = QFileDialog::getSaveFileName(this, tr("Save Metalness Mask"), m_outputEdit->text(), tr("PNG Image (*.png);;All Files (*.*)"));
+            if (!p.isEmpty()) m_outputEdit->setText(QDir::toNativeSeparators(p));
+        });
+        connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(saveBtn, &QPushButton::clicked, this, [this] {
+            const QString outPath = QDir::cleanPath(QDir::fromNativeSeparators(m_outputEdit->text().trimmed()));
+            if (outPath.isEmpty()) return;
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const QImage mask = computeMask(m_fullColor, m_fullSpec);
+            const bool ok = !mask.isNull() && mask.save(outPath, "PNG", 90);
+            QApplication::restoreOverrideCursor();
+            if (!ok) {
+                QMessageBox::warning(this, tr("Save Failed"), tr("Could not write metalness mask to:\n%1").arg(QDir::toNativeSeparators(outPath)));
+                return;
+            }
+            m_savedPath = outPath;
+            accept();
+        });
+
+        updatePreview();
+    }
+
+    QString savedPath() const { return m_savedPath; }
+
+private:
+    void updateSwatch()
+    {
+        if (m_colorSwatch)
+            m_colorSwatch->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #555; border-radius: 3px;").arg(m_targetColor.name()));
+    }
+
+    QImage computeMask(const QImage& colorSrc, const QImage& specSrc) const
+    {
+        const int w = !colorSrc.isNull() ? colorSrc.width() : specSrc.width();
+        const int h = !colorSrc.isNull() ? colorSrc.height() : specSrc.height();
+        if (w <= 0 || h <= 0) return {};
+
+        const QImage col = colorSrc.isNull() ? QImage()
+            : ((colorSrc.width() == w && colorSrc.height() == h && colorSrc.format() == QImage::Format_RGBA8888)
+                ? colorSrc : colorSrc.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888));
+        const QImage spc = specSrc.isNull() ? QImage()
+            : ((specSrc.width() == w && specSrc.height() == h && specSrc.format() == QImage::Format_Grayscale8)
+                ? specSrc : specSrc.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8));
+
+        const int mode = m_modeCombo->currentIndex();
+        const float thresh = float(m_specThresh->value());
+        const float soft = std::max(float(m_softness->value()), 1e-4f);
+        const float hueTol = float(m_hueTol->value());
+        const float minSat = float(m_minSat->value());
+        const float minVal = float(m_minVal->value());
+        const bool inv = m_invertCheck->isChecked();
+        const float targetHue = std::max(0.0f, float(m_targetColor.hsvHueF()) * 360.0f);
+
+        auto smoothstep = [](float e0, float e1, float x) {
+            const float t = std::clamp((x - e0) / std::max(e1 - e0, 1e-5f), 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+
+        QImage out(w, h, QImage::Format_Grayscale8);
+        for (int y = 0; y < h; ++y) {
+            const uchar* cRow = col.isNull() ? nullptr : col.constScanLine(y);
+            const uchar* sRow = spc.isNull() ? nullptr : spc.constScanLine(y);
+            uchar* dst = out.scanLine(y);
+            for (int x = 0; x < w; ++x) {
+                float mSpec = 1.0f;
+                if (sRow) {
+                    const float sv = sRow[x] * (1.0f / 255.0f);
+                    mSpec = smoothstep(thresh - soft, thresh + soft, sv);
+                }
+                float mCol = 1.0f;
+                if (cRow) {
+                    const float r = cRow[x * 4 + 0] * (1.0f / 255.0f);
+                    const float g = cRow[x * 4 + 1] * (1.0f / 255.0f);
+                    const float b = cRow[x * 4 + 2] * (1.0f / 255.0f);
+                    const float mx = std::max({r, g, b});
+                    const float mn = std::min({r, g, b});
+                    const float delta = mx - mn;
+                    const float sat = (mx > 1e-5f) ? (delta / mx) : 0.0f;
+                    float hue = 0.0f;
+                    if (delta > 1e-5f) {
+                        if (mx == r) hue = 60.0f * std::fmod((g - b) / delta + 6.0f, 6.0f);
+                        else if (mx == g) hue = 60.0f * ((b - r) / delta + 2.0f);
+                        else hue = 60.0f * ((r - g) / delta + 4.0f);
+                    }
+                    float dh = std::abs(hue - targetHue);
+                    if (dh > 180.0f) dh = 360.0f - dh;
+                    const float hMatch = (minSat <= 0.01f && sat < 0.05f) ? 1.0f
+                        : (1.0f - smoothstep(hueTol * 0.8f, hueTol + soft * 60.0f, dh));
+                    const float sMatch = smoothstep(minSat - soft, minSat + soft, sat);
+                    const float vMatch = smoothstep(minVal - soft, minVal + soft, mx);
+                    mCol = hMatch * sMatch * vMatch;
+                }
+                float m = 0.0f;
+                if (mode == 0) m = mSpec * mCol;
+                else if (mode == 1) m = std::max(mSpec, mCol);
+                else if (mode == 2) m = mSpec;
+                else m = mCol;
+                if (inv) m = 1.0f - m;
+                dst[x] = uchar(std::clamp(int(std::lround(m * 255.0f)), 0, 255));
+            }
+        }
+        return out;
+    }
+
+    void updatePreview()
+    {
+        const QImage mask = computeMask(m_prevColor, m_prevSpec);
+        if (mask.isNull()) return;
+        QImage vis = mask.convertToFormat(QImage::Format_RGB888);
+        if (m_splitCheck->isChecked() && !m_prevColor.isNull()) {
+            const int mid = vis.width() / 2;
+            const QImage colRgb = m_prevColor.convertToFormat(QImage::Format_RGB888);
+            for (int y = 0; y < vis.height(); ++y) {
+                uchar* dst = vis.scanLine(y);
+                const uchar* src = colRgb.constScanLine(y);
+                std::memcpy(dst, src, size_t(mid) * 3);
+                if (mid < vis.width()) { dst[mid * 3 + 0] = 220; dst[mid * 3 + 1] = 180; dst[mid * 3 + 2] = 60; }
+            }
+        }
+        m_previewLabel->setPixmap(QPixmap::fromImage(vis).scaled(
+            m_previewLabel->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+
+    QImage m_fullColor;
+    QImage m_fullSpec;
+    QImage m_prevColor;
+    QImage m_prevSpec;
+    QColor m_targetColor;
+    QString m_savedPath;
+    QLabel* m_previewLabel = nullptr;
+    QCheckBox* m_splitCheck = nullptr;
+    QComboBox* m_modeCombo = nullptr;
+    DragNumericEdit* m_specThresh = nullptr;
+    QPushButton* m_colorBtn = nullptr;
+    QLabel* m_colorSwatch = nullptr;
+    DragNumericEdit* m_hueTol = nullptr;
+    DragNumericEdit* m_minSat = nullptr;
+    DragNumericEdit* m_minVal = nullptr;
+    DragNumericEdit* m_softness = nullptr;
+    QCheckBox* m_invertCheck = nullptr;
+    QLineEdit* m_outputEdit = nullptr;
 };
 
 } // namespace NormalToAo

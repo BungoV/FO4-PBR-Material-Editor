@@ -1480,6 +1480,29 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                         QApplication::restoreOverrideCursor();
                         if (ok) assignGeneratedFile(QDir::cleanPath(outPath), tr("Generate Curvature from Normal"));
                     });
+                } else if (paramName == QLatin1String("base_metalness")) {
+                    menu.addAction(tr("Generate Smart Metalness Mask Starter…"), this, [=, this] {
+                        const Pbr::TextureSlotState bcSlot = m_document.textureSlot(uvSet, sk("BaseColor"));
+                        const Pbr::TextureSlotState rmaosSlot = m_document.textureSlot(uvSet, sk("Rmaos"));
+                        const QString bcPath = bcSlot.path.trimmed();
+                        const QString specPath = rmaosSlot.values.value(QStringLiteral("swapA")).toObject().value(QStringLiteral("path")).toString().trimmed();
+                        const QString bcRes = bcPath.isEmpty() ? QString() : TextureImage::resolvePath(bcPath, m_textureRoot);
+                        const QString spRes = specPath.isEmpty() ? QString() : TextureImage::resolvePath(specPath, m_textureRoot);
+                        QImage bcImg = bcPath.isEmpty() ? QImage() : TextureImage::load(bcRes.isEmpty() ? bcPath : bcRes, m_textureRoot);
+                        QImage spImg = specPath.isEmpty() ? QImage() : TextureImage::load(spRes.isEmpty() ? specPath : spRes, m_textureRoot);
+                        QString refPath = !bcRes.isEmpty() ? bcRes : (!spRes.isEmpty() ? spRes : (!bcPath.isEmpty() ? bcPath : specPath));
+                        if (bcImg.isNull() && spImg.isNull()) {
+                            const QString picked = QFileDialog::getOpenFileName(this, tr("Select Base Color or Specular Mask"), m_recentDirectory,
+                                tr("Textures (*.png *.tga *.dds *.tif *.tiff *.jpg *.webp *.bmp);;All Files (*.*)"));
+                            if (picked.isEmpty()) return;
+                            bcImg = TextureImage::load(picked, m_textureRoot);
+                            refPath = picked;
+                        }
+                        if (bcImg.isNull() && spImg.isNull()) return;
+                        NormalToAo::MetalnessStarterDialog dlg(bcImg, spImg, deriveOutPath(refPath, QStringLiteral("_base_metalness")), this);
+                        if (dlg.exec() == QDialog::Accepted && !dlg.savedPath().isEmpty())
+                            assignGeneratedFile(dlg.savedPath(), tr("Generate Metalness Mask Starter"));
+                    });
                 } else if (paramName == QLatin1String("geometry_normal")) {
                     menu.addAction(tr("Generate Normal from Height / Base Color…"), this, [=] {
                         const Pbr::TextureSlotState bcSlot = m_document.textureSlot(uvSet, sk("BaseColor"));

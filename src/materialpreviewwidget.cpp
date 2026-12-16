@@ -2681,6 +2681,7 @@ void MaterialPreviewWidget::fillViewPicker(QComboBox* picker)
     addHeader(tr("SHADING"));
     addMode(tr("Real-Time"),PbrPreviewGL::DebugView::Shaded);
     picker->addItem(tr("Path Traced"), QStringLiteral("pathtraced"));
+    addMode(tr("PBR Validation (Albedo)"),PbrPreviewGL::DebugView::Validation);
     if (m_converterMode) {
         addMode(tr("Original (FO4)"),PbrPreviewGL::DebugView::NativeFo4);
         addMode(tr("Original (FO76)"),PbrPreviewGL::DebugView::NativeFo76);
@@ -2812,6 +2813,39 @@ void MaterialPreviewWidget::buildViewportOverlay()
             m_overlayTile->setChecked(on);
         }
     });
+
+    m_overlaySplit = new QToolButton(m_materialCanvas);
+    m_overlaySplit->setCheckable(true);
+    m_overlaySplit->setText(tr("A|B"));
+    m_overlaySplit->setToolTip(tr("Toggle A | B split-screen comparison (drag the vertical divider in the viewport to wipe between Left and Right views)."));
+    m_overlaySplit->setCursor(Qt::ArrowCursor);
+    connect(m_overlaySplit, &QToolButton::toggled, this, [this](bool on) {
+        if (!m_debugSplit) return;
+        if (on) {
+            if (m_pathTrace && m_pathTrace->isChecked()) m_pathTrace->setChecked(false);
+            if (m_debug && m_debugLeft && m_debug->currentData().toInt() == m_debugLeft->currentData().toInt()) {
+                const int valIdx = m_debug->findData(int(PbrPreviewGL::DebugView::Validation));
+                if (valIdx >= 0) m_debug->setCurrentIndex(valIdx);
+            }
+            if (m_debugSplit->value() < 1.0) m_debugSplit->setValue(50.0);
+            if (!m_converterMode) setSplitPickerVisible(true);
+        } else {
+            m_debugSplit->setValue(0.0);
+            if (!m_converterMode) setSplitPickerVisible(false);
+        }
+        layoutViewportOverlay();
+    });
+    if (m_debugSplit) {
+        connect(m_debugSplit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            const bool active = v > 0.5;
+            if (m_overlaySplit && m_overlaySplit->isChecked() != active) {
+                QSignalBlocker b(m_overlaySplit);
+                m_overlaySplit->setChecked(active);
+            }
+            if (!m_converterMode && m_overlayChannelLeft && m_overlayChannelLeft->isVisible() != active)
+                setSplitPickerVisible(active);
+        });
+    }
 
     m_overlayDimension=new QToolButton(m_materialCanvas);
     m_overlayDimension->setCheckable(true);
@@ -2947,11 +2981,20 @@ void MaterialPreviewWidget::layoutViewportOverlay()
     m_overlayChannel->move(right-channelWidth,bottomY+(rowH-actualChanH)/2);
     const int dimX = right-channelWidth-spacing-dimensionWidth;
     m_overlayDimension->move(dimX,bottomY+(rowH-actualDimH)/2);
+    int nextLeftX = dimX;
+    if (m_overlaySplit) {
+        const int splitW = std::max(m_overlaySplit->sizeHint().width(), 36);
+        m_overlaySplit->resize(splitW, height);
+        const int actualSplitH = m_overlaySplit->height();
+        nextLeftX -= (spacing + splitW);
+        m_overlaySplit->move(nextLeftX, bottomY + (rowH - actualSplitH) / 2);
+        m_overlaySplit->raise();
+    }
     if (m_overlayTile) {
         const int tileW = std::max(m_overlayTile->sizeHint().width(), 34);
         m_overlayTile->resize(tileW, height);
         const int actualTileH = m_overlayTile->height();
-        m_overlayTile->move(dimX - spacing - tileW, bottomY + (rowH - actualTileH) / 2);
+        m_overlayTile->move(nextLeftX - spacing - tileW, bottomY + (rowH - actualTileH) / 2);
         m_overlayTile->raise();
     }
     m_overlayDimension->raise();

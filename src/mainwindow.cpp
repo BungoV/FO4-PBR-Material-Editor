@@ -1505,14 +1505,94 @@ void MainWindow::buildWindow()
         QStringList paths;
         for (QTreeWidgetItem* sel : m_materialBrowser->selectedItems()) {
             const QString p = sel->data(0, Qt::UserRole).toString();
-            if (!p.isEmpty()) paths.append(p);
+            if (!p.isEmpty() && !p.startsWith(QStringLiteral("ba2://")) && !p.startsWith(QStringLiteral("ba2-root://")))
+                paths.append(p);
         }
         deleteBrowserItems(paths);
     });
 
     connect(m_browserFilter, &QLineEdit::textChanged, this, [this] { rebuildMaterialBrowser(); });
+    connect(m_materialBrowser, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
+        if (!item) return;
+        const QString role = item->data(0, Qt::UserRole).toString();
+        if (!role.startsWith(QStringLiteral("ba2-root://"))) return;
+        if (item->data(0, Qt::UserRole + 2).toBool()) return;
+        item->setData(0, Qt::UserRole + 2, true);
+        const QString archivePath = role.mid(11);
+        const QString filter = m_browserFilter ? m_browserFilter->text().trimmed() : QString();
+        const int gen = m_browserScanGen;
+        QPointer<MainWindow> self(this);
+        QThreadPool::globalInstance()->start([self, gen, item, archivePath, filter]() {
+            QStringList entries;
+            entries += TextureArchive::entryPaths(archivePath, QStringLiteral(".bgsm"));
+            entries += TextureArchive::entryPaths(archivePath, QStringLiteral(".bgem"));
+            entries += TextureArchive::entryPaths(archivePath, QStringLiteral(".pbrm"));
+            entries.sort(Qt::CaseInsensitive);
+            QStringList filtered;
+            filtered.reserve(entries.size());
+            for (const QString& e : entries) {
+                if (!filter.isEmpty() && !e.contains(filter, Qt::CaseInsensitive)) continue;
+                filtered.append(e);
+            }
+            QMetaObject::invokeMethod(self, [self, gen, item, archivePath, filtered = std::move(filtered)]() {
+                if (!self || self->m_browserScanGen != gen || !self->m_materialBrowser) return;
+                // Verify item is still alive in the tree
+                bool alive = false;
+                for (int i = 0; i < self->m_materialBrowser->topLevelItemCount(); ++i) {
+                    if (self->m_materialBrowser->topLevelItem(i) == item) { alive = true; break; }
+                }
+                if (!alive) return;
+                self->m_materialBrowser->setUpdatesEnabled(false);
+                while (item->childCount() > 0) delete item->takeChild(0);
+                if (filtered.isEmpty()) {
+                    auto* empty = new QTreeWidgetItem(item, {tr("(No materials in archive)")});
+                    empty->setFlags(empty->flags() & ~Qt::ItemIsSelectable);
+                    empty->setForeground(0, QColor(0x88, 0x8e, 0x98));
+                    self->m_materialBrowser->setUpdatesEnabled(true);
+                    return;
+                }
+                static const QIcon kBa2BgsmIcon = makeFormatMatIcon(QColor(0x52, 0x94, 0xd8));
+                static const QIcon kBa2PbrmIcon = makeFormatMatIcon(QColor(0x62, 0xba, 0x7a));
+                QHash<QString, QTreeWidgetItem*> dirs;
+                for (const QString& entry : filtered) {
+                    const QString norm = QDir::fromNativeSeparators(entry);
+                    const QStringList parts = norm.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+                    if (parts.isEmpty()) continue;
+                    QTreeWidgetItem* parentNode = item;
+                    QString acc;
+                    for (int pi = 0; pi < parts.size() - 1; ++pi) {
+                        acc = acc.isEmpty() ? parts[pi] : (acc + QLatin1Char('/') + parts[pi]);
+                        auto itDir = dirs.constFind(acc.toLower());
+                        if (itDir != dirs.cend()) {
+                            parentNode = itDir.value();
+                        } else {
+                            auto* dn = new QTreeWidgetItem(parentNode, {parts[pi]});
+                            dn->setData(0, Qt::UserRole, QStringLiteral("ba2-dir://") + archivePath + QLatin1Char('|') + acc);
+                            dirs.insert(acc.toLower(), dn);
+                            parentNode = dn;
+                        }
+                    }
+                    const QString fileName = parts.last();
+                    auto* fn = new QTreeWidgetItem(parentNode, {fileName});
+                    fn->setData(0, Qt::UserRole, QStringLiteral("ba2://") + archivePath + QLatin1Char('|') + entry);
+                    fn->setToolTip(0, QFileInfo(archivePath).fileName() + QStringLiteral(" -> ") + entry);
+                    const bool isPbrm = fileName.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive);
+                    fn->setIcon(0, isPbrm ? kBa2PbrmIcon : kBa2BgsmIcon);
+                }
+                self->m_materialBrowser->setUpdatesEnabled(true);
+            }, Qt::QueuedConnection);
+        });
+    });
     auto openBrowserFile = [this](const QString& path) {
-        if (path.isEmpty() || !QFileInfo(path).isFile()) return;
+        if (path.isEmpty()) return;
+        if (path.startsWith(QStringLiteral("ba2://"))) {
+            if (path.endsWith(QStringLiteral(".bgsm"), Qt::CaseInsensitive)
+                || path.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive)) {
+                openLegacyBgsmTab(path);
+            }
+            return;
+        }
+        if (!QFileInfo(path).isFile()) return;
         if (path.endsWith(QStringLiteral(".nif"), Qt::CaseInsensitive)) {
             if (m_preview) m_preview->importMeshFile(path, true);
         } else {
@@ -3310,6 +3390,350 @@ void MainWindow::showPathRepairTool()
     statusBar()->showMessage(tr("Repaired %1 texture path(s)").arg(fixes.size()), 4000);
 }
 
+namespace {
+
+void buildPbrFromLegacyBgsm(const Bgsm::Material& mat,
+                            const QString& srcPath,
+                            bool isSavedSrc,
+                            const QString& cleanOut,
+                            const QString& texRoot,
+                            Pbr::MaterialDocument* outDoc,
+                            TexturePacker::SourceCompileTarget* outTarget)
+{
+    const QString srcDir = isSavedSrc ? QFileInfo(srcPath).absolutePath() : QString();
+    auto resolveTex = [&](const QString& raw) -> QString {
+        const QString t = QDir::fromNativeSeparators(raw.trimmed());
+        if (t.isEmpty()) return {};
+        if (QFileInfo(t).isAbsolute() && QFileInfo::exists(t)) return QDir::cleanPath(t);
+        if (!srcDir.isEmpty()) {
+            const QString beside = QDir(srcDir).filePath(t);
+            if (QFileInfo::exists(beside)) return QDir::cleanPath(beside);
+        }
+        const QString viaRoot = TextureImage::resolvePath(t, texRoot);
+        if (!viaRoot.isEmpty() && QFileInfo::exists(viaRoot)) return QDir::cleanPath(viaRoot);
+        return t;
+    };
+    auto vecToHex = [](const QVector3D& c) -> QString {
+        const int r = std::clamp(int(std::lround(c.x() * 255.0f)), 0, 255);
+        const int g = std::clamp(int(std::lround(c.y() * 255.0f)), 0, 255);
+        const int b = std::clamp(int(std::lround(c.z() * 255.0f)), 0, 255);
+        return QColor(r, g, b).name().toUpper();
+    };
+    auto srgbToLinear = [](double c) -> double {
+        c = std::clamp(c, 0.0, 1.0);
+        return (c <= 0.04045) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
+    };
+    auto linearToSrgb = [](double c) -> double {
+        c = std::clamp(c, 0.0, 1.0);
+        return (c <= 0.0031308) ? (c * 12.92) : (1.055 * std::pow(c, 1.0 / 2.4) - 0.055);
+    };
+    auto linearVecToHex = [&](double lr, double lg, double lb) -> QString {
+        const int r = std::clamp(int(std::lround(linearToSrgb(lr) * 255.0)), 0, 255);
+        const int g = std::clamp(int(std::lround(linearToSrgb(lg) * 255.0)), 0, 255);
+        const int b = std::clamp(int(std::lround(linearToSrgb(lb) * 255.0)), 0, 255);
+        return QColor(r, g, b).name().toUpper();
+    };
+    auto makeLink = [&](const QString& absPath, const QString& swz, bool srgb) -> QJsonObject {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("path"), absPath);
+        obj.insert(QStringLiteral("swizzle"), swz);
+        obj.insert(QStringLiteral("srgb"), srgb);
+        if (isSavedSrc) obj.insert(QStringLiteral("sourceBgsmSrc"), srcPath);
+        return obj;
+    };
+
+    Pbr::MaterialDocument& doc = *outDoc;
+    doc.reset();
+    doc.setShaderMode(Pbr::ShaderMode::StandardSurface);
+    if (isSavedSrc)
+        doc.setSetting(QStringLiteral("LegacySource"), QStringLiteral("file"), srcPath);
+
+    // 1. Base Color & Geometry Opacity
+    const QString diffPath = resolveTex(mat.kind == Bgsm::Kind::Bgsm ? mat.diffuseTexture : mat.baseTexture);
+    const QString opPath = resolveTex(mat.opacitySource);
+    {
+        Pbr::TextureSlotState bc;
+        bc.enabled = true;
+        bc.expanded = true;
+        if (!diffPath.isEmpty()) {
+            bc.path = diffPath;
+            bc.values.insert(QStringLiteral("base_color_enabled"), true);
+            bc.values.insert(QStringLiteral("base_color_override"), false);
+            bc.values.insert(QStringLiteral("link_base_color"), makeLink(diffPath, QStringLiteral("rgb"), true));
+        } else {
+            bc.values.insert(QStringLiteral("base_color_enabled"), true);
+            bc.values.insert(QStringLiteral("base_color_override"), true);
+        }
+        if (mat.kind == Bgsm::Kind::Bgem)
+            bc.values.insert(QStringLiteral("base_color"), vecToHex(mat.baseColor));
+        const bool isAlphaBlend = (mat.blendMode != Bgsm::AlphaBlendMode::None && mat.blendMode != Bgsm::AlphaBlendMode::Unknown);
+        if (!opPath.isEmpty()) {
+            bc.values.insert(QStringLiteral("geometry_opacity_enabled"), true);
+            bc.values.insert(QStringLiteral("geometry_opacity_override"), false);
+            bc.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), opPath}, {QStringLiteral("channel"), QStringLiteral("R")}});
+            bc.values.insert(QStringLiteral("link_geometry_opacity"), makeLink(opPath, QStringLiteral("r"), false));
+        } else if ((mat.alphaTest || isAlphaBlend) && !diffPath.isEmpty()) {
+            bc.values.insert(QStringLiteral("geometry_opacity_enabled"), true);
+            bc.values.insert(QStringLiteral("geometry_opacity_override"), false);
+            bc.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), diffPath}, {QStringLiteral("channel"), QStringLiteral("A")}});
+            bc.values.insert(QStringLiteral("link_geometry_opacity"), makeLink(diffPath, QStringLiteral("a"), false));
+        }
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"), bc);
+    }
+
+    // 2. Geometry Normal
+    const QString nrmPath = resolveTex(mat.normalTexture);
+    if (!nrmPath.isEmpty()) {
+        Pbr::TextureSlotState nrm;
+        nrm.enabled = true;
+        nrm.expanded = true;
+        nrm.path = nrmPath;
+        nrm.values.insert(QStringLiteral("geometry_normal_enabled"), true);
+        nrm.values.insert(QStringLiteral("geometry_normal_override"), false);
+        nrm.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("None"));
+        nrm.values.insert(QStringLiteral("link_geometry_normal"), makeLink(nrmPath, QStringLiteral("rg"), false));
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal"), nrm);
+    }
+
+    // Cubemap analysis (GARDEN CubemapBake + Fo4OpenPbrMath::SplitSpecular)
+    bool hasCubeTint = false;
+    double cubeLinR = 1.0, cubeLinG = 1.0, cubeLinB = 1.0, cubeLuma = 1.0;
+    const QString envMapPath = resolveTex(mat.envmapTexture);
+    if (mat.environmentMapping && !envMapPath.isEmpty()) {
+        doc.setSetting(QStringLiteral("LegacySource"), QStringLiteral("envmap"), envMapPath);
+        doc.setSetting(QStringLiteral("LegacySource"), QStringLiteral("envmapScale"), double(mat.environmentMappingMaskScale));
+        const QVector<QImage> faces = TextureImage::loadCubemapFaces(envMapPath, texRoot);
+        if (!faces.isEmpty()) {
+            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+            qint64 count = 0;
+            for (const QImage& rawFace : faces) {
+                if (rawFace.isNull()) continue;
+                const QImage face = rawFace.convertToFormat(QImage::Format_RGBA8888);
+                const int stepY = std::max(1, face.height() / 32);
+                const int stepX = std::max(1, face.width() / 32);
+                for (int y = 0; y < face.height(); y += stepY) {
+                    const uchar* row = face.constScanLine(y);
+                    for (int x = 0; x < face.width(); x += stepX) {
+                        sumR += srgbToLinear(row[x * 4 + 0] / 255.0);
+                        sumG += srgbToLinear(row[x * 4 + 1] / 255.0);
+                        sumB += srgbToLinear(row[x * 4 + 2] / 255.0);
+                        ++count;
+                    }
+                }
+            }
+            if (count > 0) {
+                const double avgR = sumR / double(count), avgG = sumG / double(count), avgB = sumB / double(count);
+                const double peak = std::max({avgR, avgG, avgB});
+                cubeLuma = 0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB;
+                if (peak > 1e-4) {
+                    cubeLinR = avgR / peak; cubeLinG = avgG / peak; cubeLinB = avgB / peak;
+                    const double chroma = std::max({std::abs(cubeLinR - cubeLinG), std::abs(cubeLinG - cubeLinB), std::abs(cubeLinR - cubeLinB)});
+                    hasCubeTint = (chroma > 0.04);
+                }
+            }
+        }
+    }
+
+    // 3. RMAOS
+    const QString glossPath = resolveTex(mat.smoothnessSource);
+    const QString specMaskPath = resolveTex(mat.specularMaskSource);
+    const QString envMaskPath = resolveTex(mat.envmapMaskTexture);
+    const QString smoothSpecPath = resolveTex(mat.kind == Bgsm::Kind::Bgsm ? mat.smoothSpecTexture : QString());
+    const double smoothness = std::clamp(double(mat.smoothness), 0.0, 1.0);
+    const double envGain = mat.environmentMapping ? std::clamp(double(mat.environmentMappingMaskScale), 0.0, 2.0) : 1.0;
+    const double specWeightScale = mat.specularEnabled
+        ? std::clamp(double(mat.specularMult) * (mat.environmentMapping ? std::clamp(envGain * std::max(cubeLuma * 2.0, 0.5), 0.5, 2.0) : 1.0), 0.0, 1.0)
+        : 0.0;
+    {
+        Pbr::TextureSlotState rmaos;
+        rmaos.enabled = true;
+        rmaos.expanded = true;
+        rmaos.values.insert(QStringLiteral("base_metalness_enabled"), true);
+        rmaos.values.insert(QStringLiteral("base_metalness_override"), true);
+        rmaos.values.insert(QStringLiteral("base_metalness"), 0.0);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion_enabled"), true);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion_override"), true);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion"), 1.0);
+
+        const QString roughSrc = !glossPath.isEmpty() ? glossPath : smoothSpecPath;
+        if (!roughSrc.isEmpty()) {
+            rmaos.values.insert(QStringLiteral("specular_roughness_enabled"), true);
+            rmaos.values.insert(QStringLiteral("specular_roughness_override"), false);
+            rmaos.values.insert(QStringLiteral("swapR"), QJsonObject{{QStringLiteral("path"), roughSrc}, {QStringLiteral("channel"), QStringLiteral("R")}});
+            QJsonObject roughTs{{QStringLiteral("invert"), true}};
+            if (std::abs(smoothness - 1.0) > 1e-4) {
+                roughTs.insert(QStringLiteral("brightnessScale"), smoothness);
+                roughTs.insert(QStringLiteral("brightnessOffset"), 1.0 - smoothness);
+            }
+            rmaos.values.insert(QStringLiteral("texSettings_specular_roughness"), roughTs);
+            rmaos.values.insert(QStringLiteral("link_specular_roughness"), makeLink(roughSrc, QStringLiteral("r"), false));
+        } else {
+            rmaos.values.insert(QStringLiteral("specular_roughness_enabled"), true);
+            rmaos.values.insert(QStringLiteral("specular_roughness_override"), true);
+            rmaos.values.insert(QStringLiteral("specular_roughness"), std::clamp(1.0 - smoothness, 0.0, 1.0));
+        }
+
+        const QString effSpecMask = !specMaskPath.isEmpty() ? specMaskPath : envMaskPath;
+        if (mat.specularEnabled && !effSpecMask.isEmpty()) {
+            rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
+            rmaos.values.insert(QStringLiteral("specular_weight_override"), false);
+            rmaos.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), effSpecMask}, {QStringLiteral("channel"), QStringLiteral("R")}});
+            if (std::abs(specWeightScale - 1.0) > 1e-4)
+                rmaos.values.insert(QStringLiteral("texSettings_specular_weight"), QJsonObject{{QStringLiteral("brightnessScale"), specWeightScale}});
+            rmaos.values.insert(QStringLiteral("link_specular_weight"), makeLink(effSpecMask, QStringLiteral("r"), false));
+        } else if (mat.specularEnabled && !smoothSpecPath.isEmpty()) {
+            rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
+            rmaos.values.insert(QStringLiteral("specular_weight_override"), false);
+            rmaos.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), smoothSpecPath}, {QStringLiteral("channel"), QStringLiteral("G")}});
+            if (std::abs(specWeightScale - 1.0) > 1e-4)
+                rmaos.values.insert(QStringLiteral("texSettings_specular_weight"), QJsonObject{{QStringLiteral("brightnessScale"), specWeightScale}});
+            rmaos.values.insert(QStringLiteral("link_specular_weight"), makeLink(smoothSpecPath, QStringLiteral("g"), false));
+        } else {
+            rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
+            rmaos.values.insert(QStringLiteral("specular_weight_override"), true);
+            rmaos.values.insert(QStringLiteral("specular_weight"), specWeightScale);
+        }
+        if (mat.customPorosity) {
+            rmaos.values.insert(QStringLiteral("porosity_enabled"), true);
+            rmaos.values.insert(QStringLiteral("porosity_override"), true);
+            rmaos.values.insert(QStringLiteral("porosity"), std::clamp(double(mat.porosityValue), 0.0, 1.0));
+        }
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), rmaos);
+    }
+
+    // 4. Specular Color & IOR
+    {
+        const double scR = srgbToLinear(mat.specularColor.x()) * (hasCubeTint ? cubeLinR : 1.0);
+        const double scG = srgbToLinear(mat.specularColor.y()) * (hasCubeTint ? cubeLinG : 1.0);
+        const double scB = srgbToLinear(mat.specularColor.z()) * (hasCubeTint ? cubeLinB : 1.0);
+        const double scPeak = std::max({scR, scG, scB, 1e-6});
+        const double nR = scR / scPeak, nG = scG / scPeak, nB = scB / scPeak;
+        const bool nonWhiteSpec = (std::abs(nR - 1.0) > 0.02 || std::abs(nG - 1.0) > 0.02 || std::abs(nB - 1.0) > 0.02);
+        if (mat.specularEnabled && nonWhiteSpec) {
+            Pbr::TextureSlotState sc;
+            sc.enabled = true;
+            sc.values.insert(QStringLiteral("specular_color_enabled"), true);
+            sc.values.insert(QStringLiteral("specular_color_override"), true);
+            sc.values.insert(QStringLiteral("specular_color"), linearVecToHex(nR, nG, nB));
+            sc.values.insert(QStringLiteral("specular_ior_enabled"), true);
+            sc.values.insert(QStringLiteral("specular_ior_override"), true);
+            sc.values.insert(QStringLiteral("specular_ior"), 1.5);
+            doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"), sc);
+        }
+    }
+
+    // 4b. Glass / Transmission
+    if (mat.environmentMappingWindow || mat.glassEnabled || mat.refraction) {
+        Pbr::TextureSlotState tx;
+        tx.enabled = true;
+        tx.expanded = true;
+        const double txWeight = (mat.alpha < 0.99f) ? std::clamp(1.0 - double(mat.alpha), 0.1, 1.0) : 0.85;
+        tx.values.insert(QStringLiteral("transmission_weight_enabled"), true);
+        tx.values.insert(QStringLiteral("transmission_weight_override"), true);
+        tx.values.insert(QStringLiteral("transmission_weight"), txWeight);
+        tx.values.insert(QStringLiteral("transmission_color_enabled"), true);
+        tx.values.insert(QStringLiteral("transmission_color_override"), true);
+        tx.values.insert(QStringLiteral("transmission_color"), QStringLiteral("#FFFFFF"));
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryTransmission"), tx);
+        if (mat.environmentMappingWindow) doc.setThinWalled(true);
+    }
+
+    // 5. Emission
+    const QString glowPath = resolveTex(mat.glowTexture);
+    if ((mat.emitEnabled && !mat.externalEmittance) || !glowPath.isEmpty()) {
+        const double er = srgbToLinear(mat.emittanceColor.x());
+        const double eg = srgbToLinear(mat.emittanceColor.y());
+        const double eb = srgbToLinear(mat.emittanceColor.z());
+        const double ePeak = std::max({er, eg, eb});
+        const double normR = (ePeak > 1e-6) ? (er / ePeak) : 1.0;
+        const double normG = (ePeak > 1e-6) ? (eg / ePeak) : 1.0;
+        const double normB = (ePeak > 1e-6) ? (eb / ePeak) : 1.0;
+
+        Pbr::TextureSlotState em;
+        em.enabled = true;
+        em.expanded = true;
+        em.values.insert(QStringLiteral("emission_color_enabled"), true);
+        if (!glowPath.isEmpty()) {
+            em.path = glowPath;
+            em.values.insert(QStringLiteral("emission_color_override"), false);
+            em.values.insert(QStringLiteral("link_emission_color"), makeLink(glowPath, QStringLiteral("rgb"), true));
+        } else {
+            em.values.insert(QStringLiteral("emission_color_override"), true);
+            em.values.insert(QStringLiteral("emission_color"), linearVecToHex(normR, normG, normB));
+        }
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive"), em);
+
+        Pbr::TextureSlotState ep;
+        ep.enabled = true;
+        ep.values.insert(QStringLiteral("emission_luminance_enabled"), true);
+        ep.values.insert(QStringLiteral("emission_luminance_override"), true);
+        ep.values.insert(QStringLiteral("emission_luminance"), std::max(0.0, double(mat.emittanceMult) * ((ePeak > 1e-6) ? ePeak : 1.0) * 100.0));
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissiveParams"), ep);
+    }
+
+    // 6. Subsurface
+    if (mat.subsurfaceLighting || mat.backLighting || mat.rimLighting || mat.translucency) {
+        Pbr::TextureSlotState sss;
+        sss.enabled = true;
+        sss.expanded = true;
+        const bool isWhite = (mat.translucencySubsurfaceColor - QVector3D(1.0f, 1.0f, 1.0f)).lengthSquared() < 1e-4f;
+        sss.values.insert(QStringLiteral("subsurface_color_enabled"), true);
+        sss.values.insert(QStringLiteral("subsurface_color_override"), true);
+        sss.values.insert(QStringLiteral("subsurface_color"), vecToHex(mat.translucencySubsurfaceColor));
+        sss.values.insert(QStringLiteral("subsurface_use_base_color"), isWhite);
+        sss.values.insert(QStringLiteral("subsurface_weight_enabled"), true);
+        sss.values.insert(QStringLiteral("subsurface_weight_override"), true);
+        const double sssWeight = mat.backLighting
+            ? std::clamp(double(mat.backLightPower), 0.0, 1.0)
+            : std::clamp(double(mat.subsurfaceLightingRolloff), 0.0, 1.0);
+        sss.values.insert(QStringLiteral("subsurface_weight"), sssWeight > 0.01 ? sssWeight : 0.3);
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), sss);
+        if (mat.backLighting || mat.twoSided || (mat.translucency && !mat.translucencyThickObject))
+            doc.setThinWalled(true);
+    }
+
+    // 7. Transparency, Depth, Core Shading, Decal, UV0 Transform
+    const QString blendMode = mat.alphaTest ? QStringLiteral("Alpha Test")
+        : (mat.blendMode == Bgsm::AlphaBlendMode::Standard ? QStringLiteral("Alpha Blend")
+        : (mat.blendMode == Bgsm::AlphaBlendMode::Additive ? QStringLiteral("Additive")
+        : (mat.blendMode == Bgsm::AlphaBlendMode::Multiplicative ? QStringLiteral("Multiply") : QStringLiteral("Opaque"))));
+    doc.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), blendMode);
+    if (mat.alphaTest) doc.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("threshold"), double(mat.alphaTestRef) / 255.0);
+    if (mat.alpha < 0.999f) doc.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("alpha"), double(mat.alpha));
+    doc.setSetting(QStringLiteral("Transparency/Depth"), QStringLiteral("depthWrite"), mat.zBufferWrite);
+    doc.setSetting(QStringLiteral("Transparency/Depth"), QStringLiteral("depthTest"), mat.zBufferTest);
+    if (mat.twoSided || mat.environmentMappingWindow) doc.setSetting(QStringLiteral("Shading/Core"), QStringLiteral("twoSided"), true);
+    if (mat.modelSpaceNormals) doc.setSetting(QStringLiteral("Shading/Core"), QStringLiteral("normalSpace"), QStringLiteral("Model"));
+    if (mat.decal) doc.setSetting(QStringLiteral("Decal"), QStringLiteral("enabled"), true);
+
+    if (std::abs(mat.uScale - 1.0f) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("scaleU"), double(mat.uScale));
+    if (std::abs(mat.vScale - 1.0f) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("scaleV"), double(mat.vScale));
+    if (std::abs(mat.uOffset) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("offsetU"), double(mat.uOffset));
+    if (std::abs(mat.vOffset) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("offsetV"), double(mat.vOffset));
+    if (!mat.tileU) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("addressU"), QStringLiteral("Clamp"));
+    if (!mat.tileV) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("addressV"), QStringLiteral("Clamp"));
+
+    if (outTarget) {
+        outTarget->baseName = QFileInfo(cleanOut).completeBaseName();
+        outTarget->outputPbrmPath = QFileInfo(cleanOut).absolutePath() + QLatin1Char('/') + outTarget->baseName + QStringLiteral(".pbrm");
+        const int matIdx = cleanOut.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+        if (matIdx > 0) {
+            outTarget->modFolder = cleanOut.left(matIdx);
+            const QString relDir = QFileInfo(cleanOut.mid(matIdx + 11)).path();
+            const QString cleanRel = (relDir == QLatin1String(".")) ? QString() : relDir;
+            outTarget->outputTextureDir = cleanRel.isEmpty()
+                ? QDir(outTarget->modFolder).filePath(QStringLiteral("Textures"))
+                : QDir(outTarget->modFolder).filePath(QStringLiteral("Textures/") + cleanRel);
+            outTarget->relativeTexturePrefix = QDir::toNativeSeparators(cleanRel);
+        } else {
+            outTarget->modFolder = QFileInfo(cleanOut).absolutePath();
+            outTarget->outputTextureDir = outTarget->modFolder;
+        }
+    }
+}
+
+} // namespace
+
 void MainWindow::showBatchOperations()
 {
     QDialog dialog(this);
@@ -3350,6 +3774,8 @@ void MainWindow::showBatchOperations()
     operation->addItem(tr("Rewrite texture path prefix"));
     operation->addItem(tr("Set a setting key"));
     operation->addItem(tr("Re-save (normalize fields)"));
+    operation->addItem(tr("Batch Convert Legacy (.bgsmsrc / .bgemsrc -> .pbrmsrc)"));
+    operation->addItem(tr("Batch Decompile (.bgsm / .bgem -> .bgsmsrc / .bgemsrc)"));
     form->addRow(tr("Operation"), operation);
 
     auto* targetCombo = new QComboBox(&dialog);
@@ -3426,7 +3852,7 @@ void MainWindow::showBatchOperations()
     };
     const auto updateFieldState = [&] {
         const int op = operation->currentIndex();
-        setRowVisible(targetLabel, targetCombo, op != 0);
+        setRowVisible(targetLabel, targetCombo, op >= 1 && op <= 4);
         setRowVisible(modOutLabel, modOutRow, op == 0);
         setRowVisible(oldPrefixLabel, oldPrefixEdit, op == 2);
         setRowVisible(newPrefixLabel, newPrefixEdit, op == 2);
@@ -3457,6 +3883,10 @@ void MainWindow::showBatchOperations()
         QStringList filters;
         if (op == 0) {
             filters << QStringLiteral("*.pbrmsrc");
+        } else if (op == 5) {
+            filters << QStringLiteral("*.bgsmsrc") << QStringLiteral("*.bgemsrc");
+        } else if (op == 6) {
+            filters << QStringLiteral("*.bgsm") << QStringLiteral("*.bgem");
         } else {
             const QString mode = targetCombo->currentData().toString();
             if (mode == QLatin1String("pbrmsrc") || mode == QLatin1String("both")) filters << QStringLiteral("*.pbrmsrc");
@@ -3511,6 +3941,63 @@ void MainWindow::showBatchOperations()
             const QString& file = files[fiIdx];
             progress->setValue(fiIdx);
             QApplication::processEvents();
+
+            if (op == 5) {
+                // Batch Convert Legacy (.bgsmsrc / .bgemsrc -> .pbrmsrc using GARDEN OpenPBR math)
+                const QFileInfo fi(file);
+                const QString outPbrmSrc = QDir::cleanPath(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral(".pbrmsrc")));
+                if (!apply) {
+                    report->appendPlainText(tr("[WOULD CONVERT] %1 -> %2").arg(fi.fileName(), QFileInfo(outPbrmSrc).fileName()));
+                    ++changed;
+                    continue;
+                }
+                Bgsm::Material mat;
+                QString err;
+                if (!Bgsm::readFile(file, &mat, &err)) {
+                    report->appendPlainText(tr("[FAIL] %1: %2").arg(fi.fileName(), err));
+                    ++failed;
+                    continue;
+                }
+                Pbr::MaterialDocument doc;
+                TexturePacker::SourceCompileTarget target;
+                buildPbrFromLegacyBgsm(mat, QDir::cleanPath(QDir::fromNativeSeparators(file)), true, outPbrmSrc, m_textureRoot, &doc, &target);
+                if (!TexturePacker::saveSourceFile(outPbrmSrc, doc, target, &err)) {
+                    report->appendPlainText(tr("[FAIL] %1: %2").arg(fi.fileName(), err));
+                    ++failed;
+                    continue;
+                }
+                report->appendPlainText(tr("[CONVERTED] %1 -> %2").arg(fi.fileName(), QFileInfo(outPbrmSrc).fileName()));
+                ++changed;
+                continue;
+            }
+
+            if (op == 6) {
+                // Batch Decompile (.bgsm / .bgem -> .bgsmsrc / .bgemsrc + lossless PNGs)
+                const QFileInfo fi(file);
+                const QString ext = file.endsWith(QStringLiteral(".bgem"), Qt::CaseInsensitive) ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
+                const QString outSrc = QDir::cleanPath(fi.absoluteDir().filePath(fi.completeBaseName() + ext));
+                if (!apply) {
+                    report->appendPlainText(tr("[WOULD DECOMPILE] %1 -> %2").arg(fi.fileName(), QFileInfo(outSrc).fileName()));
+                    ++changed;
+                    continue;
+                }
+                Bgsm::Material mat;
+                QString err;
+                if (!Bgsm::readFile(file, &mat, &err)) {
+                    report->appendPlainText(tr("[FAIL] %1: %2").arg(fi.fileName(), err));
+                    ++failed;
+                    continue;
+                }
+                int extracted = 0;
+                if (!Bgsm::decompileFromBinary(mat, file, outSrc, m_textureRoot, &extracted, &err)) {
+                    report->appendPlainText(tr("[FAIL] %1: %2").arg(fi.fileName(), err));
+                    ++failed;
+                    continue;
+                }
+                report->appendPlainText(tr("[DECOMPILED] %1 -> %2 (%3 texture(s))").arg(fi.fileName(), QFileInfo(outSrc).fileName()).arg(extracted));
+                ++changed;
+                continue;
+            }
 
             const bool isSrc = file.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
             Pbr::MaterialDocument document;
@@ -4107,6 +4594,20 @@ void MainWindow::rebuildMaterialBrowser()
 
             if (restoredCurrent)
                 self->m_materialBrowser->setCurrentItem(restoredCurrent, 0, QItemSelectionModel::NoUpdate);
+
+            // Append configured BA2 archives lazily at the bottom of the Workspace tree (0 ms startup cost).
+            const QStringList ba2Archives = QSettings().value(QStringLiteral("TextureSources/archives")).toStringList();
+            for (const QString& rawBa2 : ba2Archives) {
+                const QString cleanBa2 = QDir::cleanPath(QDir::fromNativeSeparators(rawBa2.trimmed()));
+                if (cleanBa2.isEmpty() || !QFileInfo::exists(cleanBa2)) continue;
+                auto* ba2Node = new QTreeWidgetItem(self->m_materialBrowser, {QFileInfo(cleanBa2).fileName()});
+                ba2Node->setData(0, Qt::UserRole, QStringLiteral("ba2-root://") + cleanBa2);
+                ba2Node->setData(0, Qt::UserRole + 2, false);
+                ba2Node->setToolTip(0, tr("BA2 Archive (expand to browse materials):\n%1").arg(QDir::toNativeSeparators(cleanBa2)));
+                ba2Node->setForeground(0, QColor(0xa8, 0xb8, 0xd0));
+                new QTreeWidgetItem(ba2Node, {tr("Loading…")});
+            }
+
             if (hadItems && self->m_materialBrowser->verticalScrollBar())
                 self->m_materialBrowser->verticalScrollBar()->setValue(scrollVal);
             self->m_materialBrowser->setUpdatesEnabled(true);

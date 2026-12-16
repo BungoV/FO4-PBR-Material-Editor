@@ -687,6 +687,7 @@ private:
     bool eventFilter(QObject* watched, QEvent* event) override; // keeps the overlay in the corner
     QToolButton* m_overlayDimension = nullptr;
     QToolButton* m_overlayTile = nullptr;
+    QToolButton* m_overlaySplit = nullptr;
     QComboBox* m_overlayChannel = nullptr;
     QComboBox* m_overlayChannelLeft = nullptr;
     QToolButton* m_overlayMaterialMode = nullptr;

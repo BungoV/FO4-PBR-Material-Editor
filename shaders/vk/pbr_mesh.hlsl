@@ -388,12 +388,42 @@ float4 PSMain(VSOut input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     if (dbg == 4) return float4(metalness, metalness, metalness, 1.0);
     if (dbg == 5) return float4(ao, ao, ao, 1.0);
     if (dbg == 6) return float4(specWeight, specWeight, specWeight, 1.0);
+    if (dbg == 11) { float op = baseSample.a; return float4(op, op, op, 1.0); }
+    if (dbg == 12) {
+        float2 tn = uNormalTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy).rg;
+        float2 txy = tn * 2.0 - 1.0;
+        return float4(tn, sqrt(max(1.0 - dot(txy, txy), 0.0)) * 0.5 + 0.5, 1.0);
+    }
     if (dbg == 13) { float h = sampleHeightVal(uv, hFlags); return float4(h, h, h, 1.0); }
     if (dbg == 14) return float4(roughness, metalness, 0.0, 1.0);
     if (dbg == 15) return float4(roughness, metalness, ao, 1.0);
     if (dbg == 16) {
         float3 em = (uFlags0.w > 0.5 ? uEmissiveTex.Sample(uLinearWrap, uv).rgb : uEmissiveColorLum.rgb);
         return float4(em, 1.0);
+    }
+    if (dbg == 19) { float cv = uNormalTex.SampleGrad(uLinearClamp, uv, uvDdx, uvDdy).a; return float4(cv, cv, cv, 1.0); }
+    if (dbg == 20) {
+        // PBR Albedo Range Validator:
+        // Non-metals: < 30 sRGB = Blue (too dark), > 240 sRGB = Red (too bright), 30..240 = Green (valid)
+        // Metals:     < 170 sRGB = Amber (F0 too dark), >= 170 sRGB = Cyan-Green (valid metal)
+        float3 bcSrgb = pow(max(baseColor, 0.0), 1.0 / 2.2);
+        float maxC = max(bcSrgb.r, max(bcSrgb.g, bcSrgb.b));
+        float luma = dot(bcSrgb, float3(0.2126, 0.7152, 0.0722));
+        float3 col;
+        if (metalness < 0.5) {
+            if (luma < 30.0 / 255.0)
+                col = lerp(bcSrgb, float3(0.15, 0.45, 1.0), 0.78);
+            else if (maxC > 240.0 / 255.0)
+                col = lerp(bcSrgb, float3(1.0, 0.18, 0.18), 0.78);
+            else
+                col = lerp(bcSrgb, float3(0.18, 0.80, 0.32), 0.42);
+        } else {
+            if (maxC < 170.0 / 255.0)
+                col = lerp(bcSrgb, float3(1.0, 0.62, 0.12), 0.78);
+            else
+                col = lerp(bcSrgb, float3(0.20, 0.85, 0.75), 0.42);
+        }
+        return float4(col, 1.0);
     }
 
     float3 L = normalize(uKeyDirIntensity.xyz);
