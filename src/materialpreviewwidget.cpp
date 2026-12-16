@@ -38,6 +38,9 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QThreadPool>
+#include <future>
 #include <QPainterPath>
 #include <QProcess>
 #include <QPushButton>
@@ -1818,6 +1821,12 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
             + QLatin1Char('|') + QString::number(fi.size());
     };
 
+    struct PendingCompanion {
+        int submeshIndex;
+        QString pathSpec;
+        QString cacheKey;
+    };
+    QVector<PendingCompanion> pending;
     bool anyChanged = false;
     for (const auto& assignment : assignments) {
         if (assignment.second.isEmpty()) continue;
@@ -1831,35 +1840,100 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
         for (int c = 0; c < int(m_companions.size()); ++c) {
             if (m_companions[c].cacheKey == key) { companionIndex = c; break; }
         }
-        if (companionIndex < 0) {
-            CompanionMaterial loaded = makeCompanionMaterial(assignment.second);
-            loaded.cacheKey = key;
-            // Reuse a slot with the same path (if file changed on disk), or append up to 32,
-            // or evict an unused slot.
-            int targetSlot = -1;
+        if (companionIndex >= 0) {
+            m_companions[companionIndex].submeshes.append(submeshIndex);
+        } else {
+            pending.append({submeshIndex, assignment.second, key});
+        }
+    }
+
+    auto installCompanion = [this](CompanionMaterial&& loaded, int submeshIndex) {
+        int targetSlot = -1;
+        for (int c = 0; c < int(m_companions.size()); ++c) {
+            if (m_companions[c].pbrmPath.compare(loaded.pbrmPath, Qt::CaseInsensitive) == 0) {
+                targetSlot = c;
+                break;
+            }
+        }
+        int companionIndex = -1;
+        if (targetSlot >= 0) {
+            m_companions[targetSlot] = std::move(loaded);
+            companionIndex = targetSlot;
+        } else if (int(m_companions.size()) < 32) {
+            companionIndex = int(m_companions.size());
+            m_companions.push_back(std::move(loaded));
+        } else {
             for (int c = 0; c < int(m_companions.size()); ++c) {
-                if (m_companions[c].pbrmPath.compare(assignment.second, Qt::CaseInsensitive) == 0) {
-                    targetSlot = c;
-                    break;
-                }
+                if (m_companions[c].submeshes.isEmpty()) { targetSlot = c; break; }
             }
-            if (targetSlot >= 0) {
-                m_companions[targetSlot] = std::move(loaded);
-                companionIndex = targetSlot;
-            } else if (int(m_companions.size()) < 32) {
-                companionIndex = int(m_companions.size());
-                m_companions.push_back(std::move(loaded));
-            } else {
-                for (int c = 0; c < int(m_companions.size()); ++c) {
-                    if (m_companions[c].submeshes.isEmpty()) { targetSlot = c; break; }
-                }
-                if (targetSlot < 0) targetSlot = 0;
-                m_companions[targetSlot] = std::move(loaded);
-                companionIndex = targetSlot;
-            }
-            anyChanged = true;
+            if (targetSlot < 0) targetSlot = 0;
+            m_companions[targetSlot] = std::move(loaded);
+            companionIndex = targetSlot;
         }
         m_companions[companionIndex].submeshes.append(submeshIndex);
+    };
+
+    const int gen = ++m_companionGen;
+    if (!pending.isEmpty()) {
+        if (m_syncTextureLoading) {
+            for (const auto& item : pending) {
+                CompanionMaterial loaded = makeCompanionMaterial(item.pathSpec);
+                loaded.cacheKey = item.cacheKey;
+                installCompanion(std::move(loaded), item.submeshIndex);
+                anyChanged = true;
+            }
+        } else {
+            // Decode uncached submesh companion materials in parallel off the GUI thread
+            // so launch and mesh/variant switches stay instantaneous and responsive.
+            QPointer<PbrPreviewGL> self(this);
+            QThreadPool::globalInstance()->start([self, gen, pending]() {
+                if (!self) return;
+                std::vector<std::future<CompanionMaterial>> futs;
+                futs.reserve(size_t(pending.size()));
+                for (const auto& item : pending) {
+                    futs.push_back(std::async(std::launch::async, [self, path = item.pathSpec, key = item.cacheKey]() {
+                        CompanionMaterial m;
+                        if (self) m = self->makeCompanionMaterial(path);
+                        m.cacheKey = key;
+                        return m;
+                    }));
+                }
+                auto results = std::make_shared<std::vector<std::pair<int, CompanionMaterial>>>();
+                results->reserve(size_t(pending.size()));
+                for (int i = 0; i < pending.size(); ++i)
+                    results->push_back({pending[i].submeshIndex, futs[size_t(i)].get()});
+                QMetaObject::invokeMethod(self, [self, gen, results]() {
+                    if (!self || self->m_companionGen != gen) return;
+                    for (auto& [subIdx, loaded] : *results) {
+                        int targetSlot = -1;
+                        for (int c = 0; c < int(self->m_companions.size()); ++c) {
+                            if (self->m_companions[c].pbrmPath.compare(loaded.pbrmPath, Qt::CaseInsensitive) == 0) {
+                                targetSlot = c;
+                                break;
+                            }
+                        }
+                        int companionIndex = -1;
+                        if (targetSlot >= 0) {
+                            self->m_companions[targetSlot] = std::move(loaded);
+                            companionIndex = targetSlot;
+                        } else if (int(self->m_companions.size()) < 32) {
+                            companionIndex = int(self->m_companions.size());
+                            self->m_companions.push_back(std::move(loaded));
+                        } else {
+                            for (int c = 0; c < int(self->m_companions.size()); ++c) {
+                                if (self->m_companions[c].submeshes.isEmpty()) { targetSlot = c; break; }
+                            }
+                            if (targetSlot < 0) targetSlot = 0;
+                            self->m_companions[targetSlot] = std::move(loaded);
+                            companionIndex = targetSlot;
+                        }
+                        self->m_companions[companionIndex].submeshes.append(subIdx);
+                    }
+                    self->m_companionsDirty = true;
+                    self->update();
+                }, Qt::QueuedConnection);
+            });
+        }
     }
     if (anyChanged) m_companionsDirty = true;
     update();
@@ -4377,7 +4451,15 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
         painter.setPen(QColor(138, 144, 156));
         painter.drawText(rect(), Qt::AlignCenter, tr("Initializing Vulkan 1.2 viewport…"));
         QTimer::singleShot(0, this, [this] {
+            const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
+            QElapsedTimer et;
+            if (!prof.isEmpty()) et.start();
             ensureVulkanReady();
+            if (!prof.isEmpty()) {
+                QFile f(prof);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                    f.write(QStringLiteral("preview: ensureVulkanReady (+%1 ms)\n").arg(et.elapsed()).toUtf8());
+            }
             update();
         });
         return;
@@ -6689,7 +6771,16 @@ void MaterialPreviewWidget::loadPreviewSettings()
     if (needsSave) savePreviewSettings();
     // Defer heavy 3D startup loads (custom NIF mesh + submesh textures + EXR HDRI decode/prefilter)
     // until right after the main window is visible and interactive on screen.
-    QTimer::singleShot(25, this, [this, deferredMeshPath] {
+    QTimer::singleShot(80, this, [this, deferredMeshPath] {
+        const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
+        QElapsedTimer et;
+        if (!prof.isEmpty()) et.start();
+        auto logP = [&](const char* phase) {
+            if (prof.isEmpty()) return;
+            QFile f(prof);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                f.write(QStringLiteral("preview: %1 (+%2 ms)\n").arg(QLatin1String(phase)).arg(et.elapsed()).toUtf8());
+        };
         if (!deferredMeshPath.isEmpty()) {
             QString error;
             if (!m_materialCanvas->loadCustomMesh(deferredMeshPath, &error)) {
@@ -6697,9 +6788,12 @@ void MaterialPreviewWidget::loadPreviewSettings()
                 m_shape->setCurrentIndex(0);
                 m_materialCanvas->setShape(PbrPreviewGL::Shape::Plane);
             }
+            logP("loadCustomMesh");
         }
         reloadPreviewCubemaps();
+        logP("reloadPreviewCubemaps");
         refreshMeshControls();
+        logP("refreshMeshControls");
     });
 }
 

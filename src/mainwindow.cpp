@@ -800,6 +800,14 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
 #ifdef Q_OS_WIN
     if (eventType == "windows_generic_MSG" && message) {
         auto* msg = static_cast<MSG*>(message);
+        if (msg->message == WM_ERASEBKGND) {
+            static HBRUSH s_darkBrush = CreateSolidBrush(RGB(0x1e, 0x20, 0x24));
+            RECT rc{};
+            GetClientRect(msg->hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(msg->wParam), &rc, s_darkBrush);
+            *result = 1;
+            return true;
+        }
         if (msg->message == WM_NCCALCSIZE && msg->wParam == TRUE) {
             auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(msg->lParam);
             if (IsZoomed(msg->hwnd)) {
@@ -1440,7 +1448,7 @@ void MainWindow::buildWindow()
             refreshTabBar();
             updateWindowTitle();
         }
-        QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
+        QTimer::singleShot(120, this, &MainWindow::rebuildMaterialBrowser);
         statusBar()->showMessage(tr("Renamed to %1").arg(newName), 4000);
     });
     connect(browserDelegate, &QAbstractItemDelegate::closeEditor, this, [this](QWidget*, QAbstractItemDelegate::EndEditHint) {
@@ -1665,7 +1673,7 @@ void MainWindow::buildWindow()
         m_browserRootLabel->setText(m_browserRoot.isEmpty() ? tr("No workspace folder selected") : QDir::toNativeSeparators(m_browserRoot));
         m_browserRootLabel->setToolTip(QDir::toNativeSeparators(m_browserRoot));
     }
-    QTimer::singleShot(0, this, &MainWindow::rebuildMaterialBrowser);
+    QTimer::singleShot(120, this, &MainWindow::rebuildMaterialBrowser);
 
     auto* editorPane = new QWidget(m_splitter);
     editorPane->setObjectName(QStringLiteral("EditorPane"));

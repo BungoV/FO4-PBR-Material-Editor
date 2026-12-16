@@ -642,11 +642,23 @@ int main(int argc, char* argv[])
     if (style.open(QIODevice::ReadOnly))
         application.setStyleSheet(QString::fromUtf8(style.readAll()));
 
-    const bool profileStartup = !qEnvironmentVariableIsEmpty("PBRM_STARTUP_PROFILE");
+    const QString profilePath = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
+    const bool profileStartup = !profilePath.isEmpty();
     QElapsedTimer startupTimer;
-    if (profileStartup) startupTimer.start();
+    auto logStartup = [&](const char* phase) {
+        if (!profileStartup) return;
+        const QString line = QStringLiteral("startup: %1 = %2 ms\n").arg(QLatin1String(phase)).arg(startupTimer.elapsed());
+        QFile f(profilePath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+            f.write(line.toUtf8());
+    };
+    if (profileStartup) {
+        QFile::remove(profilePath);
+        startupTimer.start();
+        logStartup("pre-MainWindow");
+    }
     MainWindow window(nullptr, true);
-    if (profileStartup) qInfo("startup: MainWindow() %lld ms", startupTimer.elapsed());
+    logStartup("MainWindow()");
     // Only a real path opens a document. Testing argv[1] against one specific
     // flag meant every other flag was handed to openFile as a filename.
     static const QStringList flagsTakingAValue{QStringLiteral("--ui-smoke")};
@@ -661,14 +673,22 @@ int main(int argc, char* argv[])
         break;
     }
     window.showMaximized();
-    if (profileStartup) qInfo("startup: showMaximized %lld ms", startupTimer.elapsed());
-    // Restore tabs and build the active editor page on the first event-loop tick
-    // so the main window appears immediately before thumbnails and the 3D viewport load.
-    QTimer::singleShot(0, &window, [&window, startupFile, profileStartup, startupTimer] {
+    logStartup("showMaximized()");
+    // Restore tabs and build the active editor page after the first paint flushes
+    // so the dark UI window appears immediately before thumbnails and the 3D viewport load.
+    QTimer::singleShot(0, &window, [&window, startupFile, profileStartup, profilePath, startupTimer] {
+        auto logPhase = [&](const char* phase) {
+            if (!profileStartup) return;
+            QFile f(profilePath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                f.write(QStringLiteral("startup: %1 = %2 ms\n").arg(QLatin1String(phase)).arg(startupTimer.elapsed()).toUtf8());
+        };
+        logPhase("session-start");
         if (!startupFile.isEmpty()) window.openFile(startupFile);
         else window.restoreLastSession();
+        logPhase("session-restored");
         window.ensureWorkspaceBuilt();
-        if (profileStartup) qInfo("startup: session+workspace %lld ms", startupTimer.elapsed());
+        logPhase("workspace-built");
     });
     const int smokeIndex = application.arguments().indexOf(QStringLiteral("--ui-smoke"));
     if (smokeIndex >= 0 && smokeIndex + 1 < application.arguments().size()) {

@@ -384,6 +384,7 @@ private:
     bool m_applyAllSubmeshes = true;
     std::vector<CompanionMaterial> m_companions;
     bool m_companionsDirty = false;
+    int m_companionGen = 0;
     QColor m_baseColor = Qt::white, m_tint = Qt::white, m_normalColor = QColor(QStringLiteral("#8080FF")), m_emissiveColor = Qt::white, m_keyColor = Qt::white, m_groundColor = QColor(0x7f, 0x7f, 0x7f);
     float m_opacity = 1, m_colorScale = 1, m_normalStrength = 1, m_roughness = .5f, m_metallic = 0, m_ao = 1, m_specularWeight = 1, m_emissiveMask = 1, m_emissiveIntensity = 0;
     bool m_hasBase = false, m_hasNormal = false, m_hasRmaos = false, m_hasEmissive = false;
