@@ -2084,18 +2084,24 @@ void MainWindow::buildWindow()
 
     auto* reorderFilter = new PanelReorderFilter(m_splitter, m_preview, browserPanel, editorPane, this);
     browserTitle->setCursor(Qt::OpenHandCursor);
-    browserTitle->setToolTip(tr("Drag to reorder Workspace left, middle, or right."));
+    browserTitle->setToolTip(tr("Drag to reorder Workspace left, middle, right, above, or below."));
     reorderFilter->registerHandle(browserTitle, browserPanel, false, false);
+    reorderFilter->registerHandle(browserPanel, browserPanel, false, true);
     reorderFilter->registerHandle(m_navBar, editorPane, false, true);
+    reorderFilter->registerHandle(pagesPanel, editorPane, false, true);
     if (QLabel* pTitle = m_preview->previewTitleLabel()) {
         pTitle->setCursor(Qt::OpenHandCursor);
-        pTitle->setToolTip(tr("Drag to reorder Material Preview left, middle, or right."));
+        pTitle->setToolTip(tr("Drag to reorder Material Preview left, middle, right, above, or below."));
         reorderFilter->registerHandle(pTitle, m_preview, false, false);
+    }
+    if (m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 1) {
+        reorderFilter->registerHandle(m_preview->previewSplitter()->widget(0), m_preview, false, true);
     }
     if (QTabWidget* pTabs = m_preview->previewTabsWidget()) {
         QWidget* inspectorPanel = m_preview->previewSplitter() && m_preview->previewSplitter()->count() >= 2
             ? m_preview->previewSplitter()->widget(1) : nullptr;
         if (inspectorPanel) {
+            reorderFilter->registerHandle(inspectorPanel, inspectorPanel, true, true);
             reorderFilter->registerHandle(pTabs, inspectorPanel, true, true);
             if (QTabBar* tb = pTabs->tabBar())
                 reorderFilter->registerHandle(tb, inspectorPanel, true, true);
