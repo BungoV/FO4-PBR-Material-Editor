@@ -518,13 +518,13 @@ HotspotEditorWidget::HotspotEditorWidget(QWidget* parent)
     : QWidget(parent) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(8);
+    root->setSpacing(6);
 
     // Top toolbar card
     auto* toolbarCard = new QFrame(this);
     toolbarCard->setObjectName(QStringLiteral("Card"));
     auto* toolbarLayout = new QHBoxLayout(toolbarCard);
-    toolbarLayout->setContentsMargins(10, 8, 10, 8);
+    toolbarLayout->setContentsMargins(6, 6, 6, 6);
     toolbarLayout->setSpacing(6);
 
     auto* fileLabel = new QLabel(QStringLiteral("Hotspot file"), toolbarCard);
@@ -578,8 +578,8 @@ HotspotEditorWidget::HotspotEditorWidget(QWidget* parent)
     inspectorCard->setObjectName(QStringLiteral("Card"));
     inspectorCard->setMinimumWidth(280);
     auto* inspectorLayout = new QVBoxLayout(inspectorCard);
-    inspectorLayout->setContentsMargins(10, 10, 10, 10);
-    inspectorLayout->setSpacing(8);
+    inspectorLayout->setContentsMargins(6, 6, 6, 6);
+    inspectorLayout->setSpacing(6);
 
     auto* listTitle = new QLabel(QStringLiteral("Rectangles"), inspectorCard);
     listTitle->setObjectName(QStringLiteral("SectionTitle"));
@@ -602,7 +602,7 @@ HotspotEditorWidget::HotspotEditorWidget(QWidget* parent)
 
     m_inspectorForm = new QWidget(inspectorCard);
     auto* form = new QFormLayout(m_inspectorForm);
-    form->setContentsMargins(0, 4, 0, 0);
+    form->setContentsMargins(0, 3, 0, 0);
     form->setSpacing(6);
 
     m_nameEdit = new QLineEdit(m_inspectorForm);

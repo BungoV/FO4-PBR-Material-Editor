@@ -82,7 +82,7 @@ TextureBrowserDialog::TextureBrowserDialog(const QString& textureRoot, QWidget* 
 
     auto* previewPanel = new QWidget(this);
     auto* previewLayout = new QVBoxLayout(previewPanel);
-    previewLayout->setContentsMargins(8, 0, 0, 0);
+    previewLayout->setContentsMargins(6, 0, 0, 0);
     m_preview = new QLabel(previewPanel);
     m_preview->setMinimumSize(300, 300);
     m_preview->setAlignment(Qt::AlignCenter);

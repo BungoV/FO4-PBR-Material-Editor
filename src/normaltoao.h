@@ -1303,7 +1303,7 @@ public:
 
         auto* lay = new QVBoxLayout(this);
         lay->setContentsMargins(0, 0, 0, 0);
-        lay->setSpacing(8);
+        lay->setSpacing(6);
 
         auto* intro = new QLabel(
             tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and assign trained model weights per OpenPBR input. "
@@ -1352,7 +1352,7 @@ public:
         m_scroll->setFrameShape(QFrame::NoFrame);
         m_scrollHost = new QWidget(m_scroll);
         m_scrollLay = new QVBoxLayout(m_scrollHost);
-        m_scrollLay->setContentsMargins(0, 2, 6, 4);
+        m_scrollLay->setContentsMargins(0, 0, 6, 0);
         m_scrollLay->setSpacing(6);
         m_scroll->setWidget(m_scrollHost);
         lay->addWidget(m_scroll, 1);
@@ -1457,18 +1457,18 @@ private:
                     : tr("No assigned inputs match \"%1\".").arg(query),
                 m_scrollHost);
             noneLbl->setObjectName(QStringLiteral("Muted"));
-            noneLbl->setContentsMargins(4, 2, 4, 6);
+            noneLbl->setContentsMargins(3, 3, 3, 3);
             m_scrollLay->addWidget(noneLbl);
         } else {
             for (const auto& info : assignedList) {
                 auto* card = new QFrame(m_scrollHost);
                 card->setObjectName(QStringLiteral("Card"));
                 auto* cardLay = new QVBoxLayout(card);
-                cardLay->setContentsMargins(8, 7, 8, 7);
+                cardLay->setContentsMargins(6, 6, 6, 6);
                 cardLay->setSpacing(6);
 
                 auto* hdr = new QHBoxLayout();
-                hdr->setSpacing(8);
+                hdr->setSpacing(6);
                 hdr->addWidget(makeBadge(info.badge, info.badgeColor, card));
                 auto* titleLbl = new QLabel(info.title, card);
                 titleLbl->setStyleSheet(QStringLiteral("font-weight: 600; color: #e8ecf2;"));
@@ -1542,15 +1542,14 @@ private:
         // ── UNASSIGNED INPUTS ────────────────────────────────────────────────
         auto* unassignedHdr = new QLabel(tr("UNASSIGNED INPUTS (%1)").arg(unassignedList.size()), m_scrollHost);
         unassignedHdr->setObjectName(QStringLiteral("GroupTitle"));
-        unassignedHdr->setContentsMargins(0, 8, 0, 0);
         m_scrollLay->addWidget(unassignedHdr);
 
         for (const auto& info : unassignedList) {
             auto* rowCard = new QFrame(m_scrollHost);
             rowCard->setObjectName(QStringLiteral("Card"));
             auto* rl = new QHBoxLayout(rowCard);
-            rl->setContentsMargins(8, 5, 8, 5);
-            rl->setSpacing(8);
+            rl->setContentsMargins(6, 6, 6, 6);
+            rl->setSpacing(6);
             rl->addWidget(makeBadge(info.badge, info.badgeColor, rowCard));
             auto* titleLbl = new QLabel(info.title, rowCard);
             titleLbl->setStyleSheet(QStringLiteral("color: #cfd5df;"));
@@ -1599,7 +1598,7 @@ public:
         resize(820, 480);
         auto* lay = new QVBoxLayout(this);
         lay->setContentsMargins(9, 9, 9, 9);
-        lay->setSpacing(8);
+        lay->setSpacing(6);
         auto* body = new AiUpscalerWidget(availableInputs, ensureParam, ensureFormat, this);
         lay->addWidget(body, 1);
         auto* btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
@@ -1636,16 +1635,16 @@ public:
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(9, 9, 9, 9);
-        root->setSpacing(8);
+        root->setSpacing(9);
 
         auto* mainRow = new QHBoxLayout();
-        mainRow->setSpacing(10);
+        mainRow->setSpacing(9);
 
         auto* previewWrap = new QFrame(this);
         previewWrap->setObjectName(QStringLiteral("Card"));
         auto* prevLay = new QVBoxLayout(previewWrap);
         prevLay->setContentsMargins(6, 6, 6, 6);
-        prevLay->setSpacing(4);
+        prevLay->setSpacing(6);
         m_previewLabel = new QLabel(previewWrap);
         m_previewLabel->setMinimumSize(360, 360);
         m_previewLabel->setAlignment(Qt::AlignCenter);
@@ -1665,10 +1664,10 @@ public:
         ctrlWrap->setFixedWidth(340);
         auto* ctrlLay = new QVBoxLayout(ctrlWrap);
         ctrlLay->setContentsMargins(0, 0, 0, 0);
-        ctrlLay->setSpacing(8);
+        ctrlLay->setSpacing(6);
 
         auto* form = new QFormLayout();
-        form->setHorizontalSpacing(8);
+        form->setHorizontalSpacing(6);
         form->setVerticalSpacing(6);
 
         m_modeCombo = new QComboBox(ctrlWrap);
@@ -1680,7 +1679,7 @@ public:
         m_meshRowWidget = new QWidget(ctrlWrap);
         auto* meshRow = new QHBoxLayout(m_meshRowWidget);
         meshRow->setContentsMargins(0, 0, 0, 0);
-        meshRow->setSpacing(4);
+        meshRow->setSpacing(6);
         m_meshPathEdit = new QLineEdit(ctrlWrap);
         m_meshPathEdit->setReadOnly(true);
         m_meshPathEdit->setPlaceholderText(tr("Select cleaned FBX or glTF/GLB mesh…"));
@@ -1967,16 +1966,16 @@ public:
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(9, 9, 9, 9);
-        root->setSpacing(8);
+        root->setSpacing(9);
 
         auto* mainRow = new QHBoxLayout();
-        mainRow->setSpacing(10);
+        mainRow->setSpacing(9);
 
         auto* prevWrap = new QFrame(this);
         prevWrap->setObjectName(QStringLiteral("Card"));
         auto* prevLay = new QVBoxLayout(prevWrap);
         prevLay->setContentsMargins(6, 6, 6, 6);
-        prevLay->setSpacing(4);
+        prevLay->setSpacing(6);
         m_previewLabel = new QLabel(prevWrap);
         m_previewLabel->setMinimumSize(360, 360);
         m_previewLabel->setAlignment(Qt::AlignCenter);
@@ -1997,7 +1996,7 @@ public:
         ctrlWrap->setFixedWidth(340);
         auto* ctrlLay = new QVBoxLayout(ctrlWrap);
         ctrlLay->setContentsMargins(0, 0, 0, 0);
-        ctrlLay->setSpacing(8);
+        ctrlLay->setSpacing(6);
 
         auto* intro = new QLabel(
             tr("Build a starting Base Metalness mask from specular intensity and/or target color/hue range (e.g. gold trim, brass, chrome)."),
@@ -2071,7 +2070,7 @@ public:
         auto* outRow = new QWidget(ctrlWrap);
         auto* outLay = new QHBoxLayout(outRow);
         outLay->setContentsMargins(0, 0, 0, 0);
-        outLay->setSpacing(4);
+        outLay->setSpacing(6);
         m_outputEdit = new QLineEdit(QDir::toNativeSeparators(defaultOutputPath), outRow);
         auto* browseBtn = new QPushButton(tr("…"), outRow);
         browseBtn->setFixedWidth(28);

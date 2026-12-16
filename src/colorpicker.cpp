@@ -387,14 +387,14 @@ ColorPickerDialog::ColorPickerDialog(const QColor& initial, bool alphaEnabled, Q
     setModal(true);
 
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(12, 12, 12, 10);
-    outer->setSpacing(10);
+    outer->setContentsMargins(9, 9, 9, 9);
+    outer->setSpacing(9);
     auto* content = new QHBoxLayout();
     content->setSpacing(20);
     outer->addLayout(content, 1);
 
     auto* left = new QVBoxLayout();
-    left->setSpacing(7);
+    left->setSpacing(6);
     content->addLayout(left, 1);
     auto* previews = new QHBoxLayout();
     previews->setAlignment(Qt::AlignCenter);
@@ -430,7 +430,7 @@ ColorPickerDialog::ColorPickerDialog(const QColor& initial, bool alphaEnabled, Q
     paletteTitle->addWidget(saveCustom, 0, Qt::AlignRight);
     left->addLayout(paletteTitle);
     auto* paletteGrid = new QGridLayout();
-    paletteGrid->setSpacing(4);
+    paletteGrid->setSpacing(3);
     left->addLayout(paletteGrid);
     const QList<QColor> presets{
         Qt::black, QColor(64,64,64), QColor(128,128,128), QColor(192,192,192), Qt::white,
@@ -450,7 +450,7 @@ ColorPickerDialog::ColorPickerDialog(const QColor& initial, bool alphaEnabled, Q
 
     auto* customLabel = new QLabel(tr("Custom colors"), this);customLabel->setObjectName(QStringLiteral("SectionTitle"));left->addWidget(customLabel);
     auto* customGrid = new QGridLayout();
-    customGrid->setSpacing(4);
+    customGrid->setSpacing(3);
     left->addLayout(customGrid);
     QSettings settings;
     auto custom = std::make_shared<QStringList>(settings.value(QStringLiteral("ColorDialog/CustomColors")).toStringList());
@@ -476,7 +476,7 @@ ColorPickerDialog::ColorPickerDialog(const QColor& initial, bool alphaEnabled, Q
     });
 
     auto* values = new QVBoxLayout();
-    values->setSpacing(7);
+    values->setSpacing(6);
     content->addLayout(values, 1);
     auto* hexRow = new QHBoxLayout();
     hexRow->addWidget(new QLabel(tr("Hex"), this));
@@ -615,7 +615,7 @@ void ColorPickerDialog::addValueRow(QVBoxLayout* layout, const QString& label,
     QSlider*& slider, QSpinBox*& spin, int maximum)
 {
     auto* row = new QHBoxLayout();
-    row->setSpacing(8);
+    row->setSpacing(6);
     auto* name = new QLabel(label, this);
     name->setFixedWidth(18);
     name->setAlignment(Qt::AlignCenter);

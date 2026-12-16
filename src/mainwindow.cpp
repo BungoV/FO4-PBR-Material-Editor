@@ -1122,7 +1122,7 @@ void MainWindow::buildWindow()
 
     auto* filterRow = new QHBoxLayout();
     filterRow->setContentsMargins(0, 0, 0, 0);
-    filterRow->setSpacing(4);
+    filterRow->setSpacing(6);
     m_browserFilter = new QLineEdit(browserPanel);
     m_browserFilter->setPlaceholderText(tr("Filter workspace…"));
     m_browserFilter->setClearButtonEnabled(true);
@@ -1837,7 +1837,7 @@ void MainWindow::buildWindow()
     pagesOuter->addWidget(m_pbrTabbedHost, 1);
     m_legacyBgsmView = new QWidget(pagesPanel);
     auto* legacyOuter = new QVBoxLayout(m_legacyBgsmView);
-    legacyOuter->setContentsMargins(4, 4, 4, 4);
+    legacyOuter->setContentsMargins(0, 0, 0, 0);
     legacyOuter->setSpacing(6);
     m_legacyBgsmView->hide();
     pagesOuter->addWidget(m_legacyBgsmView, 1);
@@ -2760,7 +2760,7 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     root->setSpacing(9);
 
     auto* bodyRow = new QHBoxLayout();
-    bodyRow->setSpacing(10);
+    bodyRow->setSpacing(9);
 
     auto* nav = new QListWidget(&dialog);
     nav->setFixedWidth(185);
@@ -2785,15 +2785,15 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     auto* genPage = new QWidget(stack);
     auto* genLay = new QVBoxLayout(genPage);
     genLay->setContentsMargins(6, 2, 6, 2);
-    genLay->setSpacing(12);
+    genLay->setSpacing(9);
 
     auto* genTitle = new QLabel(tr("General & Interface"), genPage);
     genTitle->setObjectName(QStringLiteral("SectionTitle"));
     genLay->addWidget(genTitle);
 
     auto* genForm = new QFormLayout();
-    genForm->setHorizontalSpacing(12);
-    genForm->setVerticalSpacing(8);
+    genForm->setHorizontalSpacing(9);
+    genForm->setVerticalSpacing(6);
 
     auto* ifaceCombo = new QComboBox(genPage);
     ifaceCombo->addItem(tr("Basic (common material-authoring controls)"), false);
@@ -3020,7 +3020,7 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     auto* envPage = new QWidget(stack);
     auto* envLay = new QVBoxLayout(envPage);
     envLay->setContentsMargins(6, 2, 6, 2);
-    envLay->setSpacing(8);
+    envLay->setSpacing(6);
 
     auto* envIntro = new QLabel(tr("Preview environments (.exr, .hdr HDRIs and .dds cubemaps) are editor preferences only. They are never serialized into a material."), envPage);
     envIntro->setWordWrap(true);
@@ -3709,7 +3709,7 @@ void MainWindow::showBatchOperations()
     outer->addWidget(intro);
 
     auto* form = new QFormLayout();
-    form->setHorizontalSpacing(10);
+    form->setHorizontalSpacing(9);
     form->setVerticalSpacing(6);
 
     const QString defaultFolder = !m_document.fileName().isEmpty()
@@ -5554,12 +5554,12 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     auto* tabPane = new QFrame(m_legacyBgsmView);
     tabPane->setObjectName(QStringLiteral("PagesTabPane"));
     auto* paneLay = new QVBoxLayout(tabPane);
-    paneLay->setContentsMargins(4, 4, 4, 4);
+    paneLay->setContentsMargins(6, 6, 6, 6);
     paneLay->setSpacing(6);
     if (m_search) {
         auto* legSearchHost = new QWidget(tabPane);
         auto* legSearchLay = new QHBoxLayout(legSearchHost);
-        legSearchLay->setContentsMargins(5, 5, 5, 0);
+        legSearchLay->setContentsMargins(0, 0, 0, 0);
         legSearchLay->setSpacing(0);
         m_search->setParent(legSearchHost);
         legSearchLay->addWidget(m_search, 1);
@@ -5599,7 +5599,7 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         bulkCard->setObjectName(QStringLiteral("Card"));
         bulkCard->setProperty("searchText", pageHeading + QLatin1Char(' ') + displayPath);
         auto* bulkRow = new QHBoxLayout(bulkCard);
-        bulkRow->setContentsMargins(8, 5, 5, 5);
+        bulkRow->setContentsMargins(6, 6, 6, 6);
         bulkRow->setSpacing(6);
         auto* titleLbl = new QLabel(pageHeading, bulkCard);
         titleLbl->setObjectName(QStringLiteral("SectionTitle"));
@@ -5699,7 +5699,7 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         infoCard->setObjectName(QStringLiteral("Card"));
         infoCard->setProperty("searchText", sourceSummary);
         auto* infoLay = new QHBoxLayout(infoCard);
-        infoLay->setContentsMargins(8, 4, 5, 4);
+        infoLay->setContentsMargins(6, 6, 6, 6);
         infoLay->setSpacing(6);
         auto* subLbl = new QLabel(sourceSummary, infoCard);
         subLbl->setObjectName(QStringLiteral("Muted"));
@@ -5717,7 +5717,7 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
         outContent = new QWidget(scroll);
         outLay = new QVBoxLayout(outContent);
-        outLay->setContentsMargins(5, 5, 5, 9);
+        outLay->setContentsMargins(0, 0, 6, 0);
         outLay->setSpacing(6);
         scroll->setWidget(outContent);
         const int idx = stack->addWidget(scroll);
@@ -5744,7 +5744,7 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         card->setProperty("hoverable", true);
         card->setProperty("searchText", title + QLatin1Char(' ') + subtitle + QLatin1Char(' ') + searchKeys);
         auto* cl = new QVBoxLayout(card);
-        cl->setContentsMargins(8, 6, 8, 6);
+        cl->setContentsMargins(6, 6, 6, 6);
         cl->setSpacing(6);
         auto* t = new QLabel(title, card);
         t->setObjectName(QStringLiteral("SectionTitle"));
@@ -5851,15 +5851,15 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         for (const auto& f : flags) keys += QLatin1Char(' ') + f.label;
         card->setProperty("searchText", keys);
         auto* cl = new QVBoxLayout(card);
-        cl->setContentsMargins(8, 6, 8, 6);
+        cl->setContentsMargins(6, 6, 6, 6);
         cl->setSpacing(6);
         auto* t = new QLabel(title, card);
         t->setObjectName(QStringLiteral("SectionTitle"));
         cl->addWidget(t);
         auto* grid = new QGridLayout();
         grid->setContentsMargins(0, 2, 0, 0);
-        grid->setHorizontalSpacing(16);
-        grid->setVerticalSpacing(4);
+        grid->setHorizontalSpacing(9);
+        grid->setVerticalSpacing(6);
         for (int i = 0; i < flags.size(); ++i) {
             auto* cb = new QCheckBox(flags[i].label, card);
             cb->setChecked(flags[i].value);
@@ -5913,7 +5913,7 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
         card->setProperty("hoverable", true);
         card->setProperty("searchText", title + QLatin1Char(' ') + subtitle + QLatin1Char(' ') + initialPath);
         auto* cl = new QVBoxLayout(card);
-        cl->setContentsMargins(6, 4, 6, 4);
+        cl->setContentsMargins(6, 6, 6, 6);
         cl->setSpacing(6);
 
         auto* topRow = new QHBoxLayout();

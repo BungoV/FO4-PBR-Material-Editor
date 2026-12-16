@@ -81,7 +81,7 @@ MainWindow::PageLayout MainWindow::createPage(const QString& title, const QStrin
     intro->setObjectName(QStringLiteral("Card"));
     intro->setProperty("searchText", title + QStringLiteral(" ") + description);
     auto* introLayout = new QVBoxLayout(intro);
-    introLayout->setContentsMargins(8, 4, 8, 4);
+    introLayout->setContentsMargins(6, 6, 6, 6);
     auto* heading = new QLabel(title, intro);
     heading->setObjectName(QStringLiteral("SectionTitle"));
     auto* copy = new QLabel(description, intro);
@@ -117,7 +117,7 @@ QWidget* MainWindow::createHeaderPage()
     shaderCard->setObjectName(QStringLiteral("Card"));
     shaderCard->setProperty("searchText", tr("header shader family surface mode standard hair eye glass water landscape"));
     auto* shaderForm = new QFormLayout(shaderCard);
-    shaderForm->setContentsMargins(10, 8, 10, 8);
+    shaderForm->setContentsMargins(6, 6, 6, 6);
     shaderForm->setSpacing(6);
     auto* shaderCombo = new QComboBox(shaderCard);
     shaderCombo->addItems(Pbr::shaderModeNames());
@@ -205,8 +205,8 @@ QWidget* MainWindow::createMaterialInfoPage()
             auto* linkCard = new QFrame(page.page);
             linkCard->setObjectName(QStringLiteral("Card"));
             auto* lay = new QHBoxLayout(linkCard);
-            lay->setContentsMargins(10, 7, 10, 7);
-            lay->setSpacing(8);
+            lay->setContentsMargins(6, 6, 6, 6);
+            lay->setSpacing(6);
             auto* lbl = new QLabel(tr("Linked Legacy Source"), linkCard);
             lbl->setObjectName(QStringLiteral("SectionTitle"));
             lay->addWidget(lbl);
@@ -333,7 +333,7 @@ void MainWindow::addInfoCard(QVBoxLayout* layout, const QString& title, const QS
     card->setProperty("searchText", title + QStringLiteral(" ") + text);
     if (warning) card->setStyleSheet(QStringLiteral("QFrame#Card { border-color:#9a6d2c; background:#392f24; }"));
     auto* outer = new QVBoxLayout(card);
-    outer->setContentsMargins(8, 5, 8, 5);
+    outer->setContentsMargins(6, 6, 6, 6);
     auto* heading = new QLabel(title, card);
     heading->setObjectName(QStringLiteral("SectionTitle"));
     auto* copy = new QLabel(text, card);
@@ -1841,7 +1841,7 @@ QWidget* MainWindow::createUvMappingPage()
         hsCard->setObjectName(QStringLiteral("Card"));
         hsCard->setProperty("searchText", tr("hotspot layout trim sheet atlas rect .hotspot"));
         auto* hsLay = new QHBoxLayout(hsCard);
-        hsLay->setContentsMargins(10, 7, 10, 7);
+        hsLay->setContentsMargins(6, 6, 6, 6);
         hsLay->setSpacing(6);
         auto* hsTitle = new QLabel(tr("Hotspot layout"), hsCard);
         hsTitle->setObjectName(QStringLiteral("SectionTitle"));
@@ -2023,7 +2023,7 @@ QFrame* MainWindow::addSettingsCard(QVBoxLayout* layout, const QString& section,
     card->setProperty("settingSection", section);
     QString searchText = title;
     auto* outer = new QVBoxLayout(card);
-    outer->setContentsMargins(8, 5, 8, 5);
+    outer->setContentsMargins(6, 6, 6, 6);
     outer->setSpacing(6);
     auto* header = new QHBoxLayout();
     auto* heading = new QLabel(title, card);
@@ -2778,7 +2778,7 @@ QWidget* MainWindow::createValidationPage()
             ? QStringLiteral("QFrame#Card { border-color:#8a4034; background:#362823; }")
             : QStringLiteral("QFrame#Card { border-color:#9a6d2c; background:#392f24; }"));
         auto* rows = new QVBoxLayout(card);
-        rows->setContentsMargins(8, 5, 8, 5);
+        rows->setContentsMargins(6, 6, 6, 6);
         rows->setSpacing(6);
         auto* heading = new QLabel(errorCount > 0
             ? tr("Findings — %1 error(s), %2 warning(s)").arg(errorCount).arg(warningCount)
@@ -3025,7 +3025,7 @@ QWidget* MainWindow::createCompiledMapsPage()
     auto* headerCard = new QFrame(page.page);
     headerCard->setObjectName(QStringLiteral("Card"));
     auto* headerRow = new QHBoxLayout(headerCard);
-    headerRow->setContentsMargins(10, 7, 10, 7);
+    headerRow->setContentsMargins(6, 6, 6, 6);
     headerRow->setSpacing(6);
     auto* titleLbl = new QLabel(tr("Compiled Maps"), headerCard);
     titleLbl->setObjectName(QStringLiteral("SectionTitle"));
@@ -3058,8 +3058,8 @@ QWidget* MainWindow::createCompiledMapsPage()
         card->setObjectName(QStringLiteral("Card"));
         card->setProperty("searchText", fileName + QLatin1Char(' ') + e.authoredPath + QLatin1Char(' ') + e.channelBindings.join(QLatin1Char(' ')));
         auto* row = new QHBoxLayout(card);
-        row->setContentsMargins(8, 7, 8, 7);
-        row->setSpacing(10);
+        row->setContentsMargins(6, 6, 6, 6);
+        row->setSpacing(6);
 
         // 64x64 clickable async thumbnail (single-click: preview in viewport; double-click: open in default app)
         class CompiledThumbButton final : public QToolButton {
@@ -3234,7 +3234,7 @@ QWidget* MainWindow::createCompiledMapsPage()
         auto* foldCard = new QFrame(page.page);
         foldCard->setObjectName(QStringLiteral("Card"));
         auto* foldLay = new QVBoxLayout(foldCard);
-        foldLay->setContentsMargins(10, 7, 10, 7);
+        foldLay->setContentsMargins(6, 6, 6, 6);
         foldLay->setSpacing(6);
         auto* foldTitle = new QLabel(tr("Scalar & Folded Constants (%1)").arg(foldedConstants.size()), foldCard);
         foldTitle->setObjectName(QStringLiteral("SectionTitle"));
@@ -3258,8 +3258,8 @@ void MainWindow::showHotspotsDialog()
     dialog.setMinimumSize(780, 520);
 
     auto* layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(12, 12, 12, 10);
-    layout->setSpacing(10);
+    layout->setContentsMargins(9, 9, 9, 9);
+    layout->setSpacing(9);
 
     auto* editor = new HotspotEditorWidget(&dialog);
     const Pbr::TextureSlotState baseColorSlot = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"));
