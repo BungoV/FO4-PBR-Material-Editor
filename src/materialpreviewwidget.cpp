@@ -6813,7 +6813,7 @@ void MaterialPreviewWidget::loadPreviewSettings()
     if (needsSave) savePreviewSettings();
     // Defer heavy 3D startup loads (custom NIF mesh + submesh textures + EXR HDRI decode/prefilter)
     // until right after the main window is visible and interactive on screen.
-    QTimer::singleShot(80, this, [this, deferredMeshPath] {
+    QTimer::singleShot(220, this, [this, deferredMeshPath] {
         const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
         QElapsedTimer et;
         if (!prof.isEmpty()) et.start();

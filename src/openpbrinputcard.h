@@ -54,6 +54,7 @@ public:
     static constexpr int LabelColumnWidth = 135;
 
     const OpenPbrInputSpec& spec() const { return m_spec; }
+    static bool isSpecActive(const OpenPbrInputSpec& spec, const Pbr::TextureSlotState& slotState);
     bool isInputActive() const;
     void setExpanded(bool expanded);
     void setRemovable(bool removable);

@@ -541,6 +541,35 @@ OpenPbrInputCard::OpenPbrInputCard(const OpenPbrInputSpec& spec,
     updateThumbnail();
 }
 
+bool OpenPbrInputCard::isSpecActive(const OpenPbrInputSpec& spec, const Pbr::TextureSlotState& slotState)
+{
+    QString path;
+    if (!spec.swapKey.isEmpty()) {
+        const QJsonObject swap = slotState.values.value(spec.swapKey).toObject();
+        path = swap.value(QStringLiteral("path")).toString().trimmed();
+        if (path.isEmpty() && slotState.enabled && !slotState.path.trimmed().isEmpty()
+            && !slotState.values.value(spec.overrideKey).toBool(true)) {
+            path = slotState.path.trimmed();
+        }
+    } else {
+        path = slotState.path.trimmed();
+    }
+    const QJsonObject linkInfo = slotState.values.value(QStringLiteral("link_") + spec.paramName).toObject();
+    if (!linkInfo.isEmpty() && path.isEmpty())
+        path = linkInfo.value(QStringLiteral("path")).toString().trimmed();
+
+    const QString enabledKey = spec.paramName + QStringLiteral("_enabled");
+    const bool hasCustomConstant = slotState.values.contains(spec.paramName);
+    if (slotState.values.contains(enabledKey))
+        return slotState.enabled && slotState.values.value(enabledKey).toBool(false);
+    return slotState.enabled && (!path.isEmpty() || hasCustomConstant
+        || spec.paramName == QLatin1String("base_color")
+        || spec.paramName == QLatin1String("geometry_normal")
+        || spec.paramName == QLatin1String("specular_roughness")
+        || spec.paramName == QLatin1String("base_metalness")
+        || spec.paramName == QLatin1String("ambient_occlusion"));
+}
+
 bool OpenPbrInputCard::isInputActive() const
 {
     return m_enabled;

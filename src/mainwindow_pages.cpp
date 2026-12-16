@@ -1137,12 +1137,19 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             rebuildWorkspace(m_currentPage);
         };
 
-        // Build cards and sort: ACTIVE (toggled-on) inputs first, INACTIVE (disabled) below.
-        QVector<OpenPbrInputCard*> activeCards;
-        QVector<OpenPbrInputCard*> inactiveCards;
+        // Split specs by active state first (pure metadata, <0.1 ms) so ACTIVE INPUTS render immediately
+        // and the ~40 collapsed INACTIVE INPUTS below the fold populate progressively without stalling launch.
+        QVector<OpenPbrInputSpec> activeSpecs;
+        QVector<OpenPbrInputSpec> inactiveSpecs;
         for (const OpenPbrInputSpec& spec : allSpecs) {
             const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, spec.slotKey);
-            auto* card = new OpenPbrInputCard(spec, st, m_textureRoot, isSrcFile, page.page);
+            if (OpenPbrInputCard::isSpecActive(spec, st)) activeSpecs.append(spec);
+            else inactiveSpecs.append(spec);
+        }
+
+        auto buildCard = [this, uvSet, allSpecs, isSrcFile, pageWidget = page.page, attachCardExtras, fillMatchingMaps](const OpenPbrInputSpec& spec) -> OpenPbrInputCard* {
+            const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, spec.slotKey);
+            auto* card = new OpenPbrInputCard(spec, st, m_textureRoot, isSrcFile, pageWidget);
             attachCardExtras(card);
             connect(card, &OpenPbrInputCard::inputEdited, this,
                 [this, uvSet, allSpecs](const QString& slotKey, const QString& swapKey, const QString& overrideKey,
@@ -1356,24 +1363,46 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                         m_document.setTextureSlot(uvSet, slotKey, s);
                     });
                 });
-            if (card->isInputActive()) activeCards.append(card);
-            else inactiveCards.append(card);
-        }
+            return card;
+        };
 
-        QVector<OpenPbrInputCard*> cards;
-        if (!activeCards.isEmpty()) {
+        auto cards = std::make_shared<QVector<OpenPbrInputCard*>>();
+        if (!activeSpecs.isEmpty()) {
             addGroupTitle(page.content, tr("ACTIVE INPUTS"));
-            for (OpenPbrInputCard* c : activeCards) {
+            for (const OpenPbrInputSpec& spec : activeSpecs) {
+                OpenPbrInputCard* c = buildCard(spec);
                 page.content->addWidget(c);
-                cards.append(c);
+                cards->append(c);
             }
         }
-        if (!inactiveCards.isEmpty()) {
+        if (!inactiveSpecs.isEmpty()) {
             addGroupTitle(page.content, tr("INACTIVE INPUTS"));
-            for (OpenPbrInputCard* c : inactiveCards) {
-                page.content->addWidget(c);
-                cards.append(c);
-            }
+            auto* inactiveHost = new QWidget(page.page);
+            auto* inactiveLay = new QVBoxLayout(inactiveHost);
+            inactiveLay->setContentsMargins(0, 0, 0, 0);
+            inactiveLay->setSpacing(6);
+            page.content->addWidget(inactiveHost);
+
+            auto nextIdx = std::make_shared<int>(0);
+            auto pumpPtr = std::make_shared<std::function<void()>>();
+            QPointer<QWidget> hostPtr(inactiveHost);
+            QPointer<QCheckBox> enabledOnlyPtr(enabledOnly);
+            *pumpPtr = [hostPtr, inactiveLay, inactiveSpecs, nextIdx, buildCard, cards, enabledOnlyPtr, pumpPtr]() {
+                if (!hostPtr) return;
+                constexpr int kBatch = 6;
+                const int end = std::min(int(inactiveSpecs.size()), *nextIdx + kBatch);
+                for (int i = *nextIdx; i < end; ++i) {
+                    OpenPbrInputCard* c = buildCard(inactiveSpecs[i]);
+                    if (enabledOnlyPtr && enabledOnlyPtr->isChecked() && !c->isInputActive())
+                        c->setVisible(false);
+                    inactiveLay->addWidget(c);
+                    cards->append(c);
+                }
+                *nextIdx = end;
+                if (*nextIdx < inactiveSpecs.size())
+                    QTimer::singleShot(16, hostPtr, *pumpPtr);
+            };
+            QTimer::singleShot(16, inactiveHost, *pumpPtr);
         }
         auto* addCustomBtn = new QPushButton(tr("+ Add Custom Texture…"), page.page);
         addCustomBtn->setToolTip(tr("Add a custom texture input (custom_<name>) with your chosen channel layout and DDS compression."));
@@ -1426,11 +1455,11 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
         });
         page.content->addWidget(addCustomBtn);
         const auto updateFilter = [enabledOnly, cards] {
-            for (OpenPbrInputCard* c : cards) c->setVisible(!enabledOnly->isChecked() || c->isInputActive());
+            for (OpenPbrInputCard* c : *cards) c->setVisible(!enabledOnly->isChecked() || c->isInputActive());
         };
         connect(enabledOnly, &QCheckBox::toggled, this, [updateFilter](bool) { updateFilter(); });
-        connect(expandAll, &QAction::triggered, this, [cards] { for (auto* c : cards) c->setExpanded(true); });
-        connect(collapseAll, &QAction::triggered, this, [cards] { for (auto* c : cards) c->setExpanded(false); });
+        connect(expandAll, &QAction::triggered, this, [cards] { for (auto* c : *cards) c->setExpanded(true); });
+        connect(collapseAll, &QAction::triggered, this, [cards] { for (auto* c : *cards) c->setExpanded(false); });
         useTextureChannels->setVisible(false);
         useConstantChannels->setVisible(false);
         page.content->addStretch();
