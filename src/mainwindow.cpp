@@ -2040,6 +2040,16 @@ void MainWindow::buildWindow()
         void restoreOrder() {
             const QStringList order = QSettings().value(QStringLiteral("Interface/panelOrder")).toStringList();
             if (order.isEmpty() || !m_splitter) return;
+            // Only restore layouts that account for all 4 peer panels (ignore legacy 3-panel entries)
+            QSet<QString> seen;
+            for (const QString& entry : order)
+                for (const QString& k : entry.split(QLatin1Char('+'), Qt::SkipEmptyParts))
+                    seen.insert(k);
+            if (!seen.contains(QStringLiteral("workspace")) || !seen.contains(QStringLiteral("editor"))
+                || !seen.contains(QStringLiteral("preview")) || !seen.contains(QStringLiteral("inspector"))) {
+                QSettings().remove(QStringLiteral("Interface/panelOrder"));
+                return;
+            }
             int pos = 0;
             for (const QString& entry : order) {
                 const QStringList parts = entry.split(QLatin1Char('+'), Qt::SkipEmptyParts);
@@ -2047,6 +2057,7 @@ void MainWindow::buildWindow()
                     if (QWidget* w = panelKeyToWidget(parts[0])) {
                         m_splitter->insertWidget(pos, w);
                         m_splitter->setCollapsible(pos, true);
+                        w->show();
                         ++pos;
                     }
                 } else if (parts.size() >= 2) {
@@ -2055,9 +2066,12 @@ void MainWindow::buildWindow()
                         if (QWidget* w = panelKeyToWidget(k)) {
                             vs->addWidget(w);
                             vs->setCollapsible(vs->count() - 1, true);
+                            w->show();
                         }
                     }
                     if (vs->count() > 0) {
+                        QList<int> vsz(vs->count(), 420);
+                        vs->setSizes(vsz);
                         m_splitter->insertWidget(pos, vs);
                         m_splitter->setCollapsible(pos, true);
                         ++pos;
@@ -2067,6 +2081,12 @@ void MainWindow::buildWindow()
                 }
             }
             cleanupSingleChildSplitters();
+            QList<int> colSizes;
+            for (int i = 0; i < m_splitter->count(); ++i) {
+                QWidget* w = m_splitter->widget(i);
+                colSizes << (w == m_browser ? 235 : (w == m_editor ? 770 : 495));
+            }
+            if (!colSizes.isEmpty()) m_splitter->setSizes(colSizes);
         }
     private:
         QSplitter* m_splitter = nullptr;
@@ -2508,6 +2528,25 @@ void MainWindow::buildMenus()
         }
     };
 
+    auto findPanel = [this](const QString& objName) -> QWidget* {
+        if (!m_splitter) return nullptr;
+        return m_splitter->findChild<QWidget*>(objName);
+    };
+    auto setPanelVisible = [this](QWidget* panel, bool visible) {
+        if (!panel) return;
+        panel->setVisible(visible);
+        if (visible) {
+            if (auto* parentSplit = qobject_cast<QSplitter*>(panel->parentWidget())) {
+                const int idx = parentSplit->indexOf(panel);
+                QList<int> sz = parentSplit->sizes();
+                if (idx >= 0 && idx < sz.size() && sz[idx] <= 0) {
+                    sz[idx] = 320;
+                    parentSplit->setSizes(sz);
+                }
+            }
+        }
+    };
+
     auto* workspaceAct = view->addAction(tr("Workspace"));
     workspaceAct->setCheckable(true);
     workspaceAct->setChecked(true);
@@ -2526,45 +2565,41 @@ void MainWindow::buildMenus()
 
     auto* inspectorAct = view->addAction(tr("Preview Inspector"));
     inspectorAct->setCheckable(true);
-    inspectorAct->setChecked(m_preview ? m_preview->isInspectorVisible() : true);
+    inspectorAct->setChecked(true);
     inspectorAct->setShortcut(QKeySequence(Qt::Key_F10));
 
-    auto syncViewChecks = [this, savedPaneWidths, workspaceAct, editorAct, inspectorAct]() {
-        if (!m_splitter) return;
-        const QList<int> sizes = m_splitter->sizes();
-        if (sizes.size() >= 3) {
-            for (int i = 0; i < 3; ++i) if (sizes[i] > 0) (*savedPaneWidths)[size_t(i)] = sizes[i];
-            QSignalBlocker b0(workspaceAct), b1(editorAct), b2(m_previewAction);
-            workspaceAct->setChecked(sizes[0] > 0);
-            editorAct->setChecked(sizes[1] > 0);
-            m_previewAction->setChecked(m_preview && m_preview->isVisible() && sizes[2] > 0);
-        }
-        if (m_preview) {
-            QSignalBlocker b3(inspectorAct);
-            inspectorAct->setChecked(m_preview->isInspectorVisible());
-        }
+    auto syncViewChecks = [this, findPanel, workspaceAct, editorAct, inspectorAct]() {
+        auto isShown = [](QWidget* w) {
+            if (!w || !w->isVisible()) return false;
+            if (auto* ps = qobject_cast<QSplitter*>(w->parentWidget())) {
+                const int i = ps->indexOf(w);
+                const QList<int> sz = ps->sizes();
+                if (i >= 0 && i < sz.size() && sz[i] <= 0) return false;
+            }
+            return true;
+        };
+        QSignalBlocker b0(workspaceAct), b1(editorAct), b2(m_previewAction), b3(inspectorAct);
+        workspaceAct->setChecked(isShown(findPanel(QStringLiteral("SidePanel"))));
+        editorAct->setChecked(isShown(findPanel(QStringLiteral("EditorPane"))));
+        m_previewAction->setChecked(isShown(m_preview));
+        inspectorAct->setChecked(isShown(findPanel(QStringLiteral("InspectorPanel"))));
     };
 
-    connect(workspaceAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
-        setSplitterPaneVisible(0, visible);
+    connect(workspaceAct, &QAction::toggled, this, [findPanel, setPanelVisible, syncViewChecks](bool visible) {
+        setPanelVisible(findPanel(QStringLiteral("SidePanel")), visible);
         syncViewChecks();
     });
-    connect(editorAct, &QAction::toggled, this, [setSplitterPaneVisible, syncViewChecks](bool visible) {
-        setSplitterPaneVisible(1, visible);
+    connect(editorAct, &QAction::toggled, this, [findPanel, setPanelVisible, syncViewChecks](bool visible) {
+        setPanelVisible(findPanel(QStringLiteral("EditorPane")), visible);
         syncViewChecks();
     });
-    connect(m_previewAction, &QAction::toggled, this, [this, setSplitterPaneVisible, syncViewChecks](bool visible) {
-        m_preview->setVisible(visible);
-        setSplitterPaneVisible(2, visible);
+    connect(m_previewAction, &QAction::toggled, this, [this, setPanelVisible, syncViewChecks](bool visible) {
+        setPanelVisible(m_preview, visible);
         QSettings().setValue(QStringLiteral("Interface/showPreview"), visible);
         syncViewChecks();
     });
-    connect(inspectorAct, &QAction::toggled, this, [this, syncViewChecks](bool visible) {
-        if (QWidget* insp = m_splitter ? m_splitter->findChild<QWidget*>(QStringLiteral("InspectorPanel")) : nullptr) {
-            insp->setVisible(visible);
-        } else if (m_preview) {
-            m_preview->setInspectorVisible(visible);
-        }
+    connect(inspectorAct, &QAction::toggled, this, [findPanel, setPanelVisible, syncViewChecks](bool visible) {
+        setPanelVisible(findPanel(QStringLiteral("InspectorPanel")), visible);
         syncViewChecks();
     });
     connect(m_splitter, &QSplitter::splitterMoved, this, [syncViewChecks](int, int) { syncViewChecks(); });
