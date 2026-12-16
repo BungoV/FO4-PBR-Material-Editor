@@ -5305,7 +5305,35 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     canvasHost->setObjectName(QStringLiteral("PreviewViewportPanel"));
     auto* canvasLayout=new QVBoxLayout(canvasHost);
     canvasLayout->setContentsMargins(6,6,6,6);canvasLayout->setSpacing(6);
-    m_title=new QLabel(tr("Material Preview"),canvasHost);m_title->setObjectName(QStringLiteral("SectionTitle"));canvasLayout->addWidget(m_title);
+    auto makeCloseBtn = [](const QString& tip, QWidget* parent) {
+        auto* btn = new QToolButton(parent);
+        btn->setObjectName(QStringLiteral("PaneCloseButton"));
+        btn->setAutoRaise(true);
+        btn->setFixedSize(20, 20);
+        btn->setToolTip(tip);
+        QPixmap pm(24, 24);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
+            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+        }
+        btn->setIcon(QIcon(pm));
+        btn->setIconSize(QSize(12, 12));
+        return btn;
+    };
+    auto* titleRow = new QHBoxLayout();
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(6);
+    m_title=new QLabel(tr("Material Preview"),canvasHost);m_title->setObjectName(QStringLiteral("SectionTitle"));
+    auto* previewCloseBtn = makeCloseBtn(tr("Close Material Preview (F9)"), canvasHost);
+    connect(previewCloseBtn, &QToolButton::clicked, this, &MaterialPreviewWidget::closeViewportRequested);
+    titleRow->addWidget(m_title, 1);
+    titleRow->addWidget(previewCloseBtn, 0, Qt::AlignVCenter);
+    canvasLayout->addLayout(titleRow);
     auto* shaderErrorLabel=new QLabel(canvasHost);
     shaderErrorLabel->setWordWrap(true);
     shaderErrorLabel->setStyleSheet(QStringLiteral("background:#5a2326;color:#ffd4d6;border:1px solid #8a3a3e;border-radius:2px;padding:4px;"));
@@ -5813,6 +5841,25 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     }
     auto* box=new QVBoxLayout(m_controls);box->setContentsMargins(m_converterMode ? 6 : 0, m_converterMode ? 8 : 0, m_converterMode ? 6 : 0, m_converterMode ? 6 : 0);box->setSpacing(0);
     auto* tabs=new QTabWidget(m_controls);tabs->setObjectName(QStringLiteral("PreviewSettingsTabs"));tabs->setMovable(true);m_previewTabs=tabs;
+    auto* inspCloseBtn = new QToolButton(tabs);
+    inspCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
+    inspCloseBtn->setAutoRaise(true);
+    inspCloseBtn->setFixedSize(20, 20);
+    inspCloseBtn->setToolTip(tr("Close Preview Inspector (F10)"));
+    {
+        QPixmap pm(24, 24);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
+        p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+        inspCloseBtn->setIcon(QIcon(pm));
+        inspCloseBtn->setIconSize(QSize(12, 12));
+    }
+    connect(inspCloseBtn, &QToolButton::clicked, this, &MaterialPreviewWidget::closeInspectorRequested);
+    tabs->setCornerWidget(inspCloseBtn, Qt::TopRightCorner);
     // The tab pages outgrew the fixed panel height; scrolling beats letting
     // the form layout compress and clip its rows.
     const auto wrapSettingsTab=[tabs](QWidget* page){

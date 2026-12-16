@@ -1102,23 +1102,52 @@ void MainWindow::buildWindow()
     auto* browserLayout = new QVBoxLayout(browserPanel);
     browserLayout->setContentsMargins(6, 6, 6, 6);
     browserLayout->setSpacing(6);
+    auto makePaneCloseBtn = [](const QString& tip, QWidget* parent) {
+        auto* btn = new QToolButton(parent);
+        btn->setObjectName(QStringLiteral("PaneCloseButton"));
+        btn->setAutoRaise(true);
+        btn->setFixedSize(20, 20);
+        btn->setToolTip(tip);
+        QPixmap pm(24, 24);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
+            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+        }
+        btn->setIcon(QIcon(pm));
+        btn->setIconSize(QSize(12, 12));
+        return btn;
+    };
     auto* browserHead = new QHBoxLayout();
     browserHead->setContentsMargins(0, 0, 0, 0);
     browserHead->setSpacing(6);
     auto* browserTitle = new QLabel(tr("Workspace"), browserPanel);
     browserTitle->setObjectName(QStringLiteral("SectionTitle"));
     browserTitle->setToolTip(tr("Workspace containing your source mod folders (.pbrmsrc + lossless textures), kept outside your active mod folder."));
-    auto* browserFolderBtn = new QToolButton(browserPanel);
-    browserFolderBtn->setText(tr("Folder…"));
-    browserFolderBtn->setToolTip(tr("Select your workspace folder containing your source mod folders (.pbrmsrc + textures).\nKeep this outside your active mod folder, then use Compile to build into your active mod folder."));
+    auto* workspaceCloseBtn = makePaneCloseBtn(tr("Close Workspace (F7)"), browserPanel);
+    connect(workspaceCloseBtn, &QToolButton::clicked, this, [this] {
+        if (m_workspaceAction) m_workspaceAction->setChecked(false);
+    });
     browserHead->addWidget(browserTitle, 1);
-    browserHead->addWidget(browserFolderBtn);
+    browserHead->addWidget(workspaceCloseBtn, 0, Qt::AlignVCenter);
     browserLayout->addLayout(browserHead);
 
+    auto* pathRow = new QHBoxLayout();
+    pathRow->setContentsMargins(0, 0, 0, 0);
+    pathRow->setSpacing(6);
     m_browserRootLabel = new QLabel(browserPanel);
     m_browserRootLabel->setObjectName(QStringLiteral("Muted"));
     m_browserRootLabel->setWordWrap(false);
-    browserLayout->addWidget(m_browserRootLabel);
+    auto* browserFolderBtn = new QToolButton(browserPanel);
+    browserFolderBtn->setText(tr("Folder…"));
+    browserFolderBtn->setToolTip(tr("Select your workspace folder containing your source mod folders (.pbrmsrc + textures).\nKeep this outside your active mod folder, then use Compile to build into your active mod folder."));
+    pathRow->addWidget(m_browserRootLabel, 1);
+    pathRow->addWidget(browserFolderBtn);
+    browserLayout->addLayout(pathRow);
 
     auto* filterRow = new QHBoxLayout();
     filterRow->setContentsMargins(0, 0, 0, 0);
@@ -2618,15 +2647,15 @@ void MainWindow::buildMenus()
         }
     };
 
-    auto* workspaceAct = view->addAction(tr("Workspace"));
-    workspaceAct->setCheckable(true);
-    workspaceAct->setChecked(true);
-    workspaceAct->setShortcut(QKeySequence(Qt::Key_F7));
+    m_workspaceAction = view->addAction(tr("Workspace"));
+    m_workspaceAction->setCheckable(true);
+    m_workspaceAction->setChecked(true);
+    m_workspaceAction->setShortcut(QKeySequence(Qt::Key_F7));
 
-    auto* editorAct = view->addAction(tr("Material Editor"));
-    editorAct->setCheckable(true);
-    editorAct->setChecked(true);
-    editorAct->setShortcut(QKeySequence(Qt::Key_F8));
+    m_editorAction = view->addAction(tr("Material Editor"));
+    m_editorAction->setCheckable(true);
+    m_editorAction->setChecked(true);
+    m_editorAction->setShortcut(QKeySequence(Qt::Key_F8));
 
     m_previewAction = view->addAction(tr("Material Preview"));
     m_previewAction->setCheckable(true);
@@ -2634,10 +2663,14 @@ void MainWindow::buildMenus()
     m_previewAction->setShortcut(QKeySequence(Qt::Key_F9));
     m_preview->setVisible(m_previewAction->isChecked());
 
-    auto* inspectorAct = view->addAction(tr("Preview Inspector"));
-    inspectorAct->setCheckable(true);
-    inspectorAct->setChecked(true);
-    inspectorAct->setShortcut(QKeySequence(Qt::Key_F10));
+    m_inspectorAction = view->addAction(tr("Preview Inspector"));
+    m_inspectorAction->setCheckable(true);
+    m_inspectorAction->setChecked(true);
+    m_inspectorAction->setShortcut(QKeySequence(Qt::Key_F10));
+
+    auto* workspaceAct = m_workspaceAction;
+    auto* editorAct = m_editorAction;
+    auto* inspectorAct = m_inspectorAction;
 
     auto syncViewChecks = [this, findPanel, workspaceAct, editorAct, inspectorAct]() {
         auto isShown = [](QWidget* w) {
@@ -2678,6 +2711,12 @@ void MainWindow::buildMenus()
         connect(m_preview, &MaterialPreviewWidget::inspectorVisibilityChanged, this, [inspectorAct](bool vis) {
             QSignalBlocker b(inspectorAct);
             inspectorAct->setChecked(vis);
+        });
+        connect(m_preview, &MaterialPreviewWidget::closeViewportRequested, this, [this] {
+            if (m_previewAction) m_previewAction->setChecked(false);
+        });
+        connect(m_preview, &MaterialPreviewWidget::closeInspectorRequested, this, [this] {
+            if (m_inspectorAction) m_inspectorAction->setChecked(false);
         });
     }
 
@@ -4643,6 +4682,27 @@ void MainWindow::rebuildNavigation()
                 if (m_pageFactories.contains(name)) addNavBtn(name, name);
         }
         m_navBarLayout->addStretch(1);
+        auto* editorCloseBtn = new QToolButton(m_navBar);
+        editorCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
+        editorCloseBtn->setAutoRaise(true);
+        editorCloseBtn->setFixedSize(20, 20);
+        editorCloseBtn->setToolTip(tr("Close Material Editor (F8)"));
+        {
+            QPixmap pm(24, 24);
+            pm.setDevicePixelRatio(2.0);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
+            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+            editorCloseBtn->setIcon(QIcon(pm));
+            editorCloseBtn->setIconSize(QSize(12, 12));
+        }
+        connect(editorCloseBtn, &QToolButton::clicked, this, [this] {
+            if (m_editorAction) m_editorAction->setChecked(false);
+        });
+        m_navBarLayout->addWidget(editorCloseBtn, 0, Qt::AlignVCenter);
     }
 }
 
@@ -6319,6 +6379,29 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     }
 
     navLay->addStretch(1);
+    {
+        auto* legCloseBtn = new QToolButton(navStrip);
+        legCloseBtn->setObjectName(QStringLiteral("PaneCloseButton"));
+        legCloseBtn->setAutoRaise(true);
+        legCloseBtn->setFixedSize(20, 20);
+        legCloseBtn->setToolTip(tr("Close Material Editor (F8)"));
+        QPixmap pm(24, 24);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor(0xb0, 0xb5, 0xbd), 1.4, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(3.0, 3.0), QPointF(9.0, 9.0));
+            p.drawLine(QPointF(9.0, 3.0), QPointF(3.0, 9.0));
+        }
+        legCloseBtn->setIcon(QIcon(pm));
+        legCloseBtn->setIconSize(QSize(12, 12));
+        connect(legCloseBtn, &QToolButton::clicked, this, [this] {
+            if (m_editorAction) m_editorAction->setChecked(false);
+        });
+        navLay->addWidget(legCloseBtn, 0, Qt::AlignVCenter);
+    }
     matBtn->setChecked(true);
     stack->setCurrentIndex(1);
     Q_UNUSED(genBtn);

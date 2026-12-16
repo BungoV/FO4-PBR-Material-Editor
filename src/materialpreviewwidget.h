@@ -653,6 +653,8 @@ signals:
     void splitMapChanged(const QString& portId);
     void materialActivated(const QString& materialPath);
     void inspectorVisibilityChanged(bool visible);
+    void closeViewportRequested();
+    void closeInspectorRequested();
 
 public:
 public slots:

@@ -91,6 +91,23 @@ QToolButton#CustomRemoveButton {
 }
 QToolButton#CustomRemoveButton:hover { background: rgba(217, 107, 107, 36); color: #ff8080; border-color: #d96b6b; }
 QToolButton#CustomRemoveButton:pressed { background: rgba(217, 107, 107, 64); color: #ffffff; }
+QToolButton#PaneCloseButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 0px;
+    min-width: 20px;
+    max-width: 20px;
+    min-height: 20px;
+    max-height: 20px;
+}
+QToolButton#PaneCloseButton:hover {
+    background: #3a3d43;
+    border-color: #555a64;
+}
+QToolButton#PaneCloseButton:pressed {
+    background: #484c54;
+}
 
 QFrame#TopBar, QFrame#SidePanel, QFrame#PagesPanel, QFrame#PreviewViewportPanel, QFrame#PreviewSettingsPanel {
     background-color: #2d2f33;

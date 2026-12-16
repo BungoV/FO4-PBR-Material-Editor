@@ -233,7 +233,10 @@ private:
     QSet<QString> m_pendingTextureReloads;
     QMenu* m_recentMenu = nullptr;
     QMenu* m_templateMenu = nullptr;
+    QAction* m_workspaceAction = nullptr;
+    QAction* m_editorAction = nullptr;
     QAction* m_previewAction = nullptr;
+    QAction* m_inspectorAction = nullptr;
     QLocalServer* m_ipcServer = nullptr;
     bool m_advancedInterface = false;
 };
