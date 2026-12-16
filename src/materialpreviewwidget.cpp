@@ -4874,6 +4874,12 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                         const int ix = opt.rect.left() + (opt.rect.width() - isz.width()) / 2;
                         opt.icon.paint(painter, QRect(ix, iy, isz.width(), isz.height()));
                     } else {
+                        if (isSelected) {
+                            painter->setRenderHint(QPainter::Antialiasing, true);
+                            painter->setBrush(Qt::NoBrush);
+                            painter->setPen(QPen(QColor(0x9a, 0xb2, 0xd8, 175), 0.95));
+                            painter->drawRoundedRect(QRectF(x + 0.75, iy + 0.75, isz.width() - 1.5, isz.height() - 1.5), 3.0, 3.0);
+                        }
                         opt.icon.paint(painter, QRect(x, iy, isz.width(), isz.height()));
                         x += isz.width() + 5;
                     }
@@ -6172,19 +6178,12 @@ void MaterialPreviewWidget::rebuildSceneOutliner()
         }
         return QIcon(pm);
     };
-    auto paintBadgeBox = [](QPainter& p) {
-        const QRectF box(0.75, 0.75, 14.5, 14.5);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(0x56, 0x5c, 0x68), 0.95));
-        p.drawRoundedRect(box, 3.0, 3.0);
-    };
-    auto makeMeshIcon = [paintBadgeBox]() {
+    auto makeMeshIcon = []() {
         QPixmap pm(32, 32);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         QPainter p(&pm);
         p.setRenderHint(QPainter::Antialiasing, true);
-        paintBadgeBox(p);
         p.setPen(QPen(QColor(0xe6, 0x91, 0x45), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(Qt::NoBrush);
         QPolygonF tri;
@@ -6192,13 +6191,12 @@ void MaterialPreviewWidget::rebuildSceneOutliner()
         p.drawPolygon(tri);
         return QIcon(pm);
     };
-    auto makeMatIcon = [paintBadgeBox](const QColor& accent) {
+    auto makeMatIcon = [](const QColor& accent) {
         QPixmap pm(32, 32);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         QPainter p(&pm);
         p.setRenderHint(QPainter::Antialiasing, true);
-        paintBadgeBox(p);
         const QRectF circle(3.4, 3.4, 9.2, 9.2);
         p.setPen(Qt::NoPen);
         p.setBrush(accent);
@@ -6219,13 +6217,12 @@ void MaterialPreviewWidget::rebuildSceneOutliner()
     static const QIcon kMatBgsm = makeMatIcon(QColor(0x7d, 0x9e, 0xc4));    // .bgsm / .bgem (steel blue)
     static const QIcon kMatTemp = makeMatIcon(QColor(0x6e, 0xc8, 0x9b)); // temporary override (green)
     static const QIcon kMatEdit = makeMatIcon(QColor(0xd2, 0x65, 0x6f));
-    static const QIcon kSceneFileIcon = [paintBadgeBox]() {
+    static const QIcon kSceneFileIcon = []() {
         QPixmap pm(32, 32);
         pm.setDevicePixelRatio(2.0);
         pm.fill(Qt::transparent);
         QPainter p(&pm);
         p.setRenderHint(QPainter::Antialiasing, true);
-        paintBadgeBox(p);
         const QColor accent(0xe6, 0x91, 0x45);
         const QPointF top(8.0, 3.4), ur(11.9, 5.7), lr(11.9, 10.3), bot(8.0, 12.6), ll(4.1, 10.3), ul(4.1, 5.7), ctr(8.0, 8.0);
         QPolygonF topFace;

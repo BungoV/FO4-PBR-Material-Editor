@@ -126,60 +126,72 @@ private:
 void paintFormatBadgeBox(QPainter& p) {
     const QRectF box(0.75, 0.75, 14.5, 14.5);
     p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(0x56, 0x5c, 0x68), 0.95));
+    p.setPen(QPen(QColor(0x9a, 0xb2, 0xd8, 175), 0.95));
     p.drawRoundedRect(box, 3.0, 3.0);
 }
 
 QIcon makeFormatMatIcon(const QColor& accent) {
-    QPixmap pm(32, 32);
-    pm.setDevicePixelRatio(2.0);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    paintFormatBadgeBox(p);
-    const QRectF circle(3.4, 3.4, 9.2, 9.2);
-    p.setPen(Qt::NoPen);
-    p.setBrush(accent);
-    p.drawPie(circle, 0 * 16, 90 * 16);
-    p.drawPie(circle, 180 * 16, 90 * 16);
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(accent, 1.15));
-    p.drawEllipse(circle);
-    return QIcon(pm);
+    auto render = [&](bool withBox) {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (withBox) paintFormatBadgeBox(p);
+        const QRectF circle(3.4, 3.4, 9.2, 9.2);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawPie(circle, 0 * 16, 90 * 16);
+        p.drawPie(circle, 180 * 16, 90 * 16);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(accent, 1.15));
+        p.drawEllipse(circle);
+        return pm;
+    };
+    QIcon icon;
+    icon.addPixmap(render(false), QIcon::Normal);
+    icon.addPixmap(render(true), QIcon::Selected);
+    return icon;
 }
 
 QIcon makeFormatMeshIcon() {
-    QPixmap pm(32, 32);
-    pm.setDevicePixelRatio(2.0);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    paintFormatBadgeBox(p);
-    const QColor accent(0xe6, 0x91, 0x45);
-    const QPointF top(8.0, 3.4);
-    const QPointF ur(11.9, 5.7);
-    const QPointF lr(11.9, 10.3);
-    const QPointF bot(8.0, 12.6);
-    const QPointF ll(4.1, 10.3);
-    const QPointF ul(4.1, 5.7);
-    const QPointF ctr(8.0, 8.0);
-    // Subtle shaded top face for instant 3D cube legibility at 16px
-    QPolygonF topFace;
-    topFace << top << ur << ctr << ul;
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0xe6, 0x91, 0x45, 70));
-    p.drawPolygon(topFace);
-    // Outer hexagon + 3 inner isometric edges
-    QPolygonF hex;
-    hex << top << ur << lr << bot << ll << ul;
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(accent, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.drawPolygon(hex);
-    p.setPen(QPen(accent, 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.drawLine(ul, ctr);
-    p.drawLine(ur, ctr);
-    p.drawLine(ctr, bot);
-    return QIcon(pm);
+    auto render = [&](bool withBox) {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (withBox) paintFormatBadgeBox(p);
+        const QColor accent(0xe6, 0x91, 0x45);
+        const QPointF top(8.0, 3.4);
+        const QPointF ur(11.9, 5.7);
+        const QPointF lr(11.9, 10.3);
+        const QPointF bot(8.0, 12.6);
+        const QPointF ll(4.1, 10.3);
+        const QPointF ul(4.1, 5.7);
+        const QPointF ctr(8.0, 8.0);
+        // Subtle shaded top face for instant 3D cube legibility at 16px
+        QPolygonF topFace;
+        topFace << top << ur << ctr << ul;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe6, 0x91, 0x45, 70));
+        p.drawPolygon(topFace);
+        // Outer hexagon + 3 inner isometric edges
+        QPolygonF hex;
+        hex << top << ur << lr << bot << ll << ul;
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(accent, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolygon(hex);
+        p.setPen(QPen(accent, 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(ul, ctr);
+        p.drawLine(ur, ctr);
+        p.drawLine(ctr, bot);
+        return pm;
+    };
+    QIcon icon;
+    icon.addPixmap(render(false), QIcon::Normal);
+    icon.addPixmap(render(true), QIcon::Selected);
+    return icon;
 }
 
 class CheckableIconMenuRow final : public QWidget {
