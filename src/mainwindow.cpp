@@ -7296,62 +7296,189 @@ void MainWindow::convertLegacySourceToPbr()
         doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryNormal"), nrm);
     }
 
-    // 3. RMAOS: Gloss -> Specular Roughness (inverted!), Specular Mask -> Specular Weight, Metalness = 0
+    // ── GARDEN OpenPBR math helpers (Fo4OpenPbrMath.cs) ─────────────────────
+    auto srgbToLinear = [](double c) -> double {
+        c = std::clamp(c, 0.0, 1.0);
+        return (c <= 0.04045) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
+    };
+    auto linearToSrgb = [](double c) -> double {
+        c = std::clamp(c, 0.0, 1.0);
+        return (c <= 0.0031308) ? (c * 12.92) : (1.055 * std::pow(c, 1.0 / 2.4) - 0.055);
+    };
+    auto linearVecToHex = [&](double lr, double lg, double lb) -> QString {
+        const int r = std::clamp(int(std::lround(linearToSrgb(lr) * 255.0)), 0, 255);
+        const int g = std::clamp(int(std::lround(linearToSrgb(lg) * 255.0)), 0, 255);
+        const int b = std::clamp(int(std::lround(linearToSrgb(lb) * 255.0)), 0, 255);
+        return QColor(r, g, b).name().toUpper();
+    };
+
+    // Analyze FO4 cubemap (if environmentMapping is enabled) to derive specular tint & luminance gain
+    // matching GARDEN's CubemapBake + Fo4OpenPbrMath::SplitSpecular / SpecularLook.
+    bool hasCubeTint = false;
+    double cubeLinR = 1.0, cubeLinG = 1.0, cubeLinB = 1.0;
+    double cubeLuma = 1.0;
+    const QString envMapPath = resolveTex(mat.envmapTexture);
+    if (mat.environmentMapping && !envMapPath.isEmpty()) {
+        doc.setSetting(QStringLiteral("LegacySource"), QStringLiteral("envmap"), envMapPath);
+        doc.setSetting(QStringLiteral("LegacySource"), QStringLiteral("envmapScale"), double(mat.environmentMappingMaskScale));
+        const QVector<QImage> faces = TextureImage::loadCubemapFaces(envMapPath, texRoot);
+        if (!faces.isEmpty()) {
+            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+            qint64 count = 0;
+            for (const QImage& rawFace : faces) {
+                if (rawFace.isNull()) continue;
+                const QImage face = rawFace.convertToFormat(QImage::Format_RGBA8888);
+                const int stepY = std::max(1, face.height() / 32);
+                const int stepX = std::max(1, face.width() / 32);
+                for (int y = 0; y < face.height(); y += stepY) {
+                    const uchar* row = face.constScanLine(y);
+                    for (int x = 0; x < face.width(); x += stepX) {
+                        sumR += srgbToLinear(row[x * 4 + 0] / 255.0);
+                        sumG += srgbToLinear(row[x * 4 + 1] / 255.0);
+                        sumB += srgbToLinear(row[x * 4 + 2] / 255.0);
+                        ++count;
+                    }
+                }
+            }
+            if (count > 0) {
+                const double avgR = sumR / double(count);
+                const double avgG = sumG / double(count);
+                const double avgB = sumB / double(count);
+                const double peak = std::max({avgR, avgG, avgB});
+                cubeLuma = 0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB;
+                if (peak > 1e-4) {
+                    cubeLinR = avgR / peak;
+                    cubeLinG = avgG / peak;
+                    cubeLinB = avgB / peak;
+                    const double chroma = std::max({std::abs(cubeLinR - cubeLinG), std::abs(cubeLinG - cubeLinB), std::abs(cubeLinR - cubeLinB)});
+                    hasCubeTint = (chroma > 0.04);
+                }
+            }
+        }
+    }
+
+    // 3. RMAOS: GARDEN Fo4OpenPbrMath:
+    //    roughness = 1 - clamp(smoothness, 0, 1) * clamp(gloss, 0, 1)
+    //      -> exact algebraic form via texSettings: invert=true, brightnessScale=s, brightnessOffset=(1-s)
+    //    base_metalness = 0.0, ambient_occlusion = 1.0
+    //    specular_weight = clamp(specMask * specularMult * cubeGain, 0, 1) when specularEnabled
     const QString glossPath = resolveTex(mat.smoothnessSource);
     const QString specMaskPath = resolveTex(mat.specularMaskSource);
+    const QString envMaskPath = resolveTex(mat.envmapMaskTexture);
     const QString smoothSpecPath = resolveTex(mat.kind == Bgsm::Kind::Bgsm ? mat.smoothSpecTexture : QString());
+    const double smoothness = std::clamp(double(mat.smoothness), 0.0, 1.0);
+    const double envGain = mat.environmentMapping ? std::clamp(double(mat.environmentMappingMaskScale), 0.0, 2.0) : 1.0;
+    const double specWeightScale = mat.specularEnabled
+        ? std::clamp(double(mat.specularMult) * (mat.environmentMapping ? std::clamp(envGain * std::max(cubeLuma * 2.0, 0.5), 0.5, 2.0) : 1.0), 0.0, 1.0)
+        : 0.0;
     {
         Pbr::TextureSlotState rmaos;
         rmaos.enabled = true;
         rmaos.expanded = true;
+        // Metalness = 0.0, AO = 1.0 (FO4 is Specular/Gloss; GARDEN never guesses metalness from _s)
         rmaos.values.insert(QStringLiteral("base_metalness_enabled"), true);
         rmaos.values.insert(QStringLiteral("base_metalness_override"), true);
         rmaos.values.insert(QStringLiteral("base_metalness"), 0.0);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion_enabled"), true);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion_override"), true);
+        rmaos.values.insert(QStringLiteral("ambient_occlusion"), 1.0);
 
         const QString roughSrc = !glossPath.isEmpty() ? glossPath : smoothSpecPath;
         if (!roughSrc.isEmpty()) {
             rmaos.values.insert(QStringLiteral("specular_roughness_enabled"), true);
             rmaos.values.insert(QStringLiteral("specular_roughness_override"), false);
             rmaos.values.insert(QStringLiteral("swapR"), QJsonObject{{QStringLiteral("path"), roughSrc}, {QStringLiteral("channel"), QStringLiteral("R")}});
-            rmaos.values.insert(QStringLiteral("texSettings_specular_roughness"), QJsonObject{{QStringLiteral("invert"), true}});
+            QJsonObject roughTs{{QStringLiteral("invert"), true}};
+            if (std::abs(smoothness - 1.0) > 1e-4) {
+                roughTs.insert(QStringLiteral("brightnessScale"), smoothness);
+                roughTs.insert(QStringLiteral("brightnessOffset"), 1.0 - smoothness);
+            }
+            rmaos.values.insert(QStringLiteral("texSettings_specular_roughness"), roughTs);
             rmaos.values.insert(QStringLiteral("link_specular_roughness"), makeLink(roughSrc, QStringLiteral("r"), false));
         } else {
             rmaos.values.insert(QStringLiteral("specular_roughness_enabled"), true);
             rmaos.values.insert(QStringLiteral("specular_roughness_override"), true);
-            rmaos.values.insert(QStringLiteral("specular_roughness"), std::clamp(1.0 - double(mat.smoothness), 0.04, 1.0));
+            rmaos.values.insert(QStringLiteral("specular_roughness"), std::clamp(1.0 - smoothness, 0.0, 1.0));
         }
 
-        if (!specMaskPath.isEmpty()) {
+        const QString effSpecMask = !specMaskPath.isEmpty() ? specMaskPath : envMaskPath;
+        if (mat.specularEnabled && !effSpecMask.isEmpty()) {
             rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
             rmaos.values.insert(QStringLiteral("specular_weight_override"), false);
-            rmaos.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), specMaskPath}, {QStringLiteral("channel"), QStringLiteral("R")}});
-            rmaos.values.insert(QStringLiteral("link_specular_weight"), makeLink(specMaskPath, QStringLiteral("r"), false));
-        } else if (!smoothSpecPath.isEmpty()) {
+            rmaos.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), effSpecMask}, {QStringLiteral("channel"), QStringLiteral("R")}});
+            if (std::abs(specWeightScale - 1.0) > 1e-4)
+                rmaos.values.insert(QStringLiteral("texSettings_specular_weight"), QJsonObject{{QStringLiteral("brightnessScale"), specWeightScale}});
+            rmaos.values.insert(QStringLiteral("link_specular_weight"), makeLink(effSpecMask, QStringLiteral("r"), false));
+        } else if (mat.specularEnabled && !smoothSpecPath.isEmpty()) {
             rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
             rmaos.values.insert(QStringLiteral("specular_weight_override"), false);
             rmaos.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), smoothSpecPath}, {QStringLiteral("channel"), QStringLiteral("G")}});
+            if (std::abs(specWeightScale - 1.0) > 1e-4)
+                rmaos.values.insert(QStringLiteral("texSettings_specular_weight"), QJsonObject{{QStringLiteral("brightnessScale"), specWeightScale}});
             rmaos.values.insert(QStringLiteral("link_specular_weight"), makeLink(smoothSpecPath, QStringLiteral("g"), false));
         } else {
             rmaos.values.insert(QStringLiteral("specular_weight_enabled"), true);
             rmaos.values.insert(QStringLiteral("specular_weight_override"), true);
-            rmaos.values.insert(QStringLiteral("specular_weight"), mat.specularEnabled ? std::clamp(double(mat.specularMult), 0.0, 1.0) : 0.0);
+            rmaos.values.insert(QStringLiteral("specular_weight"), specWeightScale);
+        }
+
+        if (mat.customPorosity) {
+            rmaos.values.insert(QStringLiteral("porosity_enabled"), true);
+            rmaos.values.insert(QStringLiteral("porosity_override"), true);
+            rmaos.values.insert(QStringLiteral("porosity"), std::clamp(double(mat.porosityValue), 0.0, 1.0));
         }
         doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryRmaos"), rmaos);
     }
 
-    // 4. Specular Color (when non-white)
-    if (mat.specularEnabled && (mat.specularColor - QVector3D(1.0f, 1.0f, 1.0f)).lengthSquared() > 1e-4f) {
-        Pbr::TextureSlotState sc;
-        sc.enabled = true;
-        sc.values.insert(QStringLiteral("specular_color_enabled"), true);
-        sc.values.insert(QStringLiteral("specular_color_override"), true);
-        sc.values.insert(QStringLiteral("specular_color"), vecToHex(mat.specularColor));
-        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"), sc);
+    // 4. Specular Color & Specular IOR (combining BGSM SpecularColor + cubemap tint)
+    {
+        const double scR = srgbToLinear(mat.specularColor.x()) * (hasCubeTint ? cubeLinR : 1.0);
+        const double scG = srgbToLinear(mat.specularColor.y()) * (hasCubeTint ? cubeLinG : 1.0);
+        const double scB = srgbToLinear(mat.specularColor.z()) * (hasCubeTint ? cubeLinB : 1.0);
+        const double scPeak = std::max({scR, scG, scB, 1e-6});
+        const double nR = scR / scPeak, nG = scG / scPeak, nB = scB / scPeak;
+        const bool nonWhiteSpec = (std::abs(nR - 1.0) > 0.02 || std::abs(nG - 1.0) > 0.02 || std::abs(nB - 1.0) > 0.02);
+        if (mat.specularEnabled && nonWhiteSpec) {
+            Pbr::TextureSlotState sc;
+            sc.enabled = true;
+            sc.values.insert(QStringLiteral("specular_color_enabled"), true);
+            sc.values.insert(QStringLiteral("specular_color_override"), true);
+            sc.values.insert(QStringLiteral("specular_color"), linearVecToHex(nR, nG, nB));
+            sc.values.insert(QStringLiteral("specular_ior_enabled"), true);
+            sc.values.insert(QStringLiteral("specular_ior_override"), true);
+            sc.values.insert(QStringLiteral("specular_ior"), 1.5);
+            doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySpecularColor"), sc);
+        }
     }
 
-    // 5. Emission
+    // 4b. Glass / Transmission (FO4 environmentMappingWindow / glassEnabled / refraction -> OpenPBR Transmission)
+    if (mat.environmentMappingWindow || mat.glassEnabled || mat.refraction) {
+        Pbr::TextureSlotState tx;
+        tx.enabled = true;
+        tx.expanded = true;
+        const double txWeight = (mat.alpha < 0.99f) ? std::clamp(1.0 - double(mat.alpha), 0.1, 1.0) : 0.85;
+        tx.values.insert(QStringLiteral("transmission_weight_enabled"), true);
+        tx.values.insert(QStringLiteral("transmission_weight_override"), true);
+        tx.values.insert(QStringLiteral("transmission_weight"), txWeight);
+        tx.values.insert(QStringLiteral("transmission_color_enabled"), true);
+        tx.values.insert(QStringLiteral("transmission_color_override"), true);
+        tx.values.insert(QStringLiteral("transmission_color"), QStringLiteral("#FFFFFF"));
+        doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryTransmission"), tx);
+        if (mat.environmentMappingWindow)
+            doc.setThinWalled(true);
+    }
+
+    // 5. Emission (GARDEN Fo4OpenPbrMath::GlowTint: normalize linear EmissiveColor by peak, scale luminance by peak)
     const QString glowPath = resolveTex(mat.glowTexture);
-    if (mat.emitEnabled || !glowPath.isEmpty()) {
+    if ((mat.emitEnabled && !mat.externalEmittance) || !glowPath.isEmpty()) {
+        const double er = srgbToLinear(mat.emittanceColor.x());
+        const double eg = srgbToLinear(mat.emittanceColor.y());
+        const double eb = srgbToLinear(mat.emittanceColor.z());
+        const double ePeak = std::max({er, eg, eb});
+        const double normR = (ePeak > 1e-6) ? (er / ePeak) : 1.0;
+        const double normG = (ePeak > 1e-6) ? (eg / ePeak) : 1.0;
+        const double normB = (ePeak > 1e-6) ? (eb / ePeak) : 1.0;
+
         Pbr::TextureSlotState em;
         em.enabled = true;
         em.expanded = true;
@@ -7362,7 +7489,7 @@ void MainWindow::convertLegacySourceToPbr()
             em.values.insert(QStringLiteral("link_emission_color"), makeLink(glowPath, QStringLiteral("rgb"), true));
         } else {
             em.values.insert(QStringLiteral("emission_color_override"), true);
-            em.values.insert(QStringLiteral("emission_color"), vecToHex(mat.emittanceColor));
+            em.values.insert(QStringLiteral("emission_color"), linearVecToHex(normR, normG, normB));
         }
         doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissive"), em);
 
@@ -7370,11 +7497,12 @@ void MainWindow::convertLegacySourceToPbr()
         ep.enabled = true;
         ep.values.insert(QStringLiteral("emission_luminance_enabled"), true);
         ep.values.insert(QStringLiteral("emission_luminance_override"), true);
-        ep.values.insert(QStringLiteral("emission_luminance"), std::max(0.0, double(mat.emittanceMult) * 100.0));
+        const double lumScale = (ePeak > 1e-6) ? ePeak : 1.0;
+        ep.values.insert(QStringLiteral("emission_luminance"), std::max(0.0, double(mat.emittanceMult) * lumScale * 100.0));
         doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primaryEmissiveParams"), ep);
     }
 
-    // 6. Subsurface
+    // 6. Subsurface / Soft Lighting / Back Lighting (GARDEN BackLightingWeight & SoftLightingRolloff)
     if (mat.subsurfaceLighting || mat.backLighting || mat.rimLighting || mat.translucency) {
         Pbr::TextureSlotState sss;
         sss.enabled = true;
@@ -7386,13 +7514,16 @@ void MainWindow::convertLegacySourceToPbr()
         sss.values.insert(QStringLiteral("subsurface_use_base_color"), isWhite);
         sss.values.insert(QStringLiteral("subsurface_weight_enabled"), true);
         sss.values.insert(QStringLiteral("subsurface_weight_override"), true);
-        sss.values.insert(QStringLiteral("subsurface_weight"), std::clamp(double(mat.subsurfaceLightingRolloff), 0.15, 0.85));
+        const double sssWeight = mat.backLighting
+            ? std::clamp(double(mat.backLightPower), 0.0, 1.0)
+            : std::clamp(double(mat.subsurfaceLightingRolloff), 0.0, 1.0);
+        sss.values.insert(QStringLiteral("subsurface_weight"), sssWeight > 0.01 ? sssWeight : 0.3);
         doc.setTextureSlot(QStringLiteral("UV0"), QStringLiteral("primarySubsurface"), sss);
         if (mat.backLighting || mat.twoSided || (mat.translucency && !mat.translucencyThickObject))
             doc.setThinWalled(true);
     }
 
-    // 7. Transparency, Depth, Core Shading, UV0 Transform
+    // 7. Transparency, Depth, Core Shading, Decal, UV0 Transform
     const QString blendMode = mat.alphaTest ? QStringLiteral("Alpha Test")
         : (mat.blendMode == Bgsm::AlphaBlendMode::Standard ? QStringLiteral("Alpha Blend")
         : (mat.blendMode == Bgsm::AlphaBlendMode::Additive ? QStringLiteral("Additive")
@@ -7404,8 +7535,12 @@ void MainWindow::convertLegacySourceToPbr()
         doc.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("alpha"), double(mat.alpha));
     doc.setSetting(QStringLiteral("Transparency/Depth"), QStringLiteral("depthWrite"), mat.zBufferWrite);
     doc.setSetting(QStringLiteral("Transparency/Depth"), QStringLiteral("depthTest"), mat.zBufferTest);
-    if (mat.twoSided)
+    if (mat.twoSided || mat.environmentMappingWindow)
         doc.setSetting(QStringLiteral("Shading/Core"), QStringLiteral("twoSided"), true);
+    if (mat.modelSpaceNormals)
+        doc.setSetting(QStringLiteral("Shading/Core"), QStringLiteral("normalSpace"), QStringLiteral("Model"));
+    if (mat.decal)
+        doc.setSetting(QStringLiteral("Decal"), QStringLiteral("enabled"), true);
 
     if (std::abs(mat.uScale - 1.0f) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("scaleU"), double(mat.uScale));
     if (std::abs(mat.vScale - 1.0f) > 1e-4f) doc.setSetting(QStringLiteral("UV0"), QStringLiteral("scaleV"), double(mat.vScale));
