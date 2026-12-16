@@ -3080,10 +3080,7 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     auto* aiLay = new QVBoxLayout(aiPage);
     aiLay->setContentsMargins(6, 2, 6, 2);
     aiLay->setSpacing(6);
-    QVector<QPair<QString, QString>> upscaleInputs = extraUpscaleInputs.isEmpty()
-        ? NormalToAo::defaultOpenPbrInputChoices()
-        : extraUpscaleInputs;
-    auto* aiWidget = new NormalToAo::AiUpscalerWidget(upscaleInputs, ensureUpscaleParam, ensureUpscaleFormat, aiPage);
+    auto* aiWidget = new NormalToAo::AiUpscalerWidget(extraUpscaleInputs, ensureUpscaleParam, ensureUpscaleFormat, aiPage);
     aiLay->addWidget(aiWidget, 1);
     stack->addWidget(aiPage);
 

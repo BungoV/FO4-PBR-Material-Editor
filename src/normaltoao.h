@@ -23,6 +23,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTimer>
 #include <QToolButton>
@@ -1152,92 +1153,126 @@ inline QString resolveUpscaleModel(const QSettings& st, const QString& paramName
     return {};
 }
 
-inline QVector<QPair<QString, QString>> defaultOpenPbrInputChoices()
+struct UpscaleInputInfo {
+    QString paramName;
+    QString title;
+    QString badge;
+    QColor badgeColor;
+};
+
+inline QVector<UpscaleInputInfo> defaultOpenPbrInputInfos()
 {
     return {
-        {QStringLiteral("base_color"), QStringLiteral("Base Color")},
-        {QStringLiteral("geometry_opacity"), QStringLiteral("Geometry Opacity")},
-        {QStringLiteral("base_metalness"), QStringLiteral("Base Metalness")},
-        {QStringLiteral("base_weight"), QStringLiteral("Base Weight")},
-        {QStringLiteral("base_diffuse_roughness"), QStringLiteral("Diffuse Roughness")},
-        {QStringLiteral("specular_roughness"), QStringLiteral("Specular Roughness")},
-        {QStringLiteral("specular_weight"), QStringLiteral("Specular Weight")},
-        {QStringLiteral("specular_color"), QStringLiteral("Specular Color")},
-        {QStringLiteral("specular_ior"), QStringLiteral("Specular IOR")},
-        {QStringLiteral("geometry_normal"), QStringLiteral("Geometry Normal")},
-        {QStringLiteral("ambient_occlusion"), QStringLiteral("Ambient Occlusion")},
-        {QStringLiteral("geometry_height"), QStringLiteral("Geometry Height")},
-        {QStringLiteral("curvature"), QStringLiteral("Curvature")},
-        {QStringLiteral("porosity"), QStringLiteral("Porosity")},
-        {QStringLiteral("coat_weight"), QStringLiteral("Coat Weight")},
-        {QStringLiteral("coat_color"), QStringLiteral("Coat Color")},
-        {QStringLiteral("coat_roughness"), QStringLiteral("Coat Roughness")},
-        {QStringLiteral("coat_roughness_anisotropy"), QStringLiteral("Coat Anisotropy")},
-        {QStringLiteral("coat_ior"), QStringLiteral("Coat IOR")},
-        {QStringLiteral("coat_darkening"), QStringLiteral("Coat Darkening")},
-        {QStringLiteral("geometry_coat_normal"), QStringLiteral("Geometry Coat Normal")},
-        {QStringLiteral("transmission_weight"), QStringLiteral("Transmission Weight")},
-        {QStringLiteral("transmission_color"), QStringLiteral("Transmission Color")},
-        {QStringLiteral("transmission_depth"), QStringLiteral("Transmission Depth")},
-        {QStringLiteral("transmission_scatter"), QStringLiteral("Transmission Scatter")},
-        {QStringLiteral("transmission_scatter_anisotropy"), QStringLiteral("Transmission Scatter Anisotropy")},
-        {QStringLiteral("emission_color"), QStringLiteral("Emission Color")},
-        {QStringLiteral("emission_luminance"), QStringLiteral("Emission Luminance")},
-        {QStringLiteral("emission_mask"), QStringLiteral("Emission Mask")},
-        {QStringLiteral("subsurface_color"), QStringLiteral("Subsurface Color")},
-        {QStringLiteral("subsurface_weight"), QStringLiteral("Subsurface Weight")},
-        {QStringLiteral("subsurface_scale"), QStringLiteral("Subsurface Radius Scale")},
-        {QStringLiteral("subsurface_radius"), QStringLiteral("Subsurface Radius")},
-        {QStringLiteral("subsurface_thickness"), QStringLiteral("Subsurface Thickness")},
-        {QStringLiteral("subsurface_scatter_anisotropy"), QStringLiteral("Subsurface Scatter Anisotropy")},
-        {QStringLiteral("fuzz_weight"), QStringLiteral("Fuzz Weight")},
-        {QStringLiteral("fuzz_color"), QStringLiteral("Fuzz Color")},
-        {QStringLiteral("fuzz_roughness"), QStringLiteral("Fuzz Roughness")},
-        {QStringLiteral("glints_weight"), QStringLiteral("Glints Weight")},
-        {QStringLiteral("thin_film_thickness"), QStringLiteral("Thin Film Thickness")},
-        {QStringLiteral("thin_film_weight"), QStringLiteral("Thin Film Weight")},
-        {QStringLiteral("thin_film_ior"), QStringLiteral("Thin Film IOR")},
-        {QStringLiteral("retroreflection_weight"), QStringLiteral("Retroreflection Weight")},
-        {QStringLiteral("retroreflection_roughness"), QStringLiteral("Retroreflection Roughness")},
-        {QStringLiteral("specular_roughness_anisotropy"), QStringLiteral("Specular Anisotropy")},
-        {QStringLiteral("geometry_tangent"), QStringLiteral("Geometry Tangent")},
-        {QStringLiteral("bent_normal"), QStringLiteral("Bent Normal")},
-        {QStringLiteral("detail_normal"), QStringLiteral("Detail Normal")},
-        {QStringLiteral("detail_normal_mask"), QStringLiteral("Detail Normal Mask")},
-        {QStringLiteral("dynamic_normal"), QStringLiteral("Dynamic Normal")},
-        {QStringLiteral("distortion"), QStringLiteral("Distortion")},
-        {QStringLiteral("fresnel_rim_mask"), QStringLiteral("Fresnel Rim")},
-        {QStringLiteral("foliage_sway"), QStringLiteral("Foliage Sway")},
-        {QStringLiteral("foliage_branch"), QStringLiteral("Foliage Branch Bend")},
-        {QStringLiteral("foliage_flutter"), QStringLiteral("Foliage Flutter")},
-        {QStringLiteral("foliage_phase"), QStringLiteral("Foliage Phase")},
-        {QStringLiteral("tint_mask_1"), QStringLiteral("Tint Mask 1")},
-        {QStringLiteral("tint_mask_2"), QStringLiteral("Tint Mask 2")},
-        {QStringLiteral("tint_mask_3"), QStringLiteral("Tint Mask 3")},
-        {QStringLiteral("tint_mask_4"), QStringLiteral("Tint Mask 4")},
-        {QStringLiteral("surface_state_mask_1"), QStringLiteral("Surface State Mask 1")},
-        {QStringLiteral("surface_state_mask_2"), QStringLiteral("Surface State Mask 2")},
-        {QStringLiteral("surface_state_mask_3"), QStringLiteral("Surface State Mask 3")},
-        {QStringLiteral("surface_state_mask_4"), QStringLiteral("Surface State Mask 4")},
+        {QStringLiteral("base_color"), QStringLiteral("Base Color"), QStringLiteral("BC"), QColor(74, 126, 179)},
+        {QStringLiteral("geometry_opacity"), QStringLiteral("Geometry Opacity"), QStringLiteral("OP"), QColor(108, 128, 140)},
+        {QStringLiteral("base_metalness"), QStringLiteral("Base Metalness"), QStringLiteral("M"), QColor(115, 130, 148)},
+        {QStringLiteral("base_weight"), QStringLiteral("Base Weight"), QStringLiteral("BW"), QColor(78, 118, 162)},
+        {QStringLiteral("base_diffuse_roughness"), QStringLiteral("Diffuse Roughness"), QStringLiteral("DR"), QColor(88, 124, 144)},
+        {QStringLiteral("specular_roughness"), QStringLiteral("Specular Roughness"), QStringLiteral("R"), QColor(96, 142, 118)},
+        {QStringLiteral("specular_weight"), QStringLiteral("Specular Weight"), QStringLiteral("SW"), QColor(102, 132, 152)},
+        {QStringLiteral("specular_color"), QStringLiteral("Specular Color"), QStringLiteral("SC"), QColor(120, 136, 168)},
+        {QStringLiteral("specular_ior"), QStringLiteral("Specular IOR"), QStringLiteral("SI"), QColor(114, 130, 162)},
+        {QStringLiteral("geometry_normal"), QStringLiteral("Geometry Normal"), QStringLiteral("N"), QColor(112, 108, 186)},
+        {QStringLiteral("ambient_occlusion"), QStringLiteral("Ambient Occlusion"), QStringLiteral("AO"), QColor(96, 118, 104)},
+        {QStringLiteral("geometry_height"), QStringLiteral("Geometry Height"), QStringLiteral("H"), QColor(124, 118, 146)},
+        {QStringLiteral("curvature"), QStringLiteral("Curvature"), QStringLiteral("CV"), QColor(120, 116, 132)},
+        {QStringLiteral("porosity"), QStringLiteral("Porosity"), QStringLiteral("PO"), QColor(108, 122, 134)},
+        {QStringLiteral("coat_weight"), QStringLiteral("Coat Weight"), QStringLiteral("CW"), QColor(92, 138, 168)},
+        {QStringLiteral("coat_color"), QStringLiteral("Coat Color"), QStringLiteral("CC"), QColor(96, 142, 174)},
+        {QStringLiteral("coat_roughness"), QStringLiteral("Coat Roughness"), QStringLiteral("CR"), QColor(92, 132, 152)},
+        {QStringLiteral("coat_roughness_anisotropy"), QStringLiteral("Coat Anisotropy"), QStringLiteral("CA"), QColor(90, 128, 156)},
+        {QStringLiteral("coat_ior"), QStringLiteral("Coat IOR"), QStringLiteral("CI"), QColor(88, 126, 158)},
+        {QStringLiteral("coat_darkening"), QStringLiteral("Coat Darkening"), QStringLiteral("CD"), QColor(84, 120, 148)},
+        {QStringLiteral("geometry_coat_normal"), QStringLiteral("Geometry Coat Normal"), QStringLiteral("CN"), QColor(112, 112, 178)},
+        {QStringLiteral("transmission_weight"), QStringLiteral("Transmission Weight"), QStringLiteral("TW"), QColor(86, 152, 172)},
+        {QStringLiteral("transmission_color"), QStringLiteral("Transmission Color"), QStringLiteral("TC"), QColor(92, 158, 178)},
+        {QStringLiteral("transmission_depth"), QStringLiteral("Transmission Depth"), QStringLiteral("TD"), QColor(82, 144, 166)},
+        {QStringLiteral("transmission_scatter"), QStringLiteral("Transmission Scatter"), QStringLiteral("TS"), QColor(84, 140, 162)},
+        {QStringLiteral("transmission_scatter_anisotropy"), QStringLiteral("Transmission Scatter Anisotropy"), QStringLiteral("TSA"), QColor(78, 134, 156)},
+        {QStringLiteral("emission_color"), QStringLiteral("Emission Color"), QStringLiteral("EC"), QColor(196, 128, 66)},
+        {QStringLiteral("emission_luminance"), QStringLiteral("Emission Luminance"), QStringLiteral("EL"), QColor(192, 124, 64)},
+        {QStringLiteral("emission_mask"), QStringLiteral("Emission Mask"), QStringLiteral("EM"), QColor(186, 118, 62)},
+        {QStringLiteral("subsurface_color"), QStringLiteral("Subsurface Color"), QStringLiteral("SSC"), QColor(188, 96, 92)},
+        {QStringLiteral("subsurface_weight"), QStringLiteral("Subsurface Weight"), QStringLiteral("SSW"), QColor(178, 88, 86)},
+        {QStringLiteral("subsurface_scale"), QStringLiteral("Subsurface Radius Scale"), QStringLiteral("SSS"), QColor(172, 86, 92)},
+        {QStringLiteral("subsurface_radius"), QStringLiteral("Subsurface Radius"), QStringLiteral("SSR"), QColor(168, 86, 98)},
+        {QStringLiteral("subsurface_thickness"), QStringLiteral("Subsurface Thickness"), QStringLiteral("SST"), QColor(164, 84, 96)},
+        {QStringLiteral("subsurface_scatter_anisotropy"), QStringLiteral("Subsurface Scatter Anisotropy"), QStringLiteral("SSA"), QColor(158, 82, 96)},
+        {QStringLiteral("fuzz_weight"), QStringLiteral("Fuzz Weight"), QStringLiteral("FW"), QColor(148, 114, 152)},
+        {QStringLiteral("fuzz_color"), QStringLiteral("Fuzz Color"), QStringLiteral("FC"), QColor(154, 120, 158)},
+        {QStringLiteral("fuzz_roughness"), QStringLiteral("Fuzz Roughness"), QStringLiteral("FR"), QColor(142, 108, 146)},
+        {QStringLiteral("glints_weight"), QStringLiteral("Glints Weight"), QStringLiteral("GW"), QColor(162, 134, 92)},
+        {QStringLiteral("thin_film_thickness"), QStringLiteral("Thin Film Thickness"), QStringLiteral("TFT"), QColor(94, 146, 156)},
+        {QStringLiteral("thin_film_weight"), QStringLiteral("Thin Film Weight"), QStringLiteral("TFW"), QColor(88, 138, 152)},
+        {QStringLiteral("thin_film_ior"), QStringLiteral("Thin Film IOR"), QStringLiteral("TFI"), QColor(84, 132, 148)},
+        {QStringLiteral("retroreflection_weight"), QStringLiteral("Retroreflection Weight"), QStringLiteral("RRW"), QColor(156, 146, 94)},
+        {QStringLiteral("retroreflection_roughness"), QStringLiteral("Retroreflection Roughness"), QStringLiteral("RRR"), QColor(148, 138, 88)},
+        {QStringLiteral("specular_roughness_anisotropy"), QStringLiteral("Specular Anisotropy"), QStringLiteral("AN"), QColor(106, 138, 158)},
+        {QStringLiteral("geometry_tangent"), QStringLiteral("Geometry Tangent"), QStringLiteral("GT"), QColor(100, 130, 152)},
+        {QStringLiteral("bent_normal"), QStringLiteral("Bent Normal"), QStringLiteral("BN"), QColor(108, 108, 174)},
+        {QStringLiteral("detail_normal"), QStringLiteral("Detail Normal"), QStringLiteral("DN"), QColor(118, 114, 182)},
+        {QStringLiteral("detail_normal_mask"), QStringLiteral("Detail Normal Mask"), QStringLiteral("DNM"), QColor(112, 108, 176)},
+        {QStringLiteral("dynamic_normal"), QStringLiteral("Dynamic Normal"), QStringLiteral("DYN"), QColor(126, 114, 190)},
+        {QStringLiteral("distortion"), QStringLiteral("Distortion"), QStringLiteral("DIST"), QColor(94, 142, 166)},
+        {QStringLiteral("fresnel_rim_mask"), QStringLiteral("Fresnel Rim"), QStringLiteral("RIM"), QColor(96, 134, 188)},
+        {QStringLiteral("foliage_sway"), QStringLiteral("Foliage Sway"), QStringLiteral("FSW"), QColor(98, 152, 92)},
+        {QStringLiteral("foliage_branch"), QStringLiteral("Foliage Branch Bend"), QStringLiteral("FBR"), QColor(90, 142, 86)},
+        {QStringLiteral("foliage_flutter"), QStringLiteral("Foliage Flutter"), QStringLiteral("FFL"), QColor(108, 162, 98)},
+        {QStringLiteral("foliage_phase"), QStringLiteral("Foliage Phase"), QStringLiteral("FPH"), QColor(84, 134, 96)},
+        {QStringLiteral("tint_mask_1"), QStringLiteral("Tint Mask 1"), QStringLiteral("TM1"), QColor(168, 92, 92)},
+        {QStringLiteral("tint_mask_2"), QStringLiteral("Tint Mask 2"), QStringLiteral("TM2"), QColor(96, 156, 104)},
+        {QStringLiteral("tint_mask_3"), QStringLiteral("Tint Mask 3"), QStringLiteral("TM3"), QColor(92, 126, 178)},
+        {QStringLiteral("tint_mask_4"), QStringLiteral("Tint Mask 4"), QStringLiteral("TM4"), QColor(152, 116, 168)},
+        {QStringLiteral("surface_state_mask_1"), QStringLiteral("Surface State Mask 1"), QStringLiteral("SM1"), QColor(134, 118, 96)},
+        {QStringLiteral("surface_state_mask_2"), QStringLiteral("Surface State Mask 2"), QStringLiteral("SM2"), QColor(126, 112, 94)},
+        {QStringLiteral("surface_state_mask_3"), QStringLiteral("Surface State Mask 3"), QStringLiteral("SM3"), QColor(118, 108, 92)},
+        {QStringLiteral("surface_state_mask_4"), QStringLiteral("Surface State Mask 4"), QStringLiteral("SM4"), QColor(110, 104, 90)},
     };
 }
 
 class AiUpscalerWidget final : public QWidget {
 public:
-    explicit AiUpscalerWidget(const QVector<QPair<QString, QString>>& availableInputs,
+    explicit AiUpscalerWidget(const QVector<QPair<QString, QString>>& extraInputs,
                               const QString& ensureParam = {},
                               const QString& ensureFormat = {},
                               QWidget* parent = nullptr)
-        : QWidget(parent), m_availableInputs(availableInputs.isEmpty() ? defaultOpenPbrInputChoices() : availableInputs)
+        : QWidget(parent)
     {
         QSettings s;
+
+        m_inputs = defaultOpenPbrInputInfos();
+        auto hasInput = [this](const QString& p) {
+            for (const auto& info : m_inputs)
+                if (info.paramName == p) return true;
+            return false;
+        };
+        for (const auto& pair : extraInputs) {
+            if (!pair.first.isEmpty() && !hasInput(pair.first))
+                m_inputs.append({pair.first, pair.second.isEmpty() ? pair.first : pair.second, QStringLiteral("CU"), QColor(118, 124, 138)});
+        }
+
+        // Load saved mappings grouped by paramName
+        const QVector<UpscaleModelMapping> saved = loadUpscaleMappings(s);
+        for (const UpscaleModelMapping& m : saved) {
+            if (!hasInput(m.paramName))
+                m_inputs.append({m.paramName, m.paramName, QStringLiteral("CU"), QColor(118, 124, 138)});
+            m_assigned[m.paramName].append({m.format, m.modelPath});
+        }
+        if (!ensureParam.isEmpty()) {
+            const QString wantFmt = ensureFormat.isEmpty() ? QStringLiteral("Any") : ensureFormat;
+            auto& list = m_assigned[ensureParam];
+            bool exists = false;
+            for (const auto& e : list)
+                if (e.format == wantFmt || e.format == QLatin1String("Any")) { exists = true; break; }
+            if (!exists) list.append({wantFmt, QString()});
+        }
 
         auto* lay = new QVBoxLayout(this);
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(8);
 
         auto* intro = new QLabel(
-            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and add per-input trained model mappings. "
+            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and assign trained model weights per OpenPBR input. "
                "Recommended normal models: "
                "<a style=\"color: #7ab8ff;\" href=\"https://openmodeldb.info/models/4x-Normal-RG0\">4x-Normal-RG0</a> (Uncompressed), "
                "<a style=\"color: #7ab8ff;\" href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC7\">4x-Normal-RG0-BC7</a> (BC7/BC5), "
@@ -1258,79 +1293,43 @@ public:
         cmdRow->addWidget(m_cmdEdit, 1);
         lay->addLayout(cmdRow);
 
-        auto* hdrRow = new QHBoxLayout();
-        hdrRow->setSpacing(6);
-        auto* mapTitle = new QLabel(tr("Input Channel -> Model Mappings"), this);
-        mapTitle->setObjectName(QStringLiteral("SectionTitle"));
-        hdrRow->addWidget(mapTitle, 1);
-        auto* addPresetBtn = new QPushButton(tr("+ 4x-Normal-RG0 Preset"), this);
-        addPresetBtn->setToolTip(tr("Add Uncompressed, BC7 / BC5, and BC1 / DXT1 rows for Geometry Normal."));
-        connect(addPresetBtn, &QPushButton::clicked, this, [this] {
+        auto* toolRow = new QHBoxLayout();
+        toolRow->setSpacing(6);
+        m_filterEdit = new QLineEdit(this);
+        m_filterEdit->setPlaceholderText(tr("Filter inputs (e.g. normal, base_color, roughness, foliage)…"));
+        m_filterEdit->setClearButtonEnabled(true);
+        auto* presetBtn = new QPushButton(tr("+ 4x-Normal-RG0 Preset"), this);
+        presetBtn->setToolTip(tr("Add Uncompressed, BC7 / BC5, and BC1 / DXT1 rows to Geometry Normal."));
+        connect(presetBtn, &QPushButton::clicked, this, [this] {
+            auto& list = m_assigned[QStringLiteral("geometry_normal")];
             for (const QString& fmt : {QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")}) {
-                if (!hasRow(QStringLiteral("geometry_normal"), fmt))
-                    addMappingRow({QStringLiteral("geometry_normal"), fmt, QString()});
+                bool found = false;
+                for (const auto& e : list) if (e.format == fmt) { found = true; break; }
+                if (!found) list.append({fmt, QString()});
             }
+            rebuildLists();
         });
-        auto* addBtn = new QPushButton(tr("+ Add Input Channel"), this);
-        connect(addBtn, &QPushButton::clicked, this, [this] {
-            QString nextParam;
-            for (const auto& inp : m_availableInputs) {
-                if (!hasRowForParam(inp.first)) { nextParam = inp.first; break; }
-            }
-            if (nextParam.isEmpty() && !m_availableInputs.isEmpty())
-                nextParam = m_availableInputs.first().first;
-            addMappingRow({nextParam, QStringLiteral("Any"), QString()});
-        });
-        hdrRow->addWidget(addPresetBtn);
-        hdrRow->addWidget(addBtn);
-        lay->addLayout(hdrRow);
+        toolRow->addWidget(m_filterEdit, 1);
+        toolRow->addWidget(presetBtn);
+        lay->addLayout(toolRow);
 
-        auto* colHdr = new QHBoxLayout();
-        colHdr->setContentsMargins(6, 0, 20, 0);
-        colHdr->setSpacing(6);
-        auto* hIn = new QLabel(tr("Input Channel"), this);
-        hIn->setObjectName(QStringLiteral("Muted"));
-        hIn->setFixedWidth(210);
-        auto* hFmt = new QLabel(tr("Source Format"), this);
-        hFmt->setObjectName(QStringLiteral("Muted"));
-        hFmt->setFixedWidth(120);
-        auto* hMod = new QLabel(tr("Trained Model File"), this);
-        hMod->setObjectName(QStringLiteral("Muted"));
-        colHdr->addWidget(hIn);
-        colHdr->addWidget(hFmt);
-        colHdr->addWidget(hMod, 1);
-        lay->addLayout(colHdr);
+        m_scroll = new QScrollArea(this);
+        m_scroll->setWidgetResizable(true);
+        m_scroll->setFrameShape(QFrame::NoFrame);
+        m_scrollHost = new QWidget(m_scroll);
+        m_scrollLay = new QVBoxLayout(m_scrollHost);
+        m_scrollLay->setContentsMargins(0, 2, 6, 4);
+        m_scrollLay->setSpacing(6);
+        m_scroll->setWidget(m_scrollHost);
+        lay->addWidget(m_scroll, 1);
 
-        auto* scroll = new QScrollArea(this);
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::StyledPanel);
-        m_rowsHost = new QWidget(scroll);
-        m_rowsLay = new QVBoxLayout(m_rowsHost);
-        m_rowsLay->setContentsMargins(6, 6, 6, 6);
-        m_rowsLay->setSpacing(6);
-        m_rowsLay->addStretch(1);
-        scroll->setWidget(m_rowsHost);
-        lay->addWidget(scroll, 1);
-
-        m_emptyLabel = new QLabel(tr("No input channels mapped yet. Click \"+ Add Input Channel\" to assign a trained upscale model to any OpenPBR input."), m_rowsHost);
-        m_emptyLabel->setObjectName(QStringLiteral("Muted"));
-        m_emptyLabel->setWordWrap(true);
-        m_emptyLabel->setAlignment(Qt::AlignCenter);
-        m_rowsLay->insertWidget(0, m_emptyLabel);
-
-        const QVector<UpscaleModelMapping> saved = loadUpscaleMappings(s);
-        for (const UpscaleModelMapping& m : saved)
-            addMappingRow(m);
-        if (!ensureParam.isEmpty()) {
-            const QString wantFmt = ensureFormat.isEmpty() ? QStringLiteral("Any") : ensureFormat;
-            if (!hasRow(ensureParam, wantFmt) && !hasRow(ensureParam, QStringLiteral("Any")))
-                addMappingRow({ensureParam, wantFmt, QString()});
-        }
-        updateEmptyState();
+        connect(m_filterEdit, &QLineEdit::textChanged, this, [this] { rebuildLists(); });
 
         m_reconstructZ = new QCheckBox(tr("Reconstruct && normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
         m_reconstructZ->setChecked(s.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool());
         lay->addWidget(m_reconstructZ);
+
+        rebuildLists();
     }
 
     void saveToSettings() const
@@ -1338,121 +1337,217 @@ public:
         QSettings st;
         st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
         QVector<UpscaleModelMapping> out;
-        out.reserve(m_rows.size());
-        for (const RowWidgets& r : m_rows) {
-            out.append({
-                r.paramCombo->currentData().toString(),
-                r.formatCombo->currentText(),
-                r.modelEdit->text().trimmed()
-            });
+        for (const auto& info : m_inputs) {
+            const auto it = m_assigned.constFind(info.paramName);
+            if (it == m_assigned.constEnd()) continue;
+            for (const Entry& e : it.value()) {
+                out.append({info.paramName, e.format, e.modelPath.trimmed()});
+            }
         }
         saveUpscaleMappings(st, out);
         st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
     }
 
 private:
-    struct RowWidgets {
-        QWidget* container = nullptr;
-        QComboBox* paramCombo = nullptr;
-        QComboBox* formatCombo = nullptr;
-        QLineEdit* modelEdit = nullptr;
+    struct Entry {
+        QString format;
+        QString modelPath;
     };
 
-    bool hasRow(const QString& param, const QString& fmt) const
+    static QLabel* makeBadge(const QString& text, const QColor& color, QWidget* parent)
     {
-        for (const RowWidgets& r : m_rows) {
-            if (r.paramCombo->currentData().toString() == param && r.formatCombo->currentText() == fmt)
-                return true;
-        }
-        return false;
+        auto* b = new QLabel(text, parent);
+        b->setFixedSize(34, 22);
+        b->setAlignment(Qt::AlignCenter);
+        b->setStyleSheet(QStringLiteral(
+            "QLabel { background: %1; color: #f5f7fa; border-radius: 3px; font-weight: 700; font-size: 10px; }")
+            .arg(color.name()));
+        return b;
     }
 
-    bool hasRowForParam(const QString& param) const
+    static QToolButton* makePlusButton(const QString& tooltip, QWidget* parent)
     {
-        for (const RowWidgets& r : m_rows) {
-            if (r.paramCombo->currentData().toString() == param)
-                return true;
-        }
-        return false;
+        auto* btn = new QToolButton(parent);
+        btn->setText(QStringLiteral("+"));
+        btn->setToolTip(tooltip);
+        btn->setFixedSize(26, 26);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(QStringLiteral(
+            "QToolButton { background: #2c313a; color: #d8dee9; border: 1px solid #404652; border-radius: 4px; font-size: 15px; font-weight: 600; padding-bottom: 1px; }"
+            "QToolButton:hover { background: #365985; border-color: #4d7bb5; color: #ffffff; }"
+            "QToolButton:pressed { background: #2b476a; }"));
+        return btn;
     }
 
-    void updateEmptyState()
+    void rebuildLists()
     {
-        if (m_emptyLabel) m_emptyLabel->setVisible(m_rows.isEmpty());
-    }
-
-    void addMappingRow(const UpscaleModelMapping& init)
-    {
-        auto* rowW = new QWidget(m_rowsHost);
-        auto* hl = new QHBoxLayout(rowW);
-        hl->setContentsMargins(0, 0, 0, 0);
-        hl->setSpacing(6);
-
-        auto* paramCombo = new QComboBox(rowW);
-        paramCombo->setFixedWidth(210);
-        bool foundParam = false;
-        for (const auto& inp : m_availableInputs) {
-            paramCombo->addItem(QStringLiteral("%1 (%2)").arg(inp.second, inp.first), inp.first);
-            if (inp.first == init.paramName) foundParam = true;
-        }
-        if (!init.paramName.isEmpty() && !foundParam)
-            paramCombo->addItem(init.paramName, init.paramName);
-        if (!init.paramName.isEmpty()) {
-            const int idx = paramCombo->findData(init.paramName);
-            if (idx >= 0) paramCombo->setCurrentIndex(idx);
+        // Clear existing widgets
+        while (QLayoutItem* item = m_scrollLay->takeAt(0)) {
+            if (QWidget* w = item->widget()) w->deleteLater();
+            delete item;
         }
 
-        auto* fmtCombo = new QComboBox(rowW);
-        fmtCombo->setFixedWidth(120);
-        fmtCombo->addItems({QStringLiteral("Any"), QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")});
-        const int fIdx = fmtCombo->findText(init.format);
-        fmtCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 0);
+        const QString query = m_filterEdit ? m_filterEdit->text().trimmed() : QString();
+        auto matchesFilter = [&](const UpscaleInputInfo& info) {
+            if (query.isEmpty()) return true;
+            return info.title.contains(query, Qt::CaseInsensitive)
+                || info.paramName.contains(query, Qt::CaseInsensitive)
+                || info.badge.contains(query, Qt::CaseInsensitive);
+        };
 
-        auto* modelEdit = new QLineEdit(init.modelPath, rowW);
-        modelEdit->setPlaceholderText(tr("Path to trained .pth / .onnx / .safetensors / model file…"));
+        QVector<UpscaleInputInfo> assignedList;
+        QVector<UpscaleInputInfo> unassignedList;
+        for (const auto& info : m_inputs) {
+            if (!matchesFilter(info)) continue;
+            if (m_assigned.contains(info.paramName) && !m_assigned.value(info.paramName).isEmpty())
+                assignedList.append(info);
+            else
+                unassignedList.append(info);
+        }
 
-        auto* browseBtn = new QPushButton(tr("Browse…"), rowW);
-        connect(browseBtn, &QPushButton::clicked, this, [this, modelEdit] {
-            const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), modelEdit->text().trimmed(),
-                tr("Model Files (*.pth *.onnx *.safetensors *.param *.bin);;All Files (*.*)"));
-            if (!picked.isEmpty()) modelEdit->setText(QDir::toNativeSeparators(picked));
-        });
+        // ── ASSIGNED INPUTS ──────────────────────────────────────────────────
+        auto* assignedHdr = new QLabel(tr("ASSIGNED INPUTS (%1)").arg(assignedList.size()), m_scrollHost);
+        assignedHdr->setObjectName(QStringLiteral("GroupTitle"));
+        m_scrollLay->addWidget(assignedHdr);
 
-        auto* removeBtn = new QToolButton(rowW);
-        removeBtn->setText(QStringLiteral("×"));
-        removeBtn->setToolTip(tr("Remove this input mapping"));
-        removeBtn->setFixedSize(26, 26);
+        if (assignedList.isEmpty()) {
+            auto* noneLbl = new QLabel(
+                query.isEmpty()
+                    ? tr("No upscalers assigned yet. Click + on any input below to assign a trained model.")
+                    : tr("No assigned inputs match \"%1\".").arg(query),
+                m_scrollHost);
+            noneLbl->setObjectName(QStringLiteral("Muted"));
+            noneLbl->setContentsMargins(4, 2, 4, 6);
+            m_scrollLay->addWidget(noneLbl);
+        } else {
+            for (const auto& info : assignedList) {
+                auto* card = new QFrame(m_scrollHost);
+                card->setObjectName(QStringLiteral("Card"));
+                auto* cardLay = new QVBoxLayout(card);
+                cardLay->setContentsMargins(8, 7, 8, 7);
+                cardLay->setSpacing(6);
 
-        hl->addWidget(paramCombo);
-        hl->addWidget(fmtCombo);
-        hl->addWidget(modelEdit, 1);
-        hl->addWidget(browseBtn);
-        hl->addWidget(removeBtn);
+                auto* hdr = new QHBoxLayout();
+                hdr->setSpacing(8);
+                hdr->addWidget(makeBadge(info.badge, info.badgeColor, card));
+                auto* titleLbl = new QLabel(info.title, card);
+                titleLbl->setStyleSheet(QStringLiteral("font-weight: 600; color: #e8ecf2;"));
+                auto* paramLbl = new QLabel(info.paramName, card);
+                paramLbl->setObjectName(QStringLiteral("Muted"));
+                hdr->addWidget(titleLbl);
+                hdr->addWidget(paramLbl);
+                hdr->addStretch(1);
 
-        const int insertIdx = std::max(0, m_rowsLay->count() - 1);
-        m_rowsLay->insertWidget(insertIdx, rowW);
-        m_rows.append({rowW, paramCombo, fmtCombo, modelEdit});
-        updateEmptyState();
+                auto* addVarBtn = makePlusButton(tr("Add another source-format model variant for %1").arg(info.title), card);
+                connect(addVarBtn, &QToolButton::clicked, this, [this, p = info.paramName] {
+                    auto& list = m_assigned[p];
+                    QString nextFmt = QStringLiteral("Any");
+                    for (const QString& cand : {QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1"), QStringLiteral("Any")}) {
+                        bool used = false;
+                        for (const auto& e : list) if (e.format == cand) { used = true; break; }
+                        if (!used) { nextFmt = cand; break; }
+                    }
+                    list.append({nextFmt, QString()});
+                    rebuildLists();
+                });
+                hdr->addWidget(addVarBtn);
+                cardLay->addLayout(hdr);
 
-        connect(removeBtn, &QToolButton::clicked, this, [this, rowW] {
-            for (int i = 0; i < m_rows.size(); ++i) {
-                if (m_rows[i].container == rowW) {
-                    m_rows.removeAt(i);
-                    break;
+                const auto& entries = m_assigned[info.paramName];
+                for (int idx = 0; idx < entries.size(); ++idx) {
+                    auto* rowLay = new QHBoxLayout();
+                    rowLay->setContentsMargins(42, 0, 0, 0);
+                    rowLay->setSpacing(6);
+
+                    auto* fmtCombo = new QComboBox(card);
+                    fmtCombo->setFixedWidth(122);
+                    fmtCombo->addItems({QStringLiteral("Any"), QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")});
+                    const int fIdx = fmtCombo->findText(entries[idx].format);
+                    fmtCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 0);
+                    connect(fmtCombo, &QComboBox::currentTextChanged, this, [this, p = info.paramName, idx](const QString& txt) {
+                        if (idx < m_assigned[p].size()) m_assigned[p][idx].format = txt;
+                    });
+
+                    auto* modelEdit = new QLineEdit(entries[idx].modelPath, card);
+                    modelEdit->setPlaceholderText(tr("Path to trained .pth / .onnx / .safetensors / model file…"));
+                    connect(modelEdit, &QLineEdit::textChanged, this, [this, p = info.paramName, idx](const QString& txt) {
+                        if (idx < m_assigned[p].size()) m_assigned[p][idx].modelPath = txt;
+                    });
+
+                    auto* browseBtn = new QPushButton(tr("Browse…"), card);
+                    connect(browseBtn, &QPushButton::clicked, this, [this, modelEdit] {
+                        const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), modelEdit->text().trimmed(),
+                            tr("Model Files (*.pth *.onnx *.safetensors *.param *.bin);;All Files (*.*)"));
+                        if (!picked.isEmpty()) modelEdit->setText(QDir::toNativeSeparators(picked));
+                    });
+
+                    auto* rmBtn = new QToolButton(card);
+                    rmBtn->setText(QStringLiteral("×"));
+                    rmBtn->setToolTip(tr("Remove this model mapping"));
+                    rmBtn->setFixedSize(26, 26);
+                    rmBtn->setCursor(Qt::PointingHandCursor);
+                    connect(rmBtn, &QToolButton::clicked, this, [this, p = info.paramName, idx] {
+                        if (idx < m_assigned[p].size()) m_assigned[p].removeAt(idx);
+                        if (m_assigned[p].isEmpty()) m_assigned.remove(p);
+                        rebuildLists();
+                    });
+
+                    rowLay->addWidget(fmtCombo);
+                    rowLay->addWidget(modelEdit, 1);
+                    rowLay->addWidget(browseBtn);
+                    rowLay->addWidget(rmBtn);
+                    cardLay->addLayout(rowLay);
                 }
+
+                m_scrollLay->addWidget(card);
             }
-            m_rowsLay->removeWidget(rowW);
-            rowW->deleteLater();
-            updateEmptyState();
-        });
+        }
+
+        // ── UNASSIGNED INPUTS ────────────────────────────────────────────────
+        auto* unassignedHdr = new QLabel(tr("UNASSIGNED INPUTS (%1)").arg(unassignedList.size()), m_scrollHost);
+        unassignedHdr->setObjectName(QStringLiteral("GroupTitle"));
+        unassignedHdr->setContentsMargins(0, 8, 0, 0);
+        m_scrollLay->addWidget(unassignedHdr);
+
+        for (const auto& info : unassignedList) {
+            auto* rowCard = new QFrame(m_scrollHost);
+            rowCard->setObjectName(QStringLiteral("Card"));
+            auto* rl = new QHBoxLayout(rowCard);
+            rl->setContentsMargins(8, 5, 8, 5);
+            rl->setSpacing(8);
+            rl->addWidget(makeBadge(info.badge, info.badgeColor, rowCard));
+            auto* titleLbl = new QLabel(info.title, rowCard);
+            titleLbl->setStyleSheet(QStringLiteral("color: #cfd5df;"));
+            auto* paramLbl = new QLabel(info.paramName, rowCard);
+            paramLbl->setObjectName(QStringLiteral("Muted"));
+            rl->addWidget(titleLbl);
+            rl->addWidget(paramLbl);
+            rl->addStretch(1);
+
+            auto* addBtn = makePlusButton(tr("Assign an AI upscaler model to %1").arg(info.title), rowCard);
+            connect(addBtn, &QToolButton::clicked, this, [this, p = info.paramName] {
+                const QString defFmt = (p == QLatin1String("geometry_normal") || p == QLatin1String("detail_normal") || p == QLatin1String("geometry_coat_normal"))
+                    ? QStringLiteral("Uncompressed")
+                    : QStringLiteral("Any");
+                m_assigned[p].append({defFmt, QString()});
+                rebuildLists();
+                if (m_scroll && m_scroll->verticalScrollBar())
+                    m_scroll->verticalScrollBar()->setValue(0);
+            });
+            rl->addWidget(addBtn);
+            m_scrollLay->addWidget(rowCard);
+        }
+
+        m_scrollLay->addStretch(1);
     }
 
-    QVector<QPair<QString, QString>> m_availableInputs;
+    QVector<UpscaleInputInfo> m_inputs;
+    QMap<QString, QVector<Entry>> m_assigned;
     QLineEdit* m_cmdEdit = nullptr;
-    QWidget* m_rowsHost = nullptr;
-    QVBoxLayout* m_rowsLay = nullptr;
-    QLabel* m_emptyLabel = nullptr;
-    QVector<RowWidgets> m_rows;
+    QLineEdit* m_filterEdit = nullptr;
+    QScrollArea* m_scroll = nullptr;
+    QWidget* m_scrollHost = nullptr;
+    QVBoxLayout* m_scrollLay = nullptr;
     QCheckBox* m_reconstructZ = nullptr;
 };
 
