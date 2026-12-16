@@ -1598,7 +1598,7 @@ public:
         setWindowTitle(tr("Configure Per-Input AI Upscaler Models"));
         resize(820, 480);
         auto* lay = new QVBoxLayout(this);
-        lay->setContentsMargins(10, 10, 10, 10);
+        lay->setContentsMargins(9, 9, 9, 9);
         lay->setSpacing(8);
         auto* body = new AiUpscalerWidget(availableInputs, ensureParam, ensureFormat, this);
         lay->addWidget(body, 1);
@@ -1635,7 +1635,7 @@ public:
         m_params.meshAware = initialCleanMesh;
 
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(10, 10, 10, 10);
+        root->setContentsMargins(9, 9, 9, 9);
         root->setSpacing(8);
 
         auto* mainRow = new QHBoxLayout();
@@ -1966,7 +1966,7 @@ public:
             m_prevSpec = fullSpecMask.scaled(pw, ph, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
 
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(10, 10, 10, 10);
+        root->setContentsMargins(9, 9, 9, 9);
         root->setSpacing(8);
 
         auto* mainRow = new QHBoxLayout();

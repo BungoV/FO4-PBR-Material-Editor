@@ -978,14 +978,14 @@ void OpenPbrInputCard::openTextureSettingsDialog()
     dlg.setMinimumWidth(460);
 
     auto* root = new QVBoxLayout(&dlg);
-    root->setContentsMargins(12, 12, 12, 10);
-    root->setSpacing(10);
+    root->setContentsMargins(9, 9, 9, 9);
+    root->setSpacing(9);
 
     auto addSection = [&](const QString& title) -> QFormLayout* {
         auto* card = new QFrame(&dlg);
         card->setObjectName(QStringLiteral("Card"));
         auto* lay = new QVBoxLayout(card);
-        lay->setContentsMargins(10, 8, 10, 8);
+        lay->setContentsMargins(6, 6, 6, 6);
         lay->setSpacing(6);
         auto* lbl = new QLabel(title, card);
         lbl->setObjectName(QStringLiteral("SectionTitle"));

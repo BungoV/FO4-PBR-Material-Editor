@@ -1817,8 +1817,8 @@ void MainWindow::buildWindow()
     m_compiledBanner = new QFrame(pagesTabPane);
     m_compiledBanner->setObjectName(QStringLiteral("Card"));
     auto* bannerRow = new QHBoxLayout(m_compiledBanner);
-    bannerRow->setContentsMargins(10, 6, 8, 6);
-    bannerRow->setSpacing(10);
+    bannerRow->setContentsMargins(6, 6, 6, 6);
+    bannerRow->setSpacing(6);
     auto* bannerText = new QLabel(
         tr("<b>Compiled .pbrm (Read-Only)</b> — Decompile to .pbrmsrc first to edit textures or material settings."),
         m_compiledBanner);
@@ -2756,8 +2756,8 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     dialog.resize(980, 660);
 
     auto* root = new QVBoxLayout(&dialog);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(10);
+    root->setContentsMargins(9, 9, 9, 9);
+    root->setSpacing(9);
 
     auto* bodyRow = new QHBoxLayout();
     bodyRow->setSpacing(10);
@@ -3698,8 +3698,8 @@ void MainWindow::showBatchOperations()
     dialog.setWindowTitle(tr("Batch Operations"));
     dialog.resize(860, 580);
     auto* outer = new QVBoxLayout(&dialog);
-    outer->setContentsMargins(10, 10, 10, 10);
-    outer->setSpacing(8);
+    outer->setContentsMargins(9, 9, 9, 9);
+    outer->setSpacing(9);
 
     auto* intro = new QLabel(
         tr("Runs one operation across every matching material under a folder. "
