@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <future>
 #include <thread>
 #include <vector>
@@ -31,118 +32,257 @@
 namespace NormalToAo {
 
 struct Params {
-    float radius = 24.0f;    // horizon search radius in pixels (at full resolution)
-    float strength = 1.25f;  // overall AO darkening strength
-    float cavity = 0.40f;    // fine-scale normal divergence crevice darkening
-    float contrast = 1.0f;   // gamma / power curve
-    float minAo = 0.08f;     // floor so deep crevices don't crush to pure 0
-    bool flipGreen = false;  // false = DirectX (FO4 default, Y-), true = OpenGL (Y+)
-    bool tileable = true;    // wrap UVs at edges vs clamp
+    float radius = 16.0f;    // GTAO horizon search radius in texels (matches Bungo's Tools default)
+    float strength = 1.0f;   // live AO strength: ao = clamp(1 - strength * occ, 0, 1)
+    float cavity = 0.0f;     // optional fine-scale divergence cavity darkening
+    float fade = 0.0f;       // optional outer-edge falloff share [0..1] (0 = sharp Cycles match)
+    int slices = 8;          // GTAO slice count (8 slices = 16 half-directions)
+    bool directX = true;     // true = DirectX / FO4 (Y-), false = OpenGL (Y+)
+    bool tileable = true;    // wrap UVs across edges vs mirror-pad clamp
+    bool sixteenBit = false; // save 16-bit Grayscale16 PNG to preserve subtle gradients
 };
 
-struct SlopeMip {
+struct BakedField {
     int w = 0;
     int h = 0;
-    // Packed (sx, sy) where sx = nx/nz, sy = ny/nz (DirectX image-space slopes)
-    std::vector<float> sx;
-    std::vector<float> sy;
+    std::vector<float> occ;  // raw GTAO occlusion [0..1] (= 1 - vis)
+    std::vector<float> cav;  // fine-scale normal divergence cavity [0..1]
 };
 
-inline std::vector<SlopeMip> buildSlopePyramid(const QImage& normalImg, bool flipGreen)
+// In-place radix-2 Cooley-Tukey FFT (forward or inverse)
+inline void fft1d(std::complex<double>* data, int n, bool inverse)
 {
-    std::vector<SlopeMip> mips;
-    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return mips;
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(data[i], data[j]);
+    }
+    const double sign = inverse ? 1.0 : -1.0;
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = sign * (6.28318530717958647692 / double(len));
+        const std::complex<double> wlen(std::cos(ang), std::sin(ang));
+        for (int i = 0; i < n; i += len) {
+            std::complex<double> w(1.0, 0.0);
+            const int half = len >> 1;
+            for (int j = 0; j < half; ++j) {
+                const std::complex<double> u = data[i + j];
+                const std::complex<double> v = data[i + j + half] * w;
+                data[i + j] = u + v;
+                data[i + j + half] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+    if (inverse) {
+        const double invN = 1.0 / double(n);
+        for (int i = 0; i < n; ++i) data[i] *= invN;
+    }
+}
+
+inline int nextPow2(int n)
+{
+    int p = 1;
+    while (p < n) p <<= 1;
+    return p;
+}
+
+// Parallel 2D FFT (rows then columns)
+inline void fft2d(std::vector<std::complex<double>>& buf, int fw, int fh, bool inverse)
+{
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const int workers = (fw * fh >= 16384) ? int(std::min(hw, 16u)) : 1;
+
+    auto doRows = [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y)
+            fft1d(buf.data() + size_t(y) * size_t(fw), fw, inverse);
+    };
+    if (workers <= 1) {
+        doRows(0, fh);
+    } else {
+        std::vector<std::future<void>> futs;
+        const int chunk = (fh + workers - 1) / workers;
+        for (int t = 0; t < workers; ++t) {
+            const int ys = t * chunk, ye = std::min(fh, ys + chunk);
+            if (ys < ye) futs.push_back(std::async(std::launch::async, doRows, ys, ye));
+        }
+        for (auto& f : futs) f.get();
+    }
+
+    auto doCols = [&](int x0, int x1) {
+        std::vector<std::complex<double>> col(static_cast<size_t>(fh));
+        for (int x = x0; x < x1; ++x) {
+            for (int y = 0; y < fh; ++y) col[size_t(y)] = buf[size_t(y) * size_t(fw) + size_t(x)];
+            fft1d(col.data(), fh, inverse);
+            for (int y = 0; y < fh; ++y) buf[size_t(y) * size_t(fw) + size_t(x)] = col[size_t(y)];
+        }
+    };
+    if (workers <= 1) {
+        doCols(0, fw);
+    } else {
+        std::vector<std::future<void>> futs;
+        const int chunk = (fw + workers - 1) / workers;
+        for (int t = 0; t < workers; ++t) {
+            const int xs = t * chunk, xe = std::min(fw, xs + chunk);
+            if (xs < xe) futs.push_back(std::async(std::launch::async, doCols, xs, xe));
+        }
+        for (auto& f : futs) f.get();
+    }
+}
+
+// Frankot-Chellappa Poisson height integration (exact match to Bungo's Tools _nmao_poisson)
+inline std::vector<float> poissonHeight(const std::vector<float>& gx, const std::vector<float>& gy, int w, int h, bool tileable)
+{
+    const int fw = tileable ? nextPow2(w) : nextPow2(w * 2);
+    const int fh = tileable ? nextPow2(h) : nextPow2(h * 2);
+
+    std::vector<std::complex<double>> fgx(size_t(fw) * size_t(fh), {0.0, 0.0});
+    std::vector<std::complex<double>> fgy(size_t(fw) * size_t(fh), {0.0, 0.0});
+
+    if (tileable && fw == w && fh == h) {
+        for (size_t i = 0; i < size_t(w) * size_t(h); ++i) {
+            fgx[i] = {double(gx[i]), 0.0};
+            fgy[i] = {double(gy[i]), 0.0};
+        }
+    } else {
+        // Mirror-pad for non-tileable or non-power-of-two maps (zero wraparound seam)
+        auto mirrorIdx = [](int v, int limit, int& sign) -> int {
+            sign = 1;
+            if (v < limit) return v;
+            const int ref = 2 * limit - 1 - v;
+            if (ref >= 0 && ref < limit) { sign = -1; return ref; }
+            return limit - 1;
+        };
+        for (int y = 0; y < fh; ++y) {
+            int sy = 1;
+            const int srcY = tileable ? (y % h) : mirrorIdx(y, h, sy);
+            for (int x = 0; x < fw; ++x) {
+                int sx = 1;
+                const int srcX = tileable ? (x % w) : mirrorIdx(x, w, sx);
+                const size_t si = size_t(srcY) * size_t(w) + size_t(srcX);
+                const size_t di = size_t(y) * size_t(fw) + size_t(x);
+                fgx[di] = {double(gx[si]) * double(sx), 0.0};
+                fgy[di] = {double(gy[si]) * double(sy), 0.0};
+            }
+        }
+    }
+
+    fft2d(fgx, fw, fh, false);
+    fft2d(fgy, fw, fh, false);
+
+    constexpr double kTwoPi = 6.28318530717958647692;
+    std::vector<double> wx(static_cast<size_t>(fw)), wy(static_cast<size_t>(fh));
+    for (int x = 0; x < fw; ++x) wx[size_t(x)] = kTwoPi * double(x <= fw / 2 ? x : x - fw) / double(fw);
+    for (int y = 0; y < fh; ++y) wy[size_t(y)] = kTwoPi * double(y <= fh / 2 ? y : y - fh) / double(fh);
+
+    // H_hat = (-i * wx * Gx_hat - i * wy * Gy_hat) / (wx^2 + wy^2)
+    for (int y = 0; y < fh; ++y) {
+        const double wyv = wy[size_t(y)];
+        const double wy2 = wyv * wyv;
+        for (int x = 0; x < fw; ++x) {
+            const size_t idx = size_t(y) * size_t(fw) + size_t(x);
+            if (x == 0 && y == 0) {
+                fgx[idx] = {0.0, 0.0};
+                continue;
+            }
+            const double wxv = wx[size_t(x)];
+            const double den = wxv * wxv + wy2;
+            const std::complex<double> num = std::complex<double>(0.0, -wxv) * fgx[idx]
+                                           + std::complex<double>(0.0, -wyv) * fgy[idx];
+            fgx[idx] = num / den;
+        }
+    }
+
+    fft2d(fgx, fw, fh, true);
+
+    std::vector<float> height(size_t(w) * size_t(h));
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            height[size_t(y) * size_t(w) + size_t(x)] = float(fgx[size_t(y) * size_t(fw) + size_t(x)].real());
+        }
+    }
+    return height;
+}
+
+// Bake raw GTAO horizon occlusion + fine cavity field (Jimenez et al. 2016, exact match to Bungo's Tools _nmao_horizon_vis)
+inline BakedField bakeOcclusionField(const QImage& normalImg, const Params& p, float radiusScale = 1.0f)
+{
+    BakedField out;
+    if (normalImg.isNull() || normalImg.width() <= 0 || normalImg.height() <= 0) return out;
 
     const QImage rgba = (normalImg.format() == QImage::Format_RGBA8888)
         ? normalImg : normalImg.convertToFormat(QImage::Format_RGBA8888);
-    const int w0 = rgba.width();
-    const int h0 = rgba.height();
+    const int w = rgba.width();
+    const int h = rgba.height();
+    out.w = w;
+    out.h = h;
+    out.occ.assign(size_t(w) * size_t(h), 0.0f);
+    out.cav.assign(size_t(w) * size_t(h), 0.0f);
 
-    SlopeMip base;
-    base.w = w0;
-    base.h = h0;
-    base.sx.resize(size_t(w0) * size_t(h0));
-    base.sy.resize(size_t(w0) * size_t(h0));
+    // 1. Decode tangent-space normals and slopes gx = -nx/nz, gy = -ny/nz (DirectX Y- down in image coords)
+    std::vector<float> nxArr(size_t(w) * size_t(h));
+    std::vector<float> nyArr(size_t(w) * size_t(h));
+    std::vector<float> nzArr(size_t(w) * size_t(h));
+    std::vector<float> gx(size_t(w) * size_t(h));
+    std::vector<float> gy(size_t(w) * size_t(h));
 
-    const float ySign = flipGreen ? -1.0f : 1.0f;
-    for (int y = 0; y < h0; ++y) {
+    const float ySign = p.directX ? 1.0f : -1.0f;
+    for (int y = 0; y < h; ++y) {
         const uchar* row = rgba.constScanLine(y);
-        float* dstX = base.sx.data() + size_t(y) * size_t(w0);
-        float* dstY = base.sy.data() + size_t(y) * size_t(w0);
-        for (int x = 0; x < w0; ++x) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
             const float nx = (row[x * 4 + 0] * (1.0f / 255.0f)) * 2.0f - 1.0f;
             const float ny = ((row[x * 4 + 1] * (1.0f / 255.0f)) * 2.0f - 1.0f) * ySign;
-            const float nz2 = std::max(1.0f - nx * nx - ny * ny, 0.0f);
-            const float invNz = 1.0f / std::max(std::sqrt(nz2), 0.30f);
-            dstX[x] = std::clamp(nx * invNz, -3.5f, 3.5f);
-            dstY[x] = std::clamp(ny * invNz, -3.5f, 3.5f);
+            const float nz = std::sqrt(std::max(1.0f - nx * nx - ny * ny, 0.0f));
+            const float nzSafe = std::max(nz, 0.25f);
+            const float gxv = std::clamp(-nx / nzSafe, -4.0f, 4.0f);
+            const float gyv = std::clamp(-ny / nzSafe, -4.0f, 4.0f);
+            gx[i] = gxv;
+            gy[i] = gyv;
+            const float inv = 1.0f / std::sqrt(1.0f + gxv * gxv + gyv * gyv);
+            nxArr[i] = -gxv * inv;
+            nyArr[i] = -gyv * inv;
+            nzArr[i] = inv;
         }
     }
-    mips.push_back(std::move(base));
 
-    while (mips.back().w > 2 && mips.back().h > 2 && mips.size() < 9) {
-        const SlopeMip& prev = mips.back();
-        SlopeMip next;
-        next.w = std::max(1, prev.w / 2);
-        next.h = std::max(1, prev.h / 2);
-        next.sx.resize(size_t(next.w) * size_t(next.h));
-        next.sy.resize(size_t(next.w) * size_t(next.h));
-        for (int y = 0; y < next.h; ++y) {
-            const int y0 = std::min(y * 2, prev.h - 1);
-            const int y1 = std::min(y * 2 + 1, prev.h - 1);
-            for (int x = 0; x < next.w; ++x) {
-                const int x0 = std::min(x * 2, prev.w - 1);
-                const int x1 = std::min(x * 2 + 1, prev.w - 1);
-                const size_t i00 = size_t(y0) * size_t(prev.w) + size_t(x0);
-                const size_t i10 = size_t(y0) * size_t(prev.w) + size_t(x1);
-                const size_t i01 = size_t(y1) * size_t(prev.w) + size_t(x0);
-                const size_t i11 = size_t(y1) * size_t(prev.w) + size_t(x1);
-                const size_t di = size_t(y) * size_t(next.w) + size_t(x);
-                next.sx[di] = 0.25f * (prev.sx[i00] + prev.sx[i10] + prev.sx[i01] + prev.sx[i11]);
-                next.sy[di] = 0.25f * (prev.sy[i00] + prev.sy[i10] + prev.sy[i01] + prev.sy[i11]);
-            }
-        }
-        mips.push_back(std::move(next));
-    }
-    return mips;
-}
+    // 2. Frankot-Chellappa Poisson height field
+    const std::vector<float> hgt = poissonHeight(gx, gy, w, h, p.tileable);
 
-inline QImage generateFromPyramid(const std::vector<SlopeMip>& mips, const Params& p, float radiusScale = 1.0f)
-{
-    if (mips.empty()) return {};
-    const int w = mips[0].w;
-    const int h = mips[0].h;
-    QImage out(w, h, QImage::Format_Grayscale8);
+    // 3. Jimenez 2016 GTAO horizon visibility over the height field
+    const float R = std::max(1.5f, p.radius * radiusScale);
+    const int slices = std::clamp(p.slices, 4, 16);
+    constexpr float kRatio = 1.15f;
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr float kHalfPi = 1.57079632679489661923f;
 
-    const float effRadius = std::max(1.5f, p.radius * radiusScale);
-    const int maxMip = int(mips.size()) - 1;
+    std::vector<float> dists;
+    for (float s = 1.0f; s < R; s *= kRatio) dists.push_back(s);
+    dists.push_back(R);
 
-    // 16 evenly spaced ray directions around the full circle
-    constexpr int kDirs = 16;
-    float dirX[kDirs], dirY[kDirs];
-    for (int d = 0; d < kDirs; ++d) {
-        const float a = float(d) * (6.28318530718f / float(kDirs));
-        dirX[d] = std::cos(a);
-        dirY[d] = std::sin(a);
-    }
-
-    // Exponentially spaced step radii up to effRadius, sampling appropriate mip level per step
-    struct Tap {
-        float dist;
-        float stepLen;
-        int mip;
-        float mipScale;
+    struct SliceDir {
+        float dx, dy;
+        std::vector<std::pair<int, int>> posOffsets;
+        std::vector<std::pair<int, int>> negOffsets;
     };
-    std::vector<Tap> taps;
-    float prevD = 0.0f;
-    for (float d = 1.0f; d <= effRadius + 0.25f; ) {
-        const float clampedD = std::min(d, effRadius);
-        const float stepLen = std::max(1.0f, clampedD - prevD);
-        const int mip = std::clamp(int(std::floor(std::log2(std::max(1.0f, stepLen)))), 0, maxMip);
-        taps.push_back({clampedD, stepLen, mip, 1.0f / float(1 << mip)});
-        prevD = clampedD;
-        if (clampedD >= effRadius) break;
-        d = std::max(d + 1.0f, d * 1.55f);
+    std::vector<SliceDir> sliceDirs(static_cast<size_t>(slices));
+    for (int i = 0; i < slices; ++i) {
+        const float phi = kPi * (float(i) + 0.5f) / float(slices);
+        const float dx = std::cos(phi);
+        const float dy = std::sin(phi);
+        sliceDirs[size_t(i)].dx = dx;
+        sliceDirs[size_t(i)].dy = dy;
+        auto fillSide = [&](float sg, std::vector<std::pair<int, int>>& dst) {
+            for (float s : dists) {
+                const int ox = int(std::lround(sg * s * dx));
+                const int oy = int(std::lround(sg * s * dy));
+                if (ox == 0 && oy == 0) continue;
+                if (dst.empty() || dst.back().first != ox || dst.back().second != oy)
+                    dst.emplace_back(ox, oy);
+            }
+        };
+        fillSide(1.0f, sliceDirs[size_t(i)].posOffsets);
+        fillSide(-1.0f, sliceDirs[size_t(i)].negOffsets);
     }
 
     auto sampleCoord = [](int v, int limit, bool wrap) -> int {
@@ -154,86 +294,109 @@ inline QImage generateFromPyramid(const std::vector<SlopeMip>& mips, const Param
     };
 
     const bool tile = p.tileable;
-    const float str = std::max(0.0f, p.strength);
-    const float cav = std::max(0.0f, p.cavity);
-    const float gam = std::clamp(p.contrast, 0.1f, 6.0f);
-    const float floorAo = std::clamp(p.minAo, 0.0f, 0.9f);
-
-    const unsigned hwThreads = std::max(1u, std::thread::hardware_concurrency());
-    const int numWorkers = (w * h >= 65536) ? int(std::min(hwThreads, 16u)) : 1;
+    const float fade = std::clamp(p.fade, 0.0f, 1.0f);
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const int workers = (w * h >= 16384) ? int(std::min(hw, 16u)) : 1;
 
     auto processRows = [&](int yStart, int yEnd) {
-        const SlopeMip& m0 = mips[0];
         for (int y = yStart; y < yEnd; ++y) {
-            uchar* dstRow = out.scanLine(y);
             const int ym1 = sampleCoord(y - 1, h, tile);
             const int yp1 = sampleCoord(y + 1, h, tile);
             for (int x = 0; x < w; ++x) {
-                float occSum = 0.0f;
-                for (int d = 0; d < kDirs; ++d) {
-                    const float dx = dirX[d];
-                    const float dy = dirY[d];
-                    float relH = 0.0f;
-                    float maxSinH = 0.0f;
-                    for (const Tap& t : taps) {
-                        const SlopeMip& m = mips[t.mip];
-                        const int sx = sampleCoord(int(std::lround((float(x) + dx * t.dist) * t.mipScale)), m.w, tile);
-                        const int sy = sampleCoord(int(std::lround((float(y) + dy * t.dist) * t.mipScale)), m.h, tile);
-                        const size_t idx = size_t(sy) * size_t(m.w) + size_t(sx);
-                        // Height change along ray: dh/dr = -(sx * dx + sy * dy)
-                        const float slopeAlong = -(m.sx[idx] * dx + m.sy[idx] * dy);
-                        relH += slopeAlong * t.stepLen;
-                        if (relH > 0.0f) {
-                            const float sinH = relH / std::sqrt(relH * relH + t.dist * t.dist);
-                            const float atten = 1.0f - (t.dist / (effRadius * 1.15f));
-                            const float weighted = sinH * std::max(atten, 0.0f);
-                            if (weighted > maxSinH) maxSinH = weighted;
+                const size_t idx = size_t(y) * size_t(w) + size_t(x);
+                const float h0 = hgt[idx];
+                const float nx = nxArr[idx], ny = nyArr[idx], nz = nzArr[idx];
+                float acc = 0.0f;
+
+                for (int si = 0; si < slices; ++si) {
+                    const SliceDir& sd = sliceDirs[size_t(si)];
+                    const float np_ = nx * sd.dx + ny * sd.dy;
+                    const float lenp = std::sqrt(np_ * np_ + nz * nz);
+                    const float gam = std::atan2(np_, nz);
+
+                    auto traceSide = [&](const std::vector<std::pair<int, int>>& offs) -> float {
+                        float best = -kHalfPi;
+                        for (const auto& [ox, oy] : offs) {
+                            const int sx = sampleCoord(x + ox, w, tile);
+                            const int sy = sampleCoord(y + oy, h, tile);
+                            const float dh = hgt[size_t(sy) * size_t(w) + size_t(sx)] - h0;
+                            const float dist = std::hypot(float(ox), float(oy));
+                            const float r_ = std::sqrt(dist * dist + dh * dh);
+                            float f = 0.0f;
+                            if (fade > 1e-4f) f = std::clamp((R - r_) / (fade * R), 0.0f, 1.0f);
+                            else f = (r_ <= R) ? 1.0f : 0.0f;
+                            if (f > 0.0f) {
+                                const float el = -kHalfPi + f * (std::atan2(dh, dist) + kHalfPi);
+                                if (el > best) best = el;
+                            }
                         }
-                    }
-                    occSum += maxSinH;
-                }
-                const float horizonOcc = (occSum / float(kDirs)) * str * 1.65f;
+                        return best;
+                    };
 
-                // Fine-scale cavity from local normal divergence (crevices = negative div -> occluded)
-                float cavOcc = 0.0f;
-                if (cav > 1e-4f) {
-                    const int xm1 = sampleCoord(x - 1, w, tile);
-                    const int xp1 = sampleCoord(x + 1, w, tile);
-                    const float dSx = m0.sx[size_t(y) * size_t(w) + size_t(xp1)] - m0.sx[size_t(y) * size_t(w) + size_t(xm1)];
-                    const float dSy = m0.sy[size_t(yp1) * size_t(w) + size_t(x)] - m0.sy[size_t(ym1) * size_t(w) + size_t(x)];
-                    const float div = 0.5f * (dSx + dSy);
-                    cavOcc = std::clamp(-div * 0.35f, 0.0f, 1.0f) * cav;
+                    const float horPos = traceSide(sd.posOffsets);
+                    const float horNeg = traceSide(sd.negOffsets);
+                    float h2 = kHalfPi - horPos;
+                    float h1 = -(kHalfPi - horNeg);
+                    h1 = gam + std::max(h1 - gam, -kHalfPi);
+                    h2 = gam + std::min(h2 - gam, kHalfPi);
+                    const float sg = std::sin(gam), cg = std::cos(gam);
+                    const float a = 0.25f * (-std::cos(2.0f * h1 - gam) + cg + 2.0f * h1 * sg)
+                                  + 0.25f * (-std::cos(2.0f * h2 - gam) + cg + 2.0f * h2 * sg);
+                    acc += lenp * a;
                 }
 
-                float ao = std::clamp(1.0f - horizonOcc - cavOcc, 0.0f, 1.0f);
-                ao = std::pow(ao, gam);
-                ao = floorAo + (1.0f - floorAo) * ao;
-                dstRow[x] = uchar(std::clamp(int(std::lround(ao * 255.0f)), 0, 255));
+                const float vis = std::clamp(acc / float(slices), 0.0f, 1.0f);
+                out.occ[idx] = 1.0f - vis;
+
+                // Fine-scale cavity from local normal divergence
+                const int xm1 = sampleCoord(x - 1, w, tile);
+                const int xp1 = sampleCoord(x + 1, w, tile);
+                const float dNx = nxArr[size_t(y) * size_t(w) + size_t(xp1)] - nxArr[size_t(y) * size_t(w) + size_t(xm1)];
+                const float dNy = nyArr[size_t(yp1) * size_t(w) + size_t(x)] - nyArr[size_t(ym1) * size_t(w) + size_t(x)];
+                out.cav[idx] = std::clamp(-(dNx + dNy) * 0.25f, 0.0f, 1.0f);
             }
         }
     };
 
-    if (numWorkers <= 1) {
+    if (workers <= 1) {
         processRows(0, h);
     } else {
         std::vector<std::future<void>> futs;
-        futs.reserve(size_t(numWorkers));
-        const int chunk = (h + numWorkers - 1) / numWorkers;
-        for (int t = 0; t < numWorkers; ++t) {
-            const int ys = t * chunk;
-            const int ye = std::min(h, ys + chunk);
-            if (ys >= ye) break;
-            futs.push_back(std::async(std::launch::async, processRows, ys, ye));
+        const int chunk = (h + workers - 1) / workers;
+        for (int t = 0; t < workers; ++t) {
+            const int ys = t * chunk, ye = std::min(h, ys + chunk);
+            if (ys < ye) futs.push_back(std::async(std::launch::async, processRows, ys, ye));
         }
         for (auto& f : futs) f.get();
     }
     return out;
 }
 
-inline QImage generate(const QImage& normalImg, const Params& p)
+inline QImage applyStrengthToImage(const BakedField& f, float strength, float cavity, bool sixteenBit)
 {
-    const auto mips = buildSlopePyramid(normalImg, p.flipGreen);
-    return generateFromPyramid(mips, p, 1.0f);
+    if (f.w <= 0 || f.h <= 0) return {};
+    if (sixteenBit) {
+        QImage out(f.w, f.h, QImage::Format_Grayscale16);
+        for (int y = 0; y < f.h; ++y) {
+            auto* dst = reinterpret_cast<quint16*>(out.scanLine(y));
+            const size_t rowOff = size_t(y) * size_t(f.w);
+            for (int x = 0; x < f.w; ++x) {
+                const float ao = std::clamp(1.0f - strength * f.occ[rowOff + size_t(x)] - cavity * f.cav[rowOff + size_t(x)], 0.0f, 1.0f);
+                dst[x] = quint16(std::clamp(int(std::lround(ao * 65535.0f)), 0, 65535));
+            }
+        }
+        return out;
+    }
+    QImage out(f.w, f.h, QImage::Format_Grayscale8);
+    for (int y = 0; y < f.h; ++y) {
+        uchar* dst = out.scanLine(y);
+        const size_t rowOff = size_t(y) * size_t(f.w);
+        for (int x = 0; x < f.w; ++x) {
+            const float ao = std::clamp(1.0f - strength * f.occ[rowOff + size_t(x)] - cavity * f.cav[rowOff + size_t(x)], 0.0f, 1.0f);
+            dst[x] = uchar(std::clamp(int(std::lround(ao * 255.0f)), 0, 255));
+        }
+    }
+    return out;
 }
 
 class NormalToAoDialog final : public QDialog {
@@ -244,7 +407,6 @@ public:
         setWindowTitle(tr("Generate Ambient Occlusion from Normal Map"));
         resize(760, 500);
 
-        // Prepare downscaled preview normal map (<= 512 px) for instant live slider response
         const int maxDim = std::max(fullNormal.width(), fullNormal.height());
         m_previewScale = (maxDim > 512) ? (512.0f / float(maxDim)) : 1.0f;
         m_previewNormal = (maxDim > 512)
@@ -252,8 +414,7 @@ public:
                                 std::max(1, int(std::lround(fullNormal.height() * m_previewScale))),
                                 Qt::KeepAspectRatio, Qt::SmoothTransformation)
             : fullNormal;
-        m_params.flipGreen = defaultFlipGreen;
-        m_previewMips = buildSlopePyramid(m_previewNormal, m_params.flipGreen);
+        m_params.directX = !defaultFlipGreen;
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(10, 10, 10, 10);
@@ -262,7 +423,6 @@ public:
         auto* mainRow = new QHBoxLayout();
         mainRow->setSpacing(10);
 
-        // Left: live AO preview
         auto* previewWrap = new QFrame(this);
         previewWrap->setObjectName(QStringLiteral("Card"));
         auto* prevLay = new QVBoxLayout(previewWrap);
@@ -275,7 +435,6 @@ public:
 
         auto* prevBar = new QHBoxLayout();
         m_splitCheck = new QCheckBox(tr("Split Normal | AO"), previewWrap);
-        m_splitCheck->setChecked(false);
         prevBar->addWidget(m_splitCheck);
         prevBar->addStretch(1);
         auto* resInfo = new QLabel(tr("Output: %1 x %2").arg(fullNormal.width()).arg(fullNormal.height()), previewWrap);
@@ -284,9 +443,8 @@ public:
         prevLay->addLayout(prevBar);
         mainRow->addWidget(previewWrap, 1);
 
-        // Right: controls
         auto* ctrlWrap = new QWidget(this);
-        ctrlWrap->setFixedWidth(310);
+        ctrlWrap->setFixedWidth(315);
         auto* ctrlLay = new QVBoxLayout(ctrlWrap);
         ctrlLay->setContentsMargins(0, 0, 0, 0);
         ctrlLay->setSpacing(8);
@@ -307,35 +465,39 @@ public:
         };
 
         m_radiusEdit = makeNum(2.0, 128.0, 1.0, m_params.radius, 0, QStringLiteral(" px"));
-        m_radiusEdit->setToolTip(tr("Horizon search radius in pixels for broad ambient occlusion."));
+        m_radiusEdit->setToolTip(tr("GTAO horizon search radius in texels (Bungo's Tools default: 16 px)."));
         m_strengthEdit = makeNum(0.0, 3.0, 0.05, m_params.strength, 2);
-        m_strengthEdit->setToolTip(tr("Overall horizon AO darkening strength."));
+        m_strengthEdit->setToolTip(tr("Live AO strength multiplier: ao = clamp(1 - strength * occ, 0, 1)."));
         m_cavityEdit = makeNum(0.0, 2.0, 0.05, m_params.cavity, 2);
-        m_cavityEdit->setToolTip(tr("Fine-scale crevice darkening derived from local normal divergence."));
-        m_contrastEdit = makeNum(0.25, 4.0, 0.05, m_params.contrast, 2);
-        m_contrastEdit->setToolTip(tr("Gamma contrast curve applied to the AO map."));
-        m_floorEdit = makeNum(0.0, 0.5, 0.01, m_params.minAo, 2);
-        m_floorEdit->setToolTip(tr("Minimum brightness floor so deep crevices never crush to pure black."));
+        m_cavityEdit->setToolTip(tr("Optional fine-scale normal divergence cavity darkening."));
+        m_fadeEdit = makeNum(0.0, 0.5, 0.02, m_params.fade, 2);
+        m_fadeEdit->setToolTip(tr("Outer-edge horizon distance fade (0 = sharp Cycles match)."));
+        m_slicesEdit = makeNum(4.0, 16.0, 1.0, m_params.slices, 0);
+        m_slicesEdit->setToolTip(tr("GTAO horizon slice directions (8 slices = 16 directions)."));
 
-        m_flipGreenCheck = new QCheckBox(tr("Flip Green (OpenGL Y+)"), ctrlWrap);
-        m_flipGreenCheck->setChecked(m_params.flipGreen);
-        m_flipGreenCheck->setToolTip(tr("Unchecked = DirectX / Fallout 4 normal convention (Y-). Check if crevices look inverted."));
+        m_directXCheck = new QCheckBox(tr("DirectX Normal (FO4 Y-)"), ctrlWrap);
+        m_directXCheck->setChecked(m_params.directX);
+        m_directXCheck->setToolTip(tr("Checked = DirectX / Fallout 4 (Y-). Uncheck for OpenGL (Y+)."));
         m_tileableCheck = new QCheckBox(tr("Tileable (Wrap UV)"), ctrlWrap);
         m_tileableCheck->setChecked(m_params.tileable);
-        m_tileableCheck->setToolTip(tr("Wrap samples across image edges for seamless tiling textures."));
+        m_tileableCheck->setToolTip(tr("Wrap Poisson height & horizon rays across edges for seamless textures."));
+        m_16bitCheck = new QCheckBox(tr("Save 16-bit PNG"), ctrlWrap);
+        m_16bitCheck->setChecked(m_params.sixteenBit);
+        m_16bitCheck->setToolTip(tr("Write a 16-bit Grayscale PNG to eliminate 8-bit gradient banding."));
 
         form->addRow(tr("Radius"), m_radiusEdit);
         form->addRow(tr("Strength"), m_strengthEdit);
-        form->addRow(tr("Cavity detail"), m_cavityEdit);
-        form->addRow(tr("Contrast"), m_contrastEdit);
-        form->addRow(tr("Min floor"), m_floorEdit);
-        form->addRow(QString(), m_flipGreenCheck);
+        form->addRow(tr("Cavity"), m_cavityEdit);
+        form->addRow(tr("Horizon fade"), m_fadeEdit);
+        form->addRow(tr("Slices"), m_slicesEdit);
+        form->addRow(QString(), m_directXCheck);
         form->addRow(QString(), m_tileableCheck);
+        form->addRow(QString(), m_16bitCheck);
         ctrlLay->addLayout(form);
 
         auto* note = new QLabel(
-            tr("Generates AO purely from the tangent-space normal map (no mesh bake required). "
-               "Mesh-assisted AO baking is intentionally omitted here because raw .nif geometry requires cleanup in Blender and re-import as FBX or glTF."),
+            tr("Uses Bungo's Tools map-only algorithm (Frankot-Chellappa Poisson height + Jimenez 2016 GTAO horizon visibility). "
+               "Mesh-normal-aware baking is intentionally omitted here because raw .nif meshes require topology cleanup in Blender and re-import as FBX or glTF."),
             ctrlWrap);
         note->setObjectName(QStringLiteral("Muted"));
         note->setWordWrap(true);
@@ -345,7 +507,6 @@ public:
         mainRow->addWidget(ctrlWrap);
         root->addLayout(mainRow, 1);
 
-        // Output file path row
         auto* outRow = new QHBoxLayout();
         outRow->setSpacing(6);
         outRow->addWidget(new QLabel(tr("Save PNG:"), this));
@@ -367,27 +528,25 @@ public:
         });
         root->addWidget(btns);
 
-        // Debounced live preview timer
-        m_previewTimer = new QTimer(this);
-        m_previewTimer->setSingleShot(true);
-        m_previewTimer->setInterval(25);
-        connect(m_previewTimer, &QTimer::timeout, this, [this] { refreshPreview(); });
+        // Geometry-dependent controls trigger a debounced rebake of the 512px preview field;
+        // Strength / Cavity / Split update instantaneously from the cached field!
+        m_rebakeTimer = new QTimer(this);
+        m_rebakeTimer->setSingleShot(true);
+        m_rebakeTimer->setInterval(40);
+        connect(m_rebakeTimer, &QTimer::timeout, this, [this] { rebakePreviewField(); });
 
-        auto schedule = [this] { m_previewTimer->start(); };
-        connect(m_radiusEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [schedule](double) { schedule(); });
-        connect(m_strengthEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [schedule](double) { schedule(); });
-        connect(m_cavityEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [schedule](double) { schedule(); });
-        connect(m_contrastEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [schedule](double) { schedule(); });
-        connect(m_floorEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [schedule](double) { schedule(); });
-        connect(m_tileableCheck, &QCheckBox::toggled, this, [schedule](bool) { schedule(); });
-        connect(m_splitCheck, &QCheckBox::toggled, this, [schedule](bool) { schedule(); });
-        connect(m_flipGreenCheck, &QCheckBox::toggled, this, [this](bool checked) {
-            m_params.flipGreen = checked;
-            m_previewMips = buildSlopePyramid(m_previewNormal, checked);
-            m_previewTimer->start();
-        });
+        auto scheduleRebake = [this] { m_rebakeTimer->start(); };
+        connect(m_radiusEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
+        connect(m_fadeEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
+        connect(m_slicesEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [scheduleRebake](double) { scheduleRebake(); });
+        connect(m_directXCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
+        connect(m_tileableCheck, &QCheckBox::toggled, this, [scheduleRebake](bool) { scheduleRebake(); });
 
-        refreshPreview();
+        connect(m_strengthEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshPreviewImage(); });
+        connect(m_cavityEdit, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshPreviewImage(); });
+        connect(m_splitCheck, &QCheckBox::toggled, this, [this](bool) { refreshPreviewImage(); });
+
+        rebakePreviewField();
     }
 
     QString savedPath() const { return m_savedPath; }
@@ -398,16 +557,24 @@ private:
         m_params.radius = float(m_radiusEdit->value());
         m_params.strength = float(m_strengthEdit->value());
         m_params.cavity = float(m_cavityEdit->value());
-        m_params.contrast = float(m_contrastEdit->value());
-        m_params.minAo = float(m_floorEdit->value());
-        m_params.flipGreen = m_flipGreenCheck->isChecked();
+        m_params.fade = float(m_fadeEdit->value());
+        m_params.slices = int(std::lround(m_slicesEdit->value()));
+        m_params.directX = m_directXCheck->isChecked();
         m_params.tileable = m_tileableCheck->isChecked();
+        m_params.sixteenBit = m_16bitCheck->isChecked();
     }
 
-    void refreshPreview()
+    void rebakePreviewField()
     {
         syncParams();
-        QImage ao = generateFromPyramid(m_previewMips, m_params, m_previewScale);
+        m_previewField = bakeOcclusionField(m_previewNormal, m_params, m_previewScale);
+        refreshPreviewImage();
+    }
+
+    void refreshPreviewImage()
+    {
+        syncParams();
+        QImage ao = applyStrengthToImage(m_previewField, m_params.strength, m_params.cavity, false);
         if (ao.isNull()) return;
         QImage disp = ao.convertToFormat(QImage::Format_RGBA8888);
         if (m_splitCheck->isChecked()) {
@@ -434,7 +601,8 @@ private:
         }
         QDir().mkpath(QFileInfo(outPath).absolutePath());
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QImage fullAo = generate(m_fullNormal, m_params);
+        const BakedField fullField = bakeOcclusionField(m_fullNormal, m_params, 1.0f);
+        const QImage fullAo = applyStrengthToImage(fullField, m_params.strength, m_params.cavity, m_params.sixteenBit);
         const bool ok = !fullAo.isNull() && fullAo.save(outPath, "PNG", 90);
         QApplication::restoreOverrideCursor();
         if (!ok) {
@@ -449,7 +617,7 @@ private:
     QImage m_fullNormal;
     QImage m_previewNormal;
     float m_previewScale = 1.0f;
-    std::vector<SlopeMip> m_previewMips;
+    BakedField m_previewField;
     Params m_params;
     QString m_savedPath;
 
@@ -458,12 +626,13 @@ private:
     DragNumericEdit* m_radiusEdit = nullptr;
     DragNumericEdit* m_strengthEdit = nullptr;
     DragNumericEdit* m_cavityEdit = nullptr;
-    DragNumericEdit* m_contrastEdit = nullptr;
-    DragNumericEdit* m_floorEdit = nullptr;
-    QCheckBox* m_flipGreenCheck = nullptr;
+    DragNumericEdit* m_fadeEdit = nullptr;
+    DragNumericEdit* m_slicesEdit = nullptr;
+    QCheckBox* m_directXCheck = nullptr;
     QCheckBox* m_tileableCheck = nullptr;
+    QCheckBox* m_16bitCheck = nullptr;
     QLineEdit* m_outputEdit = nullptr;
-    QTimer* m_previewTimer = nullptr;
+    QTimer* m_rebakeTimer = nullptr;
 };
 
 } // namespace NormalToAo
