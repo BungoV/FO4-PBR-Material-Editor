@@ -3012,9 +3012,7 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
     int bottomLeftStackY = height() - 10;
     if (m_vkRenderer && m_vkRenderer->isReady()) {
         const auto& vk = VkContext::shared();
-        const QString badge = (m_pathTraced && vk.supportsRayQuery())
-            ? QStringLiteral("Vulkan 1.2 - %1 - Path Traced").arg(vk.deviceName())
-            : QStringLiteral("Vulkan 1.2 - %1").arg(vk.deviceName());
+        const QString badge = QStringLiteral("Vulkan 1.2 - %1").arg(vk.deviceName());
         QFont badgeFont = painter.font();
         badgeFont.setPointSizeF(8.0);
         painter.setFont(badgeFont);
@@ -3060,8 +3058,8 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
             const QString denName = activeTraceDenoiserName();
             const QString denTag = denName.isEmpty() ? QString() : (QStringLiteral(" - ") + denName);
             const QString fullPt = m_accumSamples>=m_traceMaxSamples
-                ? tr("Path Traced - converged (%1 spp)%2").arg(m_traceMaxSamples).arg(denTag)
-                : tr("Path Traced - %1 / %2 spp%3").arg(m_accumSamples).arg(m_traceMaxSamples).arg(denTag);
+                ? tr("Converged (%1 spp)%2").arg(m_traceMaxSamples).arg(denTag)
+                : tr("%1 / %2 spp%3").arg(m_accumSamples).arg(m_traceMaxSamples).arg(denTag);
             const QString elidedPt = QFontMetrics(painter.font()).elidedText(fullPt, Qt::ElideRight, maxPtW);
             painter.drawText(QRectF(10, lineTop, maxPtW, 18), Qt::AlignLeft|Qt::AlignVCenter, elidedPt);
             bottomLeftStackY -= 20;

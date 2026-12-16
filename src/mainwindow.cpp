@@ -3435,7 +3435,6 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
         m_compileDropButton->setVisible(!readOnly);
 
     rebuildNavigation();
-    ensurePageMaterialized(QStringLiteral("Overview"));
     const QString fallback = landscape ? QStringLiteral("Landscape") : QStringLiteral("Overview");
     showPage(m_pageFactories.contains(preferredPage) ? preferredPage : fallback);
     for (auto it = tabIndices.cbegin(); it != tabIndices.cend(); ++it) {
@@ -3446,7 +3445,7 @@ void MainWindow::rebuildWorkspace(const QString& preferredPage)
     }
     filterCurrentPage(m_search->text());
     m_preview->setMaterial(m_document);
-    updateTextureWatcher();
+    QTimer::singleShot(200, this, &MainWindow::updateTextureWatcher);
     for (auto it = scrollOffsets.cbegin(); it != scrollOffsets.cend(); ++it) {
         QWidget* scope = m_pageByName.value(it.key(), nullptr);
         if (auto* tabs = qobject_cast<QTabWidget*>(scope))
@@ -3879,12 +3878,34 @@ void MainWindow::addNavigationPage(const QString& title)
     const QStringList collapsed = QSettings().value(QStringLiteral("Interface/collapsedNavigationSections")).toStringList();
     item->setHidden(collapsed.contains(m_navigationSection));
     if (title == QStringLiteral("Overview")) {
-        const int severity = validationSeverity();
-        if (severity > 0) {
-            item->setText(title + (severity > 1 ? QStringLiteral("   ●") : QStringLiteral("   ●")));
-            item->setForeground(severity > 1 ? QColor(255, 132, 132) : QColor(255, 181, 74));
-            item->setToolTip(severity > 1 ? tr("Open Overview — validation has blocking errors.") : tr("Open Overview — validation has warnings."));
-        }
+        // Compute validation severity off the GUI thread so startup never stalls scanning BA2 archives.
+        const Pbr::MaterialDocument docSnap = m_document;
+        const QString texRootSnap = m_textureRoot;
+        QPointer<MainWindow> self(this);
+        QThreadPool::globalInstance()->start([self, docSnap, texRootSnap]() {
+            int severity = (TextureImage::searchRoots(texRootSnap).isEmpty() && TextureImage::archivePaths().isEmpty()) ? 1 : 0;
+            for (const QString& set : {QStringLiteral("UV0"), QStringLiteral("UV1"), QStringLiteral("UV2")}) {
+                const QJsonObject slotsObj = docSnap.textureSet(set);
+                for (auto it = slotsObj.constBegin(); it != slotsObj.constEnd(); ++it) {
+                    const auto state = Pbr::TextureSlotState::fromJson(it.value().toObject());
+                    if (state.enabled && !state.path.trimmed().isEmpty() && TextureImage::resolvePath(state.path, texRootSnap).isEmpty())
+                        severity = 2;
+                }
+            }
+            if (severity <= 0) return;
+            QMetaObject::invokeMethod(self, [self, severity]() {
+                if (!self || !self->m_navigation) return;
+                for (int i = 0; i < self->m_navigation->count(); ++i) {
+                    QListWidgetItem* it = self->m_navigation->item(i);
+                    if (it && it->data(Qt::UserRole + 2).toString() == QLatin1String("Overview")) {
+                        it->setText(QStringLiteral("Overview   ●"));
+                        it->setForeground(severity > 1 ? QColor(255, 132, 132) : QColor(255, 181, 74));
+                        it->setToolTip(severity > 1 ? tr("Open Overview - validation has blocking errors.") : tr("Open Overview - validation has warnings."));
+                        break;
+                    }
+                }
+            }, Qt::QueuedConnection);
+        });
     }
 }
 
@@ -5648,7 +5669,6 @@ void MainWindow::restoreLastSession()
     refreshTabBar();
     rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     updateWindowTitle();
-    updateTextureWatcher();
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
