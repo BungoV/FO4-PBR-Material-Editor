@@ -4337,10 +4337,85 @@ static QString inferTextureRootForMaterial(const QString& materialPath)
     return {};
 }
 
+void MainWindow::stashActiveTabPages()
+{
+    if (m_activeTab < 0 || m_activeTab >= m_tabs.size() || m_tabs[m_activeTab].isLegacyBgsm) return;
+    if (m_pageByName.isEmpty() && m_pageFactories.isEmpty()) return;
+    m_tabs[m_activeTab].cachedPageByName = std::move(m_pageByName);
+    m_tabs[m_activeTab].cachedPageFactories = std::move(m_pageFactories);
+    m_pageByName.clear();
+    m_pageFactories.clear();
+    if (m_pages) {
+        while (m_pages->count() > 0) {
+            QWidget* w = m_pages->widget(0);
+            m_pages->removeWidget(w);
+            w->hide();
+        }
+    }
+}
+
+void MainWindow::disposeTabPages(OpenTab& tab)
+{
+    for (auto it = tab.cachedPageByName.cbegin(); it != tab.cachedPageByName.cend(); ++it) {
+        if (QWidget* w = it.value()) w->deleteLater();
+    }
+    tab.cachedPageByName.clear();
+    tab.cachedPageFactories.clear();
+}
+
+bool MainWindow::restoreCachedTabPages()
+{
+    if (m_activeTab < 0 || m_activeTab >= m_tabs.size() || m_tabs[m_activeTab].isLegacyBgsm) return false;
+    auto& tab = m_tabs[m_activeTab];
+    if (tab.cachedPageByName.isEmpty()) return false;
+
+    m_pages->setUpdatesEnabled(false);
+    while (m_pages->count() > 0) {
+        QWidget* w = m_pages->widget(0);
+        m_pages->removeWidget(w);
+        w->deleteLater();
+    }
+    m_pageByName = std::move(tab.cachedPageByName);
+    m_pageFactories = std::move(tab.cachedPageFactories);
+    tab.cachedPageByName.clear();
+    tab.cachedPageFactories.clear();
+    m_searchIndexDirty = true;
+
+    for (auto it = m_pageByName.cbegin(); it != m_pageByName.cend(); ++it) {
+        if (QWidget* w = it.value()) m_pages->addWidget(w);
+    }
+
+    const bool readOnly = isCompiledReadOnly();
+    if (m_compiledBanner) m_compiledBanner->setVisible(readOnly);
+    if (m_compileButton) {
+        m_compileButton->setObjectName(readOnly ? QStringLiteral("DecompileButton") : QStringLiteral("CompileButton"));
+        m_compileButton->style()->unpolish(m_compileButton);
+        m_compileButton->style()->polish(m_compileButton);
+        m_compileButton->setText(readOnly ? tr("Decompile…") : tr("Compile"));
+        m_compileButton->setToolTip(readOnly
+            ? tr("Decompile this compiled .pbrm into an editable .pbrmsrc and unpacked PNG textures.")
+            : tr("Quick compile using saved target & packing defaults (Ctrl+B)."));
+    }
+    if (m_compileDropButton) m_compileDropButton->setVisible(!readOnly);
+
+    rebuildNavigation();
+    const bool landscape = m_document.shaderMode() == Pbr::ShaderMode::LandscapeSurface;
+    const QString fallback = landscape ? QStringLiteral("Landscape") : QStringLiteral("Primary UV Textures");
+    const QString want = (m_pageByName.contains(tab.currentPage) || m_pageFactories.contains(tab.currentPage))
+        ? tab.currentPage : fallback;
+    showPage(want);
+    filterCurrentPage(m_search->text());
+    m_pages->setUpdatesEnabled(true);
+    m_preview->setMaterial(m_document);
+    QTimer::singleShot(200, this, &MainWindow::updateTextureWatcher);
+    return true;
+}
+
 void MainWindow::switchToTab(int index)
 {
     if (index < 0 || index >= m_tabs.size() || index == m_activeTab) return;
     syncActiveTabToList();
+    stashActiveTabPages();
     m_activeTab = index;
     if (m_tabs[m_activeTab].isLegacyBgsm) {
         showLegacyBgsmView(m_tabs[m_activeTab].legacyPath);
@@ -4362,7 +4437,8 @@ void MainWindow::switchToTab(int index)
         m_undoStack->setClean();
     }
     m_document.setModified(wasModified);
-    rebuildWorkspace(m_tabs[m_activeTab].currentPage);
+    if (!restoreCachedTabPages())
+        rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     m_preview->showFullMaterial();
     updateWindowTitle();
     saveOpenTabsSession();
@@ -4376,6 +4452,7 @@ void MainWindow::closeTab(int index)
     if (!closedPath.isEmpty()) QFile::remove(autosaveFileName(closedPath));
 
     if (m_tabs.size() == 1) {
+        disposeTabPages(m_tabs[0]);
         hideLegacyBgsmView();
         m_document.reset();
         m_tabs[0] = OpenTab{m_document, QStringLiteral("Primary UV Textures")};
@@ -4390,6 +4467,9 @@ void MainWindow::closeTab(int index)
     }
 
     syncActiveTabToList();
+    if (index != m_activeTab) {
+        disposeTabPages(m_tabs[index]);
+    }
     m_tabs.removeAt(index);
     if (index < m_activeTab) {
         --m_activeTab;
@@ -4413,7 +4493,8 @@ void MainWindow::closeTab(int index)
         m_undoStack->setClean();
     }
     m_document.setModified(wasModified);
-    rebuildWorkspace(m_tabs[m_activeTab].currentPage);
+    if (!restoreCachedTabPages())
+        rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     m_preview->showFullMaterial();
     updateWindowTitle();
     saveOpenTabsSession();
@@ -4422,6 +4503,7 @@ void MainWindow::closeTab(int index)
 void MainWindow::newDocument()
 {
     syncActiveTabToList();
+    stashActiveTabPages();
     hideLegacyBgsmView();
     Pbr::MaterialDocument fresh;
     m_tabs.push_back(OpenTab{fresh, QStringLiteral("Primary UV Textures")});
@@ -4497,6 +4579,7 @@ bool MainWindow::openFile(const QString& fileName)
         m_tabs[m_activeTab] = OpenTab{loaded, QStringLiteral("Primary UV Textures")};
     } else {
         syncActiveTabToList();
+        stashActiveTabPages();
         m_tabs.push_back(OpenTab{loaded, QStringLiteral("Primary UV Textures")});
         m_activeTab = int(m_tabs.size()) - 1;
         m_document = loaded;
@@ -4668,6 +4751,7 @@ bool MainWindow::openLegacyBgsmTab(const QString& pathSpec)
         }
     }
     syncActiveTabToList();
+    stashActiveTabPages();
     OpenTab tab;
     tab.isLegacyBgsm = true;
     tab.legacyPath = pathSpec;

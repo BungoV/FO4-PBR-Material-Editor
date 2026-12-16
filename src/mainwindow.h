@@ -171,7 +171,12 @@ private:
         QString currentPage = QStringLiteral("Primary UV Textures");
         bool isLegacyBgsm = false;
         QString legacyPath;
+        QMap<QString, QWidget*> cachedPageByName;
+        QMap<QString, std::function<QWidget*()>> cachedPageFactories;
     };
+    void stashActiveTabPages();
+    bool restoreCachedTabPages();
+    void disposeTabPages(OpenTab& tab);
     bool openLegacyBgsmTab(const QString& pathSpec);
     void showLegacyBgsmView(const QString& pathSpec);
     void hideLegacyBgsmView();
