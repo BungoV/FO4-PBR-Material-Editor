@@ -1365,17 +1365,23 @@ private:
         return b;
     }
 
-    static QToolButton* makePlusButton(const QString& tooltip, QWidget* parent)
+    static QToolButton* makePlusMinusButton(bool isPlus, const QString& tooltip, QWidget* parent)
     {
         auto* btn = new QToolButton(parent);
-        btn->setText(QStringLiteral("+"));
+        btn->setObjectName(QStringLiteral("NewTabButton"));
         btn->setToolTip(tooltip);
         btn->setFixedSize(26, 26);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setStyleSheet(QStringLiteral(
-            "QToolButton { background: #2c313a; color: #d8dee9; border: 1px solid #404652; border-radius: 4px; font-size: 15px; font-weight: 600; padding-bottom: 1px; }"
-            "QToolButton:hover { background: #365985; border-color: #4d7bb5; color: #ffffff; }"
-            "QToolButton:pressed { background: #2b476a; }"));
+        QPixmap pm(28, 28);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        QPainter pp(&pm);
+        pp.setRenderHint(QPainter::Antialiasing, true);
+        pp.setPen(QPen(QColor(0xd8, 0xdc, 0xe4), 1.7, Qt::SolidLine, Qt::RoundCap));
+        if (isPlus)
+            pp.drawLine(QPointF(7.0, 2.5), QPointF(7.0, 11.5));
+        pp.drawLine(QPointF(2.5, 7.0), QPointF(11.5, 7.0));
+        btn->setIcon(QIcon(pm));
+        btn->setIconSize(QSize(14, 14));
         return btn;
     }
 
@@ -1438,7 +1444,7 @@ private:
                 hdr->addWidget(paramLbl);
                 hdr->addStretch(1);
 
-                auto* addVarBtn = makePlusButton(tr("Add another source-format model variant for %1").arg(info.title), card);
+                auto* addVarBtn = makePlusMinusButton(true, tr("Add another source-format model variant for %1").arg(info.title), card);
                 connect(addVarBtn, &QToolButton::clicked, this, [this, p = info.paramName] {
                     auto& list = m_assigned[p];
                     QString nextFmt = QStringLiteral("Any");
@@ -1481,11 +1487,7 @@ private:
                         if (!picked.isEmpty()) modelEdit->setText(QDir::toNativeSeparators(picked));
                     });
 
-                    auto* rmBtn = new QToolButton(card);
-                    rmBtn->setText(QStringLiteral("×"));
-                    rmBtn->setToolTip(tr("Remove this model mapping"));
-                    rmBtn->setFixedSize(26, 26);
-                    rmBtn->setCursor(Qt::PointingHandCursor);
+                    auto* rmBtn = makePlusMinusButton(false, tr("Remove this model mapping"), card);
                     connect(rmBtn, &QToolButton::clicked, this, [this, p = info.paramName, idx] {
                         if (idx < m_assigned[p].size()) m_assigned[p].removeAt(idx);
                         if (m_assigned[p].isEmpty()) m_assigned.remove(p);
@@ -1524,7 +1526,7 @@ private:
             rl->addWidget(paramLbl);
             rl->addStretch(1);
 
-            auto* addBtn = makePlusButton(tr("Assign an AI upscaler model to %1").arg(info.title), rowCard);
+            auto* addBtn = makePlusMinusButton(true, tr("Assign an AI upscaler model to %1").arg(info.title), rowCard);
             connect(addBtn, &QToolButton::clicked, this, [this, p = info.paramName] {
                 const QString defFmt = (p == QLatin1String("geometry_normal") || p == QLatin1String("detail_normal") || p == QLatin1String("geometry_coat_normal"))
                     ? QStringLiteral("Uncompressed")

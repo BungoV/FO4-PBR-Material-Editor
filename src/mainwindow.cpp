@@ -2757,11 +2757,6 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     nav->setFixedWidth(185);
     nav->setSpacing(2);
     nav->setFocusPolicy(Qt::NoFocus);
-    nav->setStyleSheet(QStringLiteral(
-        "QListWidget { background: #23262c; border: 1px solid #353941; border-radius: 4px; padding: 4px; outline: none; }"
-        "QListWidget::item { padding: 8px 10px; border-radius: 4px; color: #c8ccd4; }"
-        "QListWidget::item:hover { background: #2d3139; }"
-        "QListWidget::item:selected { background: #365985; color: #ffffff; font-weight: 600; }"));
     nav->addItem(tr("General"));
     nav->addItem(tr("Sources && Paths").replace(QStringLiteral("&&"), QStringLiteral("&")));
     nav->addItem(tr("Preview && Cubemaps").replace(QStringLiteral("&&"), QStringLiteral("&")));
