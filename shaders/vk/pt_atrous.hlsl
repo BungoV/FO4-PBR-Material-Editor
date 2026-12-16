@@ -141,13 +141,23 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
 
     if (pc.mode == 3u) {
         // Direct HDR tonemap (used after external AI denoisers such as NVIDIA OptiX)
+        float4 rawAccum = uRawAccumTex.Load(int3(p, 0));
+        if (rawAccum.a < 0.01) {
+            uDstImg[p] = float4(rawAccum.rgb, 1.0);
+            return;
+        }
         float3 hdr = uBeautyIn.Load(int3(p, 0)).rgb;
         uDstImg[p] = float4(tonemap(hdr, pc.exposure, pc.tonemapOp), 1.0);
         return;
     }
 
     // Pass 2: Remodulate albedo, blend with raw accumulated HDR, and tonemap to RGBA8 output
-    float3 rawHdr = uRawAccumTex.Load(int3(p, 0)).rgb;
+    float4 rawAccum = uRawAccumTex.Load(int3(p, 0));
+    if (rawAccum.a < 0.01) {
+        uDstImg[p] = float4(rawAccum.rgb, 1.0);
+        return;
+    }
+    float3 rawHdr = rawAccum.rgb;
     float3 finalHdr = rawHdr;
     if (isSurface) {
         float3 safeAlb = max(alb.rgb, float3(0.03, 0.03, 0.03));

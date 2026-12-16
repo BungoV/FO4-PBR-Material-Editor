@@ -2878,6 +2878,7 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
                 up.imageExtent = {m_rtWidth, m_rtHeight, 1};
                 vkCmdCopyBufferToImage(cmd, srcHdrBuf, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &up);
                 VkContext::transitionImageLayout(cmd, m_ptDenoiseB.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+                VkContext::transitionImageLayout(cmd, m_ptAccum.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
                 VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
 
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipeline);
@@ -2885,6 +2886,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_ptAtrousPipelineLayout, 0, 1, &m_ptAtrousDescSets[4], 0, nullptr);
                 vkCmdPushConstants(cmd, m_ptAtrousPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc), &apc);
                 vkCmdDispatch(cmd, gx, gy, 1);
+
+                VkContext::transitionImageLayout(cmd, m_ptAccum.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
 
                 VkContext::transitionImageLayout(cmd, m_postOut.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
                 VkBufferImageCopy dn{};

@@ -347,6 +347,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     float4 firstNormalDepth = float4(0.0, 0.0, 0.0, 0.0);
     bool recordedFirst = false;
     bool prevSssTransmit = false;
+    bool isDisplayBg = false;
     float3x3 nMat = (float3x3)uModel;
     uint bounces = max(pc.maxBounces, 1u);
 
@@ -385,13 +386,40 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         }
 
         if (!hitMesh && !hitGround) {
-            if (bounce == 0u && pc.backgroundMode == 5u) {
-                radiance += throughput * float3(0.0185, 0.022, 0.030);
-            } else if (bounce == 0u && pc.backgroundMode == 1u) {
-                float t = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-                radiance += throughput * lerp(float3(0.03, 0.033, 0.038), float3(0.09, 0.10, 0.12), t);
-            } else if (bounce == 0u && pc.backgroundMode == 2u) {
-                radiance += throughput * float3(0.18, 0.18, 0.18);
+            if (bounce == 0u && pc.backgroundMode >= 1u && pc.backgroundMode <= 5u) {
+                isDisplayBg = true;
+                float2 uvC = (float2(id.xy) + 0.5) / float2(pc.width, pc.height);
+                float2 ndcC = float2(uvC.x * 2.0 - 1.0, 1.0 - uvC.y * 2.0);
+                float3 bgCol = float3(0.145, 0.145, 0.148);
+                if (pc.backgroundMode == 5u) {
+                    // UV-aligned power-of-two subdividing checkerboard for 2D view (matches background.hlsl)
+                    float4 wp   = mul(pc.uInvViewProj, float4(ndcC, 0.0, 1.0));
+                    float4 wpDx = mul(pc.uInvViewProj, float4(ndcC + float2(2.0 / float(pc.width), 0.0), 0.0, 1.0));
+                    float4 wpDy = mul(pc.uInvViewProj, float4(ndcC + float2(0.0, -2.0 / float(pc.height)), 0.0, 1.0));
+                    float2 uv0  = (wp.xy   / max(abs(wp.w),   1e-5)) * 0.5 + 0.5;
+                    float2 uvDx = (wpDx.xy / max(abs(wpDx.w), 1e-5)) * 0.5 + 0.5;
+                    float2 uvDy = (wpDy.xy / max(abs(wpDy.w), 1e-5)) * 0.5 + 0.5;
+                    float uvPerPx = max(length(uvDx - uv0), length(uvDy - uv0));
+                    float stepUv = exp2(floor(log2(max(uvPerPx * 16.0, 1e-6))));
+                    int2 cell = int2(floor(uv0 / stepUv));
+                    bool odd = ((cell.x + cell.y) & 1) != 0;
+                    bgCol = odd ? float3(38.0 / 255.0, 40.0 / 255.0, 44.0 / 255.0)
+                                : float3(31.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0);
+                } else if (pc.backgroundMode == 4u) {
+                    // Static screen-space symmetric 16x16 checkerboard for 3D Checkerboard background
+                    int2 cell = int2(floor((float2(id.xy) + 0.5 - float2(float(pc.width) * 0.5, float(pc.height) * 0.5)) / 16.0));
+                    bool odd = ((cell.x + cell.y) & 1) != 0;
+                    bgCol = odd ? float3(38.0 / 255.0, 40.0 / 255.0, 44.0 / 255.0)
+                                : float3(31.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0);
+                } else if (pc.backgroundMode == 3u) {
+                    float t = clamp(ndcC.y * 0.5 + 0.5, 0.0, 1.0);
+                    bgCol = lerp(float3(0.10, 0.10, 0.105), float3(0.24, 0.24, 0.25), t);
+                } else if (pc.backgroundMode == 2u) {
+                    bgCol = float3(0.055, 0.055, 0.057);
+                } else {
+                    bgCol = float3(0.145, 0.145, 0.148);
+                }
+                radiance += throughput * bgCol;
             } else {
                 float envLod = (bounce == 0u) ? 0.0 : (prevSssTransmit ? 1.5 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0)));
                 float3 envSample = sampleEnv(rd, envLod);
@@ -977,14 +1005,15 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     float4 accum;
     float4 outAlb;
     float4 outNrm;
+    float sampleCov = isDisplayBg ? 0.0 : 1.0;
     if (pc.sampleIndex == 0u) {
-        accum = float4(radiance, 1.0);
+        accum = float4(radiance, sampleCov);
         outAlb = firstAlbedo;
         outNrm = firstNormalDepth;
     } else {
         float4 prev = uAccumImg[id.xy];
         float w = 1.0 / float(pc.sampleIndex + 1u);
-        accum = lerp(prev, float4(radiance, 1.0), w);
+        accum = lerp(prev, float4(radiance, sampleCov), w);
         outAlb = lerp(uAlbedoImg[id.xy], firstAlbedo, w);
         outNrm = lerp(uNormalImg[id.xy], firstNormalDepth, w);
         float nLen = length(outNrm.xyz);
@@ -993,5 +1022,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     uAccumImg[id.xy] = accum;
     uAlbedoImg[id.xy] = outAlb;
     uNormalImg[id.xy] = outNrm;
-    uOutImg[id.xy] = float4(tonemap(accum.rgb, uCameraPos.w, int(uFlags1.w + 0.5)), 1.0);
+    uOutImg[id.xy] = (accum.a < 0.01)
+        ? float4(accum.rgb, 1.0)
+        : float4(tonemap(accum.rgb, uCameraPos.w, int(uFlags1.w + 0.5)), 1.0);
 }
