@@ -696,9 +696,10 @@ void OpenPbrInputCard::openLinkMenu()
     dlg.setWindowTitle(tr("Link %1 - From Compiled Material (.pbrm)").arg(m_spec.title));
     dlg.resize(520, 224);
     auto* lay = new QVBoxLayout(&dlg);
-    lay->setSpacing(6);
+    lay->setContentsMargins(9, 9, 9, 9);
+    lay->setSpacing(9);
     auto* form = new QFormLayout();
-    form->setHorizontalSpacing(6);
+    form->setHorizontalSpacing(9);
     form->setVerticalSpacing(6);
 
     auto* pbrmRow = new QHBoxLayout();

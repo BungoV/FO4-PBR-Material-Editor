@@ -1741,7 +1741,11 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             dlg.setWindowTitle(tr("Add Custom Texture Input"));
             dlg.resize(420, 150);
             auto* lay = new QVBoxLayout(&dlg);
+            lay->setContentsMargins(9, 9, 9, 9);
+            lay->setSpacing(9);
             auto* form = new QFormLayout();
+            form->setHorizontalSpacing(9);
+            form->setVerticalSpacing(6);
             auto* nameEdit = new QLineEdit(&dlg);
             nameEdit->setPlaceholderText(tr("e.g. burn_mask, camo_pattern, flow_map"));
             auto* typeCombo = new QComboBox(&dlg);

@@ -2401,6 +2401,9 @@ void MainWindow::buildWindow()
             dlg.setWindowTitle(tr("Copy Material as New"));
             dlg.resize(480, 140);
             auto* form = new QFormLayout(&dlg);
+            form->setContentsMargins(9, 9, 9, 9);
+            form->setHorizontalSpacing(9);
+            form->setVerticalSpacing(6);
             auto* nameEdit = new QLineEdit(defaultName, &dlg);
             nameEdit->selectAll();
             form->addRow(tr("New name"), nameEdit);
@@ -3255,6 +3258,8 @@ void MainWindow::showPathRepairTool()
     dialog.setWindowTitle(tr("Repair Texture Paths"));
     dialog.resize(860, 420);
     auto* outer = new QVBoxLayout(&dialog);
+    outer->setContentsMargins(9, 9, 9, 9);
+    outer->setSpacing(9);
     auto* intro = new QLabel(tr("%1 texture path(s) no longer resolve. Propose fixes by filename search or a prefix rewrite, then apply them as one undoable change.").arg(broken.size()), &dialog);
     intro->setWordWrap(true);
     outer->addWidget(intro);
@@ -6805,6 +6810,8 @@ void MainWindow::showCompileDialog()
     dialog.setWindowTitle(tr("Compile / Auto-Pack Material (PBRM v7)"));
     dialog.resize(760, 520);
     auto* outer = new QVBoxLayout(&dialog);
+    outer->setContentsMargins(9, 9, 9, 9);
+    outer->setSpacing(9);
 
     const bool isSourceFile = m_document.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
     TexturePacker::SourceCompileTarget target;

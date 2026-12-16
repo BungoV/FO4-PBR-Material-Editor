@@ -142,7 +142,7 @@ QPlainTextEdit, QTextEdit {
     color: #d8dce4;
     border: 1px solid #444850;
     border-radius: 3px;
-    padding: 4px 6px;
+    padding: 6px;
     selection-background-color: #3d78ae;
     selection-color: #ffffff;
 }
@@ -258,10 +258,10 @@ QListWidget { background: #2d2f33; border: none; outline: none; }
 QDialog QListWidget {
     background: #232529;
     border: 1px solid #444850;
-    border-radius: 4px;
-    padding: 3px;
+    border-radius: 3px;
+    padding: 6px;
 }
-QListWidget::item { min-height: 25px; padding-left: 7px; border-radius: 3px; border: 1px solid transparent; margin: 1px 0px; }
+QListWidget::item { min-height: 25px; padding-left: 6px; border-radius: 3px; border: 1px solid transparent; margin: 1px 0px; }
 QListWidget::item:hover:!selected { background: #32353b; color: #e4e7ec; }
 QListWidget::item:selected { background: #373a41; color: #f2f3f5; border: 1px solid #4a4e57; }
 QTreeView, QTreeWidget {
@@ -269,7 +269,7 @@ QTreeView, QTreeWidget {
     alternate-background-color: #2d3034;
     color: #e6e8eb;
     border: 1px solid #4d5056;
-    border-radius: 4px;
+    border-radius: 3px;
     padding: 6px;
     outline: none;
 }
