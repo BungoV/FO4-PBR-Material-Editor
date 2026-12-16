@@ -12,6 +12,9 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -19,8 +22,10 @@
 #include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -1058,12 +1063,105 @@ inline QImage reconstructNormalBlue(const QImage& img)
     return out;
 }
 
+struct UpscaleModelMapping {
+    QString paramName;
+    QString format;     // "Any", "Uncompressed", "BC7 / BC5", "BC1 / DXT1"
+    QString modelPath;
+};
+
+inline QString classifySourceFormat(const QString& sourceFormat)
+{
+    const QString fmt = sourceFormat.trimmed().toUpper();
+    if (fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1"))
+        return QStringLiteral("BC1 / DXT1");
+    if (fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI")))
+        return QStringLiteral("BC7 / BC5");
+    return QStringLiteral("Uncompressed");
+}
+
+inline QVector<UpscaleModelMapping> loadUpscaleMappings(const QSettings& st)
+{
+    QVector<UpscaleModelMapping> out;
+    if (st.contains(QStringLiteral("Upscaler/mappingsJson"))) {
+        const QByteArray raw = st.value(QStringLiteral("Upscaler/mappingsJson")).toString().toUtf8();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isArray()) {
+            for (const QJsonValue& v : doc.array()) {
+                const QJsonObject o = v.toObject();
+                const QString p = o.value(QStringLiteral("param")).toString().trimmed();
+                if (p.isEmpty()) continue;
+                UpscaleModelMapping m;
+                m.paramName = p;
+                m.format = o.value(QStringLiteral("format")).toString(QStringLiteral("Any")).trimmed();
+                if (m.format.isEmpty()) m.format = QStringLiteral("Any");
+                m.modelPath = o.value(QStringLiteral("model")).toString().trimmed();
+                out.append(m);
+            }
+            return out;
+        }
+    }
+    // Migrate legacy fixed-slot settings if any were previously saved
+    auto migrateKey = [&](const QString& key, const QString& param, const QString& fmt) {
+        const QString val = st.value(key).toString().trimmed();
+        if (!val.isEmpty())
+            out.append({param, fmt, val});
+    };
+    migrateKey(QStringLiteral("Upscaler/albedoModel"), QStringLiteral("base_color"), QStringLiteral("Any"));
+    migrateKey(QStringLiteral("Upscaler/normalModelRaw"), QStringLiteral("geometry_normal"), QStringLiteral("Uncompressed"));
+    migrateKey(QStringLiteral("Upscaler/normalModelBc7"), QStringLiteral("geometry_normal"), QStringLiteral("BC7 / BC5"));
+    migrateKey(QStringLiteral("Upscaler/normalModelBc1"), QStringLiteral("geometry_normal"), QStringLiteral("BC1 / DXT1"));
+    migrateKey(QStringLiteral("Upscaler/scalarModel"), QStringLiteral("specular_roughness"), QStringLiteral("Any"));
+    migrateKey(QStringLiteral("Upscaler/opacityModel"), QStringLiteral("geometry_opacity"), QStringLiteral("Any"));
+    return out;
+}
+
+inline void saveUpscaleMappings(QSettings& st, const QVector<UpscaleModelMapping>& mappings)
+{
+    QJsonArray arr;
+    for (const UpscaleModelMapping& m : mappings) {
+        if (m.paramName.trimmed().isEmpty()) continue;
+        arr.append(QJsonObject{
+            {QStringLiteral("param"), m.paramName.trimmed()},
+            {QStringLiteral("format"), m.format.trimmed().isEmpty() ? QStringLiteral("Any") : m.format.trimmed()},
+            {QStringLiteral("model"), m.modelPath.trimmed()}
+        });
+    }
+    st.setValue(QStringLiteral("Upscaler/mappingsJson"),
+                QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+}
+
+inline QString resolveUpscaleModel(const QSettings& st, const QString& paramName, const QString& sourceFormat)
+{
+    const QVector<UpscaleModelMapping> mappings = loadUpscaleMappings(st);
+    const QString fmtBucket = classifySourceFormat(sourceFormat);
+    // 1. Exact (paramName, sourceFormat) match
+    for (const UpscaleModelMapping& m : mappings) {
+        if (m.paramName == paramName && m.format == fmtBucket && !m.modelPath.isEmpty())
+            return m.modelPath;
+    }
+    // 2. Fallback to (paramName, Any)
+    for (const UpscaleModelMapping& m : mappings) {
+        if (m.paramName == paramName && m.format == QLatin1String("Any") && !m.modelPath.isEmpty())
+            return m.modelPath;
+    }
+    // 3. Fallback to any configured model for this exact paramName
+    for (const UpscaleModelMapping& m : mappings) {
+        if (m.paramName == paramName && !m.modelPath.isEmpty())
+            return m.modelPath;
+    }
+    return {};
+}
+
 class AiUpscalerConfigDialog final : public QDialog {
 public:
-    explicit AiUpscalerConfigDialog(QWidget* parent = nullptr) : QDialog(parent)
+    explicit AiUpscalerConfigDialog(const QVector<QPair<QString, QString>>& availableInputs,
+                                    const QString& ensureParam = {},
+                                    const QString& ensureFormat = {},
+                                    QWidget* parent = nullptr)
+        : QDialog(parent), m_availableInputs(availableInputs)
     {
         setWindowTitle(tr("Configure Per-Input AI Upscaler Models"));
-        resize(680, 400);
+        resize(820, 480);
         QSettings s;
 
         auto* lay = new QVBoxLayout(this);
@@ -1071,65 +1169,116 @@ public:
         lay->setSpacing(8);
 
         auto* intro = new QLabel(
-            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and per-input trained model weights. "
-               "Normal maps auto-select by source compression: "
-               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0\">4x-Normal-RG0</a> (uncompressed), "
-               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC7\">4x-Normal-RG0-BC7</a> (BC7/BC5), "
-               "<a href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC1\">4x-Normal-RG0-BC1</a> (BC1/DXT1). "
+            tr("Configure an external ESRGAN / Spandrel / chaiNNer / realesrgan-ncnn-vulkan CLI command and add per-input trained model mappings. "
+               "Recommended normal models: "
+               "<a style=\"color: #7ab8ff;\" href=\"https://openmodeldb.info/models/4x-Normal-RG0\">4x-Normal-RG0</a> (Uncompressed), "
+               "<a style=\"color: #7ab8ff;\" href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC7\">4x-Normal-RG0-BC7</a> (BC7/BC5), "
+               "<a style=\"color: #7ab8ff;\" href=\"https://openmodeldb.info/models/4x-Normal-RG0-BC1\">4x-Normal-RG0-BC1</a> (BC1/DXT1). "
                "Use placeholders <b>{input}</b>, <b>{output}</b>, and <b>{model}</b>."),
             this);
         intro->setWordWrap(true);
         intro->setOpenExternalLinks(true);
         lay->addWidget(intro);
 
-        auto* form = new QFormLayout();
-        form->setSpacing(6);
-
+        auto* cmdRow = new QHBoxLayout();
+        cmdRow->setSpacing(6);
+        auto* cmdLbl = new QLabel(tr("Command"), this);
         m_cmdEdit = new QLineEdit(s.value(QStringLiteral("Upscaler/command"),
             QStringLiteral("realesrgan-ncnn-vulkan.exe -i \"{input}\" -o \"{output}\" -m \"{model}\"")).toString(), this);
         m_cmdEdit->setPlaceholderText(tr("e.g. python upscale.py --model \"{model}\" --in \"{input}\" --out \"{output}\""));
-        form->addRow(tr("Command"), m_cmdEdit);
+        cmdRow->addWidget(cmdLbl);
+        cmdRow->addWidget(m_cmdEdit, 1);
+        lay->addLayout(cmdRow);
 
-        auto addModelRow = [&](const QString& label, const QString& key, QLineEdit*& edit) {
-            auto* rowW = new QWidget(this);
-            auto* row = new QHBoxLayout(rowW);
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(4);
-            edit = new QLineEdit(s.value(key).toString(), rowW);
-            edit->setPlaceholderText(tr("Path to trained .pth / .onnx / .safetensors / model file…"));
-            auto* btn = new QPushButton(tr("Browse…"), rowW);
-            connect(btn, &QPushButton::clicked, this, [this, edit] {
-                const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), edit->text().trimmed(),
-                    tr("Model Files (*.pth *.onnx *.safetensors *.param *.bin);;All Files (*.*)"));
-                if (!picked.isEmpty()) edit->setText(QDir::toNativeSeparators(picked));
-            });
-            row->addWidget(edit, 1);
-            row->addWidget(btn);
-            form->addRow(label, rowW);
-        };
-        addModelRow(tr("Base Color / Albedo"), QStringLiteral("Upscaler/albedoModel"), m_albedoEdit);
-        addModelRow(tr("Normal (Uncompressed)"), QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit);
-        addModelRow(tr("Normal (BC7 / BC5)"), QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit);
-        addModelRow(tr("Normal (BC1 / DXT1)"), QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit);
-        addModelRow(tr("Roughness / Scalar"), QStringLiteral("Upscaler/scalarModel"), m_scalarEdit);
-        addModelRow(tr("Opacity / Alpha Mask"), QStringLiteral("Upscaler/opacityModel"), m_opacityEdit);
+        auto* hdrRow = new QHBoxLayout();
+        hdrRow->setSpacing(6);
+        auto* mapTitle = new QLabel(tr("Input Channel -> Model Mappings"), this);
+        mapTitle->setObjectName(QStringLiteral("SectionTitle"));
+        hdrRow->addWidget(mapTitle, 1);
+        auto* addPresetBtn = new QPushButton(tr("+ 4x-Normal-RG0 Preset"), this);
+        addPresetBtn->setToolTip(tr("Add Uncompressed, BC7 / BC5, and BC1 / DXT1 rows for Geometry Normal."));
+        connect(addPresetBtn, &QPushButton::clicked, this, [this] {
+            for (const QString& fmt : {QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")}) {
+                if (!hasRow(QStringLiteral("geometry_normal"), fmt))
+                    addMappingRow({QStringLiteral("geometry_normal"), fmt, QString()});
+            }
+        });
+        auto* addBtn = new QPushButton(tr("+ Add Input Channel"), this);
+        connect(addBtn, &QPushButton::clicked, this, [this] {
+            QString nextParam;
+            for (const auto& inp : m_availableInputs) {
+                if (!hasRowForParam(inp.first)) { nextParam = inp.first; break; }
+            }
+            if (nextParam.isEmpty() && !m_availableInputs.isEmpty())
+                nextParam = m_availableInputs.first().first;
+            addMappingRow({nextParam, QStringLiteral("Any"), QString()});
+        });
+        hdrRow->addWidget(addPresetBtn);
+        hdrRow->addWidget(addBtn);
+        lay->addLayout(hdrRow);
 
-        m_reconstructZ = new QCheckBox(tr("Reconstruct & normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
+        auto* colHdr = new QHBoxLayout();
+        colHdr->setContentsMargins(6, 0, 20, 0);
+        colHdr->setSpacing(6);
+        auto* hIn = new QLabel(tr("Input Channel"), this);
+        hIn->setObjectName(QStringLiteral("Muted"));
+        hIn->setFixedWidth(220);
+        auto* hFmt = new QLabel(tr("Source Format"), this);
+        hFmt->setObjectName(QStringLiteral("Muted"));
+        hFmt->setFixedWidth(125);
+        auto* hMod = new QLabel(tr("Trained Model File"), this);
+        hMod->setObjectName(QStringLiteral("Muted"));
+        colHdr->addWidget(hIn);
+        colHdr->addWidget(hFmt);
+        colHdr->addWidget(hMod, 1);
+        lay->addLayout(colHdr);
+
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::StyledPanel);
+        m_rowsHost = new QWidget(scroll);
+        m_rowsLay = new QVBoxLayout(m_rowsHost);
+        m_rowsLay->setContentsMargins(6, 6, 6, 6);
+        m_rowsLay->setSpacing(6);
+        m_rowsLay->addStretch(1);
+        scroll->setWidget(m_rowsHost);
+        lay->addWidget(scroll, 1);
+
+        m_emptyLabel = new QLabel(tr("No input channels mapped yet. Click \"+ Add Input Channel\" to assign a trained upscale model to any OpenPBR input."), m_rowsHost);
+        m_emptyLabel->setObjectName(QStringLiteral("Muted"));
+        m_emptyLabel->setWordWrap(true);
+        m_emptyLabel->setAlignment(Qt::AlignCenter);
+        m_rowsLay->insertWidget(0, m_emptyLabel);
+
+        const QVector<UpscaleModelMapping> saved = loadUpscaleMappings(s);
+        for (const UpscaleModelMapping& m : saved)
+            addMappingRow(m);
+        if (!ensureParam.isEmpty()) {
+            const QString wantFmt = ensureFormat.isEmpty() ? QStringLiteral("Any") : ensureFormat;
+            if (!hasRow(ensureParam, wantFmt) && !hasRow(ensureParam, QStringLiteral("Any")))
+                addMappingRow({ensureParam, wantFmt, QString()});
+        }
+        updateEmptyState();
+
+        m_reconstructZ = new QCheckBox(tr("Reconstruct && normalize Blue (Z) channel after normal-map upscale (for RG0 models)"), this);
         m_reconstructZ->setChecked(s.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool());
-        form->addRow(QString(), m_reconstructZ);
-        lay->addLayout(form);
+        lay->addWidget(m_reconstructZ);
 
         auto* btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
         connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(btns, &QDialogButtonBox::accepted, this, [this] {
             QSettings st;
             st.setValue(QStringLiteral("Upscaler/command"), m_cmdEdit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/albedoModel"), m_albedoEdit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/normalModelRaw"), m_normalRawEdit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/normalModelBc7"), m_normalBc7Edit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/normalModelBc1"), m_normalBc1Edit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/scalarModel"), m_scalarEdit->text().trimmed());
-            st.setValue(QStringLiteral("Upscaler/opacityModel"), m_opacityEdit->text().trimmed());
+            QVector<UpscaleModelMapping> out;
+            out.reserve(m_rows.size());
+            for (const RowWidgets& r : m_rows) {
+                out.append({
+                    r.paramCombo->currentData().toString(),
+                    r.formatCombo->currentText(),
+                    r.modelEdit->text().trimmed()
+                });
+            }
+            saveUpscaleMappings(st, out);
             st.setValue(QStringLiteral("Upscaler/reconstructNormalZ"), m_reconstructZ->isChecked());
             accept();
         });
@@ -1137,13 +1286,108 @@ public:
     }
 
 private:
+    struct RowWidgets {
+        QWidget* container = nullptr;
+        QComboBox* paramCombo = nullptr;
+        QComboBox* formatCombo = nullptr;
+        QLineEdit* modelEdit = nullptr;
+    };
+
+    bool hasRow(const QString& param, const QString& fmt) const
+    {
+        for (const RowWidgets& r : m_rows) {
+            if (r.paramCombo->currentData().toString() == param && r.formatCombo->currentText() == fmt)
+                return true;
+        }
+        return false;
+    }
+
+    bool hasRowForParam(const QString& param) const
+    {
+        for (const RowWidgets& r : m_rows) {
+            if (r.paramCombo->currentData().toString() == param)
+                return true;
+        }
+        return false;
+    }
+
+    void updateEmptyState()
+    {
+        if (m_emptyLabel) m_emptyLabel->setVisible(m_rows.isEmpty());
+    }
+
+    void addMappingRow(const UpscaleModelMapping& init)
+    {
+        auto* rowW = new QWidget(m_rowsHost);
+        auto* hl = new QHBoxLayout(rowW);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(6);
+
+        auto* paramCombo = new QComboBox(rowW);
+        paramCombo->setFixedWidth(220);
+        bool foundParam = false;
+        for (const auto& inp : m_availableInputs) {
+            paramCombo->addItem(QStringLiteral("%1 (%2)").arg(inp.second, inp.first), inp.first);
+            if (inp.first == init.paramName) foundParam = true;
+        }
+        if (!init.paramName.isEmpty() && !foundParam)
+            paramCombo->addItem(init.paramName, init.paramName);
+        if (!init.paramName.isEmpty()) {
+            const int idx = paramCombo->findData(init.paramName);
+            if (idx >= 0) paramCombo->setCurrentIndex(idx);
+        }
+
+        auto* fmtCombo = new QComboBox(rowW);
+        fmtCombo->setFixedWidth(125);
+        fmtCombo->addItems({QStringLiteral("Any"), QStringLiteral("Uncompressed"), QStringLiteral("BC7 / BC5"), QStringLiteral("BC1 / DXT1")});
+        const int fIdx = fmtCombo->findText(init.format);
+        fmtCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 0);
+
+        auto* modelEdit = new QLineEdit(init.modelPath, rowW);
+        modelEdit->setPlaceholderText(tr("Path to trained .pth / .onnx / .safetensors / model file…"));
+
+        auto* browseBtn = new QPushButton(tr("Browse…"), rowW);
+        connect(browseBtn, &QPushButton::clicked, this, [this, modelEdit] {
+            const QString picked = QFileDialog::getOpenFileName(this, tr("Select Upscale Model"), modelEdit->text().trimmed(),
+                tr("Model Files (*.pth *.onnx *.safetensors *.param *.bin);;All Files (*.*)"));
+            if (!picked.isEmpty()) modelEdit->setText(QDir::toNativeSeparators(picked));
+        });
+
+        auto* removeBtn = new QToolButton(rowW);
+        removeBtn->setText(QStringLiteral("×"));
+        removeBtn->setToolTip(tr("Remove this input mapping"));
+        removeBtn->setFixedSize(26, 26);
+
+        hl->addWidget(paramCombo);
+        hl->addWidget(fmtCombo);
+        hl->addWidget(modelEdit, 1);
+        hl->addWidget(browseBtn);
+        hl->addWidget(removeBtn);
+
+        const int insertIdx = std::max(0, m_rowsLay->count() - 1);
+        m_rowsLay->insertWidget(insertIdx, rowW);
+        m_rows.append({rowW, paramCombo, fmtCombo, modelEdit});
+        updateEmptyState();
+
+        connect(removeBtn, &QToolButton::clicked, this, [this, rowW] {
+            for (int i = 0; i < m_rows.size(); ++i) {
+                if (m_rows[i].container == rowW) {
+                    m_rows.removeAt(i);
+                    break;
+                }
+            }
+            m_rowsLay->removeWidget(rowW);
+            rowW->deleteLater();
+            updateEmptyState();
+        });
+    }
+
+    QVector<QPair<QString, QString>> m_availableInputs;
     QLineEdit* m_cmdEdit = nullptr;
-    QLineEdit* m_albedoEdit = nullptr;
-    QLineEdit* m_normalRawEdit = nullptr;
-    QLineEdit* m_normalBc7Edit = nullptr;
-    QLineEdit* m_normalBc1Edit = nullptr;
-    QLineEdit* m_scalarEdit = nullptr;
-    QLineEdit* m_opacityEdit = nullptr;
+    QWidget* m_rowsHost = nullptr;
+    QVBoxLayout* m_rowsLay = nullptr;
+    QLabel* m_emptyLabel = nullptr;
+    QVector<RowWidgets> m_rows;
     QCheckBox* m_reconstructZ = nullptr;
 };
 

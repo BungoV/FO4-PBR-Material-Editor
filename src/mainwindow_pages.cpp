@@ -1380,7 +1380,11 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 m_preview->inspectTexture(spec.title, path, chs, spec.badgeColor);
             });
             connect(card, &OpenPbrInputCard::fillMatchingRequested, this, fillMatchingMaps);
-            connect(card, &OpenPbrInputCard::toolsRequested, this, [this, uvSet, sk, spec, pageTitle](const QString& slotKey, const QString& paramName, const QPoint& globalPos) {
+            connect(card, &OpenPbrInputCard::toolsRequested, this, [this, uvSet, sk, spec, pageTitle, allSpecs](const QString& slotKey, const QString& paramName, const QPoint& globalPos) {
+                QVector<QPair<QString, QString>> allInputChoices;
+                allInputChoices.reserve(allSpecs.size());
+                for (const OpenPbrInputSpec& sp : allSpecs)
+                    allInputChoices.append({sp.paramName, sp.title});
                 QMenu menu(this);
                 const Pbr::TextureSlotState curSlot = m_document.textureSlot(uvSet, slotKey);
                 const QString curTexPath = !spec.swapKey.isEmpty()
@@ -1528,32 +1532,17 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     const QString resolved = TextureImage::resolvePath(curTexPath, m_textureRoot);
                     const QString absSrc = resolved.isEmpty() ? curTexPath : resolved;
                     const TextureImage::Diagnostics diag = TextureImage::inspect(absSrc, m_textureRoot);
-                    auto pickModel = [&](const QSettings& st) -> QString {
-                        if (spec.isNormal) {
-                            const QString raw = st.value(QStringLiteral("Upscaler/normalModelRaw")).toString().trimmed();
-                            const QString bc7 = st.value(QStringLiteral("Upscaler/normalModelBc7")).toString().trimmed();
-                            const QString bc1 = st.value(QStringLiteral("Upscaler/normalModelBc1")).toString().trimmed();
-                            const QString fmt = diag.format.toUpper();
-                            if ((fmt == QLatin1String("BC1") || fmt == QLatin1String("DXT1")) && !bc1.isEmpty()) return bc1;
-                            if ((fmt.startsWith(QLatin1String("BC")) || fmt.startsWith(QLatin1String("DXT")) || fmt.startsWith(QLatin1String("ATI"))) && !bc7.isEmpty()) return bc7;
-                            if (!raw.isEmpty()) return raw;
-                            if (!bc7.isEmpty()) return bc7;
-                            return bc1;
-                        }
-                        if (paramName == QLatin1String("geometry_opacity"))
-                            return st.value(QStringLiteral("Upscaler/opacityModel")).toString().trimmed();
-                        if (spec.isColor)
-                            return st.value(QStringLiteral("Upscaler/albedoModel")).toString().trimmed();
-                        return st.value(QStringLiteral("Upscaler/scalarModel")).toString().trimmed();
-                    };
                     QSettings st;
                     QString cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
-                    QString model = pickModel(st);
+                    QString model = NormalToAo::resolveUpscaleModel(st, paramName, diag.format);
                     if (cmd.isEmpty() || model.isEmpty()) {
-                        NormalToAo::AiUpscalerConfigDialog cfg(this);
+                        const QString fmtHint = spec.isNormal
+                            ? NormalToAo::classifySourceFormat(diag.format)
+                            : QStringLiteral("Any");
+                        NormalToAo::AiUpscalerConfigDialog cfg(allInputChoices, paramName, fmtHint, this);
                         if (cfg.exec() != QDialog::Accepted) return;
                         cmd = st.value(QStringLiteral("Upscaler/command")).toString().trimmed();
-                        model = pickModel(st);
+                        model = NormalToAo::resolveUpscaleModel(st, paramName, diag.format);
                         if (cmd.isEmpty() || model.isEmpty()) return;
                     }
                     const QFileInfo fi(absSrc);
@@ -1626,8 +1615,8 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 }
 
                 menu.addSeparator();
-                menu.addAction(tr("Configure AI Upscaler (4x-Normal-RG0 / BC7 / BC1)…"), this, [this] {
-                    NormalToAo::AiUpscalerConfigDialog cfg(this);
+                menu.addAction(tr("Configure AI Upscaler Models…"), this, [this, allInputChoices] {
+                    NormalToAo::AiUpscalerConfigDialog cfg(allInputChoices, {}, {}, this);
                     cfg.exec();
                 });
 
