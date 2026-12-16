@@ -2730,7 +2730,7 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     nav->setFocusPolicy(Qt::NoFocus);
     nav->addItem(tr("General"));
     nav->addItem(tr("Sources && Paths").replace(QStringLiteral("&&"), QStringLiteral("&")));
-    nav->addItem(tr("Preview && Cubemaps").replace(QStringLiteral("&&"), QStringLiteral("&")));
+    nav->addItem(tr("Preview Environments"));
     nav->addItem(tr("AI Upscaler"));
     bodyRow->addWidget(nav);
 
@@ -2741,6 +2741,7 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     QSettings appSettings;
     QSettings envSettings(PreviewEnvironmentSettings::filePath(), QSettings::IniFormat);
     PreviewEnvironmentSettings::migrateLegacy(envSettings);
+    PreviewEnvironmentSettings::seedBundledEnvironments(envSettings);
 
     // ── Page 0: General & Interface ──────────────────────────────────────────
     auto* genPage = new QWidget(stack);
@@ -2977,13 +2978,13 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     });
     stack->addWidget(srcPage);
 
-    // ── Page 2: Preview & Cubemaps ───────────────────────────────────────────
+    // ── Page 2: Preview Environments (EXR / HDRI / Cubemaps) ────────────────
     auto* envPage = new QWidget(stack);
     auto* envLay = new QVBoxLayout(envPage);
     envLay->setContentsMargins(6, 2, 6, 2);
     envLay->setSpacing(8);
 
-    auto* envIntro = new QLabel(tr("Preview cubemaps are editor preferences only. They are never serialized into a material."), envPage);
+    auto* envIntro = new QLabel(tr("Preview environments (.exr, .hdr HDRIs and .dds cubemaps) are editor preferences only. They are never serialized into a material."), envPage);
     envIntro->setWordWrap(true);
     envLay->addWidget(envIntro);
 
@@ -2993,15 +2994,32 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     defaultLayout->setContentsMargins(0, 0, 0, 0);
     defaultLayout->setSpacing(6);
     const QString initialDefCube = envSettings.value(QStringLiteral("PreviewCubemaps/defaultPath"),
-        QStringLiteral("Shared/Cubemaps/mipblur_DefaultOutside1.dds")).toString();
-    auto* defaultPath = new QLineEdit(initialDefCube, defaultRow);
+        PreviewEnvironmentSettings::defaultEnvironmentPath()).toString();
+    auto* defaultPath = new QLineEdit(QDir::toNativeSeparators(initialDefCube), defaultRow);
+    defaultPath->setPlaceholderText(tr("Path to default .exr, .hdr, or .dds environment…"));
     auto* browseDefault = new QPushButton(tr("Browse…"), defaultRow);
     defaultLayout->addWidget(defaultPath, 1);
     defaultLayout->addWidget(browseDefault);
-    envForm->addRow(tr("Default preview cubemap"), defaultRow);
+    envForm->addRow(tr("Default environment"), defaultRow);
     envLay->addLayout(envForm);
 
-    auto* customLabel = new QLabel(tr("Custom preview cubemaps"), envPage);
+    auto* envFoldersLabel = new QLabel(tr("Environment folders (auto-scans .exr, .hdr, .dds)"), envPage);
+    envFoldersLabel->setObjectName(QStringLiteral("SectionTitle"));
+    envLay->addWidget(envFoldersLabel);
+    auto* envFoldersList = new QListWidget(envPage);
+    const QStringList initialEnvFolders = envSettings.value(QStringLiteral("PreviewCubemaps/folders")).toStringList();
+    for (const QString& f : initialEnvFolders)
+        envFoldersList->addItem(QDir::toNativeSeparators(f));
+    envLay->addWidget(envFoldersList, 1);
+    auto* envFolderButtons = new QHBoxLayout();
+    auto* addEnvFolder = new QPushButton(tr("Add Folder…"), envPage);
+    auto* removeEnvFolder = new QPushButton(tr("Remove"), envPage);
+    envFolderButtons->addWidget(addEnvFolder);
+    envFolderButtons->addWidget(removeEnvFolder);
+    envFolderButtons->addStretch();
+    envLay->addLayout(envFolderButtons);
+
+    auto* customLabel = new QLabel(tr("Environments (.exr / .hdr / .dds)"), envPage);
     customLabel->setObjectName(QStringLiteral("SectionTitle"));
     envLay->addWidget(customLabel);
     auto* customList = new QListWidget(envPage);
@@ -3014,31 +3032,61 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     }
     envLay->addWidget(customList, 1);
     auto* customButtons = new QHBoxLayout();
-    auto* addCube = new QPushButton(tr("Add…"), envPage);
+    auto* addCube = new QPushButton(tr("Add File…"), envPage);
     auto* removeCube = new QPushButton(tr("Remove"), envPage);
+    auto* restoreBundled = new QPushButton(tr("Restore Bundled"), envPage);
+    restoreBundled->setToolTip(tr("Re-add any shipped environments from the bundled environments folder."));
     customButtons->addWidget(addCube);
     customButtons->addWidget(removeCube);
+    customButtons->addWidget(restoreBundled);
     customButtons->addStretch();
     envLay->addLayout(customButtons);
 
     connect(browseDefault, &QPushButton::clicked, &dialog, [&] {
-        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Select default preview cubemap"), defaultPath->text(),
-            tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
+        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Select default preview environment"), defaultPath->text(),
+            tr("Preview environments (*.exr *.hdr *.dds);;OpenEXR (*.exr);;Radiance HDR (*.hdr);;DDS cubemap (*.dds);;All files (*.*)"));
         if (!path.isEmpty()) defaultPath->setText(QDir::toNativeSeparators(path));
     });
+    connect(addEnvFolder, &QPushButton::clicked, &dialog, [&] {
+        const QString dir = QFileDialog::getExistingDirectory(&dialog, tr("Select folder containing .exr / .hdr / .dds environments"), m_recentDirectory);
+        if (dir.isEmpty()) return;
+        const QString native = QDir::toNativeSeparators(dir);
+        if (envFoldersList->findItems(native, Qt::MatchFixedString).isEmpty())
+            envFoldersList->addItem(native);
+    });
+    connect(removeEnvFolder, &QPushButton::clicked, &dialog, [envFoldersList] { delete envFoldersList->takeItem(envFoldersList->currentRow()); });
     connect(addCube, &QPushButton::clicked, &dialog, [&] {
-        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Add preview cubemap"), {},
-            tr("Preview environments (*.dds *.exr *.hdr *.png *.jpg);;OpenEXR environment (*.exr);;DDS cubemap (*.dds);;All files (*.*)"));
+        const QString path = QFileDialog::getOpenFileName(&dialog, tr("Add preview environment"), {},
+            tr("Preview environments (*.exr *.hdr *.dds);;OpenEXR (*.exr);;Radiance HDR (*.hdr);;DDS cubemap (*.dds);;All files (*.*)"));
         if (path.isEmpty()) return;
         bool ok = false;
         const QString suggested = QFileInfo(path).completeBaseName();
-        const QString name = QInputDialog::getText(&dialog, tr("Cubemap name"), tr("Name"), QLineEdit::Normal, suggested, &ok).trimmed();
+        const QString name = QInputDialog::getText(&dialog, tr("Environment name"), tr("Name"), QLineEdit::Normal, suggested, &ok).trimmed();
         if (!ok || name.isEmpty()) return;
         auto* item = new QListWidgetItem(QStringLiteral("%1 - %2").arg(name, QDir::toNativeSeparators(path)), customList);
         item->setData(Qt::UserRole, name);
         item->setData(Qt::UserRole + 1, QDir::toNativeSeparators(path));
     });
     connect(removeCube, &QPushButton::clicked, &dialog, [customList] { delete customList->takeItem(customList->currentRow()); });
+    connect(restoreBundled, &QPushButton::clicked, &dialog, [customList] {
+        const QString bundledDefault = PreviewEnvironmentSettings::defaultEnvironmentPath();
+        if (!QFile::exists(bundledDefault)) return;
+        QSet<QString> seen;
+        for (int i = 0; i < customList->count(); ++i)
+            seen.insert(QDir::cleanPath(QDir::fromNativeSeparators(customList->item(i)->data(Qt::UserRole + 1).toString())).toLower());
+        const QDir envDir(QFileInfo(bundledDefault).absolutePath());
+        const QStringList bundled = envDir.entryList({QStringLiteral("*.exr"), QStringLiteral("*.hdr"), QStringLiteral("*.dds")}, QDir::Files, QDir::Name);
+        for (const QString& f : bundled) {
+            const QString full = QDir::cleanPath(envDir.filePath(f));
+            if (seen.contains(full.toLower())) continue;
+            seen.insert(full.toLower());
+            const QString name = PreviewEnvironmentSettings::cleanEnvironmentLabel(full);
+            const QString native = QDir::toNativeSeparators(full);
+            auto* item = new QListWidgetItem(QStringLiteral("%1 - %2").arg(name, native), customList);
+            item->setData(Qt::UserRole, name);
+            item->setData(Qt::UserRole + 1, native);
+        }
+    });
     stack->addWidget(envPage);
 
     // ── Page 3: AI Upscaler ──────────────────────────────────────────────────
@@ -3112,15 +3160,20 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
         rebuildWorkspace(m_currentPage);
     }
 
-    // ── Save Page 2: Preview & Cubemaps ──────────────────────────────────────
+    // ── Save Page 2: Preview Environments ────────────────────────────────────
+    const QStringList savedEnvFolders = listValues(envFoldersList);
     QStringList savedCubeNames, savedCubePaths;
     for (int i = 0; i < customList->count(); ++i) {
         savedCubeNames.append(customList->item(i)->data(Qt::UserRole).toString());
         savedCubePaths.append(customList->item(i)->data(Qt::UserRole + 1).toString());
     }
     const QString newDefCube = defaultPath->text().trimmed();
-    const bool envChanged = (newDefCube != initialDefCube) || (savedCubeNames != initialCubeNames) || (savedCubePaths != initialCubePaths);
+    const bool envChanged = (newDefCube != QDir::toNativeSeparators(initialDefCube))
+        || (savedEnvFolders != initialEnvFolders)
+        || (savedCubeNames != initialCubeNames)
+        || (savedCubePaths != initialCubePaths);
     envSettings.setValue(QStringLiteral("PreviewCubemaps/defaultPath"), newDefCube);
+    envSettings.setValue(QStringLiteral("PreviewCubemaps/folders"), savedEnvFolders);
     envSettings.setValue(QStringLiteral("PreviewCubemaps/names"), savedCubeNames);
     envSettings.setValue(QStringLiteral("PreviewCubemaps/paths"), savedCubePaths);
     if (envChanged)

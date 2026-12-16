@@ -15,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QDoubleSpinBox>
@@ -7365,7 +7366,9 @@ void MaterialPreviewWidget::writePreviewSettingsNow() const
 
 void MaterialPreviewWidget::reloadPreviewCubemaps()
 {
-    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);PreviewEnvironmentSettings::migrateLegacy(s);
+    QSettings s(PreviewEnvironmentSettings::filePath(),QSettings::IniFormat);
+    PreviewEnvironmentSettings::migrateLegacy(s);
+    PreviewEnvironmentSettings::seedBundledEnvironments(s);
     const QString bundledDefault=PreviewEnvironmentSettings::defaultEnvironmentPath();
     QString defaultPath=s.value(QStringLiteral("PreviewCubemaps/defaultPath"),bundledDefault).toString();
     if((defaultPath.compare(QLatin1String("Shared/Cubemaps/mipblur_DefaultOutside1.dds"),Qt::CaseInsensitive)==0
@@ -7375,55 +7378,32 @@ void MaterialPreviewWidget::reloadPreviewCubemaps()
     QString active=s.value(QStringLiteral("PreviewCubemaps/activePath"),defaultPath).toString();
     if(QFileInfo(active).isAbsolute() && !QFile::exists(active))
         active=defaultPath;
-    const QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();const QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
-    auto cleanEnvLabel = [](const QString& filePath) {
-        QString label = QFileInfo(filePath).completeBaseName();
-        label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]_HDR$")));
-        label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]$")));
-        static const QHash<QString, QString> kFriendlyNames{
-            {QStringLiteral("lago_disola"),          QStringLiteral("Alpine Lake")},
-            {QStringLiteral("aarfontein_sunrise"),   QStringLiteral("Sunrise")},
-            {QStringLiteral("valley_of_desolation"), QStringLiteral("Clear Desert")},
-            {QStringLiteral("waterkloof_farm"),      QStringLiteral("Countryside")},
-            {QStringLiteral("herkulessaulen"),       QStringLiteral("Forest")},
-            {QStringLiteral("poolbeg"),              QStringLiteral("Coast")},
-            {QStringLiteral("abandoned_garage"),     QStringLiteral("Garage")},
-            {QStringLiteral("ferndale_studio_01"),   QStringLiteral("Studio Bright")},
-            {QStringLiteral("ferndale_studio_07"),   QStringLiteral("Studio Soft")},
-        };
-        const auto it = kFriendlyNames.constFind(label.toLower());
-        if (it != kFriendlyNames.cend())
-            return it.value();
-        if (label.contains(QLatin1Char('_'))) {
-            QStringList words = label.split(QLatin1Char('_'), Qt::SkipEmptyParts);
-            for (QString& w : words) {
-                if (!w.isEmpty() && w.at(0).isLower())
-                    w[0] = w.at(0).toUpper();
-            }
-            label = words.join(QLatin1Char(' '));
-        }
-        return label;
-    };
+    const QStringList names=s.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
+    const QStringList paths=s.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
     QSignalBlocker blocker(m_cubemap);m_cubemap->clear();
     QSet<QString> seenPaths;
     auto addUnique = [&](const QString& label, const QString& rawPath) {
-        const QString clean = QDir::cleanPath(rawPath);
+        const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(rawPath));
         const QString key = clean.toLower();
-        if (seenPaths.contains(key)) return;
+        if (clean.isEmpty() || seenPaths.contains(key)) return;
         seenPaths.insert(key);
         m_cubemap->addItem(label, clean);
     };
-    addUnique(tr("Default — %1").arg(cleanEnvLabel(defaultPath)), defaultPath);
-    if (QFile::exists(bundledDefault)) {
-        const QDir envDir(QFileInfo(bundledDefault).absolutePath());
-        const QStringList bundled = envDir.entryList({QStringLiteral("*.exr"), QStringLiteral("*.hdr"), QStringLiteral("*.dds")}, QDir::Files, QDir::Name);
-        for (const QString& f : bundled) {
-            const QString full = envDir.filePath(f);
-            addUnique(cleanEnvLabel(full), full);
-        }
-    }
+    if (!defaultPath.trimmed().isEmpty())
+        addUnique(tr("Default - %1").arg(PreviewEnvironmentSettings::cleanEnvironmentLabel(defaultPath)), defaultPath);
     for(int i=0;i<qMin(names.size(),paths.size());++i) addUnique(names[i], paths[i]);
-    const QString activeNorm = QDir::cleanPath(active).toLower();
+    const QStringList envFolders = s.value(QStringLiteral("PreviewCubemaps/folders")).toStringList();
+    for (const QString& folder : envFolders) {
+        if (!QDir(folder).exists()) continue;
+        QStringList found;
+        QDirIterator it(folder, {QStringLiteral("*.exr"), QStringLiteral("*.hdr"), QStringLiteral("*.dds")},
+                        QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) found.append(it.next());
+        found.sort(Qt::CaseInsensitive);
+        for (const QString& full : found)
+            addUnique(PreviewEnvironmentSettings::cleanEnvironmentLabel(full), full);
+    }
+    const QString activeNorm = QDir::cleanPath(QDir::fromNativeSeparators(active)).toLower();
     int index = -1;
     for (int i = 0; i < m_cubemap->count(); ++i) {
         if (m_cubemap->itemData(i).toString().toLower() == activeNorm) { index = i; break; }

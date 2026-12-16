@@ -3,6 +3,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -62,6 +66,36 @@ QString filePath()
     return QDir(portableDataDir()).filePath(QStringLiteral("preview-environments.ini"));
 }
 
+QString cleanEnvironmentLabel(const QString& filePath)
+{
+    QString label = QFileInfo(filePath).completeBaseName();
+    label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]_HDR$")));
+    label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]$")));
+    static const QHash<QString, QString> kFriendlyNames{
+        {QStringLiteral("lago_disola"),          QStringLiteral("Alpine Lake")},
+        {QStringLiteral("aarfontein_sunrise"),   QStringLiteral("Sunrise")},
+        {QStringLiteral("valley_of_desolation"), QStringLiteral("Clear Desert")},
+        {QStringLiteral("waterkloof_farm"),      QStringLiteral("Countryside")},
+        {QStringLiteral("herkulessaulen"),       QStringLiteral("Forest")},
+        {QStringLiteral("poolbeg"),              QStringLiteral("Coast")},
+        {QStringLiteral("abandoned_garage"),     QStringLiteral("Garage")},
+        {QStringLiteral("ferndale_studio_01"),   QStringLiteral("Studio Bright")},
+        {QStringLiteral("ferndale_studio_07"),   QStringLiteral("Studio Soft")},
+    };
+    const auto it = kFriendlyNames.constFind(label.toLower());
+    if (it != kFriendlyNames.cend())
+        return it.value();
+    if (label.contains(QLatin1Char('_'))) {
+        QStringList words = label.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+        for (QString& w : words) {
+            if (!w.isEmpty() && w.at(0).isLower())
+                w[0] = w.at(0).toUpper();
+        }
+        label = words.join(QLatin1Char(' '));
+    }
+    return label;
+}
+
 void migrateLegacy(QSettings& portableSettings)
 {
     constexpr auto migrationKey = "Catalog/migratedFromRegistry";
@@ -80,6 +114,39 @@ void migrateLegacy(QSettings& portableSettings)
             portableSettings.setValue(key, legacy.value(key));
     }
     portableSettings.setValue(QString::fromLatin1(migrationKey), true);
+    portableSettings.sync();
+}
+
+void seedBundledEnvironments(QSettings& portableSettings, bool force)
+{
+    constexpr auto seededKey = "PreviewCubemaps/bundledSeeded";
+    if (!force && portableSettings.value(QString::fromLatin1(seededKey), false).toBool())
+        return;
+
+    const QString bundledDefault = defaultEnvironmentPath();
+    if (QFile::exists(bundledDefault)) {
+        QStringList names = portableSettings.value(QStringLiteral("PreviewCubemaps/names")).toStringList();
+        QStringList paths = portableSettings.value(QStringLiteral("PreviewCubemaps/paths")).toStringList();
+        QSet<QString> seen;
+        for (const QString& p : paths)
+            seen.insert(QDir::cleanPath(QDir::fromNativeSeparators(p)).toLower());
+
+        const QDir envDir(QFileInfo(bundledDefault).absolutePath());
+        const QStringList bundled = envDir.entryList(
+            {QStringLiteral("*.exr"), QStringLiteral("*.hdr"), QStringLiteral("*.dds")},
+            QDir::Files, QDir::Name);
+        for (const QString& f : bundled) {
+            const QString full = QDir::cleanPath(envDir.filePath(f));
+            const QString key = full.toLower();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            names.append(cleanEnvironmentLabel(full));
+            paths.append(QDir::toNativeSeparators(full));
+        }
+        portableSettings.setValue(QStringLiteral("PreviewCubemaps/names"), names);
+        portableSettings.setValue(QStringLiteral("PreviewCubemaps/paths"), paths);
+    }
+    portableSettings.setValue(QString::fromLatin1(seededKey), true);
     portableSettings.sync();
 }
 
