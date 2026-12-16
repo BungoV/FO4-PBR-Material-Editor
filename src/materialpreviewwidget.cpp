@@ -4458,23 +4458,41 @@ void PbrPreviewGL::paintEvent(QPaintEvent*)
     QPainterPath clipPath;
     clipPath.addRoundedRect(frameRect, 4.0, 4.0);
     painter.setClipPath(clipPath);
-    if (!m_vkRenderer && !m_vulkanInitScheduled) {
-        m_vulkanInitScheduled = true;
+    if (!m_vkRenderer && m_shaderErrorLog.isEmpty()) {
         painter.fillRect(rect(), QColor(26, 26, 29));
         painter.setPen(QColor(138, 144, 156));
         painter.drawText(rect(), Qt::AlignCenter, tr("Initializing Vulkan 1.2 viewport…"));
-        QTimer::singleShot(40, this, [this] {
-            const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
-            QElapsedTimer et;
-            if (!prof.isEmpty()) et.start();
-            ensureVulkanReady();
-            if (!prof.isEmpty()) {
-                QFile f(prof);
-                if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
-                    f.write(QStringLiteral("preview: ensureVulkanReady (+%1 ms)\n").arg(et.elapsed()).toUtf8());
-            }
-            update();
-        });
+        if (!m_vulkanInitScheduled) {
+            m_vulkanInitScheduled = true;
+            QPointer<PbrPreviewGL> self(this);
+            QThreadPool::globalInstance()->start([self]() {
+                const QString prof = qEnvironmentVariable("PBRM_STARTUP_PROFILE");
+                QElapsedTimer et;
+                if (!prof.isEmpty()) et.start();
+                auto* renderer = new VkPreviewRenderer();
+                QString vkErr;
+                const bool ok = renderer->initialize(&vkErr);
+                if (!prof.isEmpty()) {
+                    QFile f(prof);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                        f.write(QStringLiteral("preview: asyncVkInit (+%1 ms, ok=%2)\n").arg(et.elapsed()).arg(ok).toUtf8());
+                }
+                QMetaObject::invokeMethod(self, [self, renderer, ok, vkErr]() {
+                    if (!self) { delete renderer; return; }
+                    if (!ok) {
+                        delete renderer;
+                        self->m_shaderErrorLog = QStringLiteral("Vulkan 1.2 initialization failed: %1").arg(vkErr);
+                    } else if (!self->m_vkRenderer) {
+                        self->m_vkRenderer.reset(renderer);
+                        self->m_vkMeshDirty = true;
+                        self->m_vkEnvDirty = true;
+                    } else {
+                        delete renderer;
+                    }
+                    self->update();
+                }, Qt::QueuedConnection);
+            });
+        }
         return;
     }
     QImage frame;
