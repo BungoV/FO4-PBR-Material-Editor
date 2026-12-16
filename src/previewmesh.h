@@ -84,7 +84,16 @@ void normalizeAndCenter(PreviewMesh& mesh);
 void generateMissingNormals(PreviewMesh& mesh);
 void generateTangents(PreviewMesh& mesh, int uvSet = 0);
 PreviewMesh loadStaticFbx(const QString& path, QString* error = nullptr);
+struct NifShaderPatch {
+    quint32 shaderBlockRef = 0xFFFFFFFFu;
+    bool isEffectShader = false;
+    QString newMaterialPath;
+};
+
 PreviewMesh loadStaticNif(const QString& path, QString* error = nullptr);
+QVector<PreviewSubmesh> scanNifEmbeddedMaterials(const QString& nifPath, QString* error = nullptr);
+bool patchNifShaderMaterialPaths(const QString& nifPath, const QVector<NifShaderPatch>& patches,
+                                 const QString& outNifPath, QString* error = nullptr);
 bool patchNifShaderMaterialPath(const QString& nifPath, quint32 shaderBlockRef, bool isEffectShader,
                                 const QString& newMaterialPath, const QString& outNifPath, QString* error = nullptr);
 PreviewMesh loadStaticObj(const QString& path, QString* error = nullptr);
