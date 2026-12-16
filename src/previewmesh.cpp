@@ -160,7 +160,7 @@ PreviewMesh beveledCube(float bevel, int segments)
     const float r = std::clamp(bevel, 0.0f, 1.0f);
     if (r <= 1e-4f) {
         PreviewMesh m = cube();
-        if (!m.submeshes.isEmpty()) m.submeshes[0].name = QStringLiteral("Beveled Cube");
+        if (!m.submeshes.isEmpty()) m.submeshes[0].name = QStringLiteral("Cube");
         return m;
     }
     segments = std::clamp(segments, 2, 16);
@@ -233,7 +233,7 @@ PreviewMesh beveledCube(float bevel, int segments)
             }
         }
     }
-    mesh.submeshes.push_back({QStringLiteral("Beveled Cube"), 0, int(mesh.indices.size())});
+    mesh.submeshes.push_back({QStringLiteral("Cube"), 0, int(mesh.indices.size())});
     mesh.radius = std::sqrt(3.0f) * inner + r;
     generateTangents(mesh);
     return mesh;

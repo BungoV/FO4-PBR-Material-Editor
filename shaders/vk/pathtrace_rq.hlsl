@@ -346,6 +346,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     float4 firstAlbedo = float4(1.0, 1.0, 1.0, 0.0);
     float4 firstNormalDepth = float4(0.0, 0.0, 0.0, 0.0);
     bool recordedFirst = false;
+    bool prevSssTransmit = false;
     float3x3 nMat = (float3x3)uModel;
     uint bounces = max(pc.maxBounces, 1u);
 
@@ -392,15 +393,18 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             } else if (bounce == 0u && pc.backgroundMode == 2u) {
                 radiance += throughput * float3(0.18, 0.18, 0.18);
             } else {
-                float envLod = (bounce == 0u) ? 0.0 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0));
+                float envLod = (bounce == 0u) ? 0.0 : (prevSssTransmit ? 1.5 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0)));
                 float3 envSample = sampleEnv(rd, envLod);
                 if (bounce > 0u) {
                     // When EXR Sun NEE is active (uPreviewExtra.z > 0), the excess sun energy above 6.0
                     // is evaluated cleanly via direct NEE shadow rays, so cap indirect sky bounces at 6.0 * envIntensity
                     // for exact energy conservation with ZERO sun fireflies from sample 1!
-                    float cap = (uPreviewExtra.z > 0.001)
-                        ? max(6.0 * uKeyColor.w, 1.0)
-                        : ((bounce == 1u) ? max(pc.fireflyClamp * 4.0, 32.0) : max(pc.fireflyClamp, 8.0));
+                    // For backlit SSS transmission rays, allow brighter HDR sky halo transmission to match Real-Time glow.
+                    float cap = prevSssTransmit
+                        ? max(pc.fireflyClamp * 2.0, 24.0 * uKeyColor.w)
+                        : ((uPreviewExtra.z > 0.001)
+                            ? max(6.0 * uKeyColor.w, 1.0)
+                            : ((bounce == 1u) ? max(pc.fireflyClamp * 4.0, 32.0) : max(pc.fireflyClamp, 8.0)));
                     envSample = min(envSample, float3(cap, cap, cap));
                 }
                 radiance += throughput * envSample;
@@ -818,12 +822,14 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     radiance += throughput * rimCol * rimInt * rimT * (ptLightCol * keyIntensity) * nDotL;
                 }
             }
-            // Thin-walled backlit transmission NEE (with back-side shadow ray) & Thick SSS wrap/backscatter NEE
+            // Thin-walled backlit transmission NEE (with back-side shadow ray + forward-scatter view lobe) & Thick SSS wrap/backscatter NEE
             if (sssW > 0.001 && sssScale > 0.001) {
                 if (uSubsurfaceParams.x > 0.5) {
                     float nDotLBack = max(dot(-N, Ljit), 0.0);
-                    if (nDotLBack > 0.0 && traceShadowRay(hitPos - geomN * 0.002, Ljit, id.xy)) {
-                        float3 backSss = 0.5 * sssColor * (1.0 + sssAnisoEff) * (nDotLBack / PI) * sssScale * sssThickAtten;
+                    float viewForward = pow(saturate(dot(V, -Ljit)), 3.0);
+                    if ((nDotLBack > 0.0 || viewForward > 0.01) && traceShadowRay(hitPos - geomN * 0.002, Ljit, id.xy)) {
+                        float backTerm = (nDotLBack / PI) + viewForward * 1.65;
+                        float3 backSss = 0.5 * sssColor * (1.0 + sssAnisoEff) * backTerm * sssScale * sssThickAtten;
                         radiance += throughput * (1.0 - metalness) * (1.0 - txWEff) * sssW * backSss * (ptLightCol * keyIntensity);
                     }
                 } else {
@@ -862,6 +868,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float3 wi;
         bool transmitted = false;
         bool backSideOrigin = false;
+        prevSssTransmit = false;
         if (xi < coatProb) {
             float3 H = sampleGgxHalfVector(coatN, coatRoughEff, rng);
             wi = reflect(-V, H);
@@ -907,12 +914,13 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     float backFrac = clamp(sssW * 0.5 * (1.0 + sssAnisoEff), 0.02, 0.92);
                     if (rand01(rng) < backFrac) {
                         float3 hemi = sampleCosineHemisphere(-bentN, rng);
-                        float fwdBias = saturate(sssAnisoEff * 0.5 + 0.25);
-                        wi = normalize(lerp(hemi, -V, fwdBias * 0.45));
+                        float fwdBias = saturate(sssAnisoEff * 0.5 + 0.45);
+                        wi = normalize(lerp(hemi, -V, fwdBias * 0.65));
                         if (dot(wi, -geomN) <= 0.0) wi = hemi;
-                        throughput *= bodyWeight * (sssW * 0.5 * (1.0 + sssAnisoEff) * sssColor * min(sssScale, 4.0) * sssThickAtten) / max(backFrac, 0.02);
+                        throughput *= bodyWeight * (sssW * 0.5 * (1.0 + sssAnisoEff) * sssColor * min(sssScale, 4.0) * sssThickAtten * 1.35) / max(backFrac, 0.02);
                         transmitted = true;
                         backSideOrigin = true;
+                        prevSssTransmit = true;
                         didSssTransmit = true;
                     } else {
                         wi = sampleCosineHemisphere(bentN, rng);
