@@ -1743,7 +1743,6 @@ void MainWindow::buildWindow()
         }
     });
     QWidget* inspectorPanel = m_preview->detachInspectorPanel();
-    if (inspectorPanel) inspectorPanel->setObjectName(QStringLiteral("InspectorPanel"));
     auto* defaultRightCol = new QSplitter(Qt::Vertical, m_splitter);
     defaultRightCol->setObjectName(QStringLiteral("PanelColumnSplitter"));
     defaultRightCol->setHandleWidth(3);
@@ -2582,7 +2581,7 @@ void MainWindow::buildMenus()
         workspaceAct->setChecked(isShown(findPanel(QStringLiteral("SidePanel"))));
         editorAct->setChecked(isShown(findPanel(QStringLiteral("EditorPane"))));
         m_previewAction->setChecked(isShown(m_preview));
-        inspectorAct->setChecked(isShown(findPanel(QStringLiteral("InspectorPanel"))));
+        inspectorAct->setChecked(isShown(findPanel(QStringLiteral("PreviewSettingsPanel"))));
     };
 
     connect(workspaceAct, &QAction::toggled, this, [findPanel, setPanelVisible, syncViewChecks](bool visible) {
@@ -2599,7 +2598,7 @@ void MainWindow::buildMenus()
         syncViewChecks();
     });
     connect(inspectorAct, &QAction::toggled, this, [findPanel, setPanelVisible, syncViewChecks](bool visible) {
-        setPanelVisible(findPanel(QStringLiteral("InspectorPanel")), visible);
+        setPanelVisible(findPanel(QStringLiteral("PreviewSettingsPanel")), visible);
         syncViewChecks();
     });
     connect(m_splitter, &QSplitter::splitterMoved, this, [syncViewChecks](int, int) { syncViewChecks(); });
@@ -2616,7 +2615,7 @@ void MainWindow::buildMenus()
         if (m_splitter) {
             QWidget* browserPanel = m_splitter->findChild<QWidget*>(QStringLiteral("SidePanel"));
             QWidget* editorPane = m_splitter->findChild<QWidget*>(QStringLiteral("EditorPane"));
-            QWidget* inspPanel = m_splitter->findChild<QWidget*>(QStringLiteral("InspectorPanel"));
+            QWidget* inspPanel = m_splitter->findChild<QWidget*>(QStringLiteral("PreviewSettingsPanel"));
             QList<QSplitter*> colSplitters = m_splitter->findChildren<QSplitter*>(QStringLiteral("PanelColumnSplitter"));
             for (QSplitter* vs : colSplitters) {
                 while (vs->count() > 0) vs->widget(0)->setParent(m_splitter);
