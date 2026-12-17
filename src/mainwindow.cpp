@@ -893,7 +893,8 @@ void MainWindow::buildWindow()
     auto* topBar = new QFrame(central);
     topBar->setObjectName(QStringLiteral("TopBar"));
     auto* top = new QHBoxLayout(topBar);
-    top->setContentsMargins(6, 6, 6, 6);
+    top->setContentsMargins(3, 3, 3, 3);
+    top->setSpacing(3);
 
     class MultiSelectTabBar final : public QTabBar {
     public:
@@ -1060,8 +1061,8 @@ void MainWindow::buildWindow()
     auto* actionsSegment = new QFrame(central);
     actionsSegment->setObjectName(QStringLiteral("TopBar"));
     auto* actionsRow = new QHBoxLayout(actionsSegment);
-    actionsRow->setContentsMargins(6, 6, 6, 6);
-    actionsRow->setSpacing(6);
+    actionsRow->setContentsMargins(3, 3, 3, 3);
+    actionsRow->setSpacing(3);
 
     m_compileButton = new QPushButton(actionsSegment);
     m_compileButton->setObjectName(QStringLiteral("CompileButton"));
