@@ -10,6 +10,7 @@
     float fireflyClamp;
     uint drawGround;
     uint groundColorRgba;
+    float groundScale;
 } pc;
 
 [[vk::binding(0, 0)]] cbuffer FrameUniforms {
@@ -472,7 +473,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             float tg = (-1.002 - ro.y) / rd.y;
             if (tg > ray.TMin && tg < meshT) {
                 float3 gp = ro + rd * tg;
-                if (abs(gp.x) <= 5.0 && abs(gp.z) <= 5.0) {
+                float gHalf = 5.0 * max(pc.groundScale, 0.1);
+                if (abs(gp.x) <= gHalf && abs(gp.z) <= gHalf) {
                     hitGround = true;
                     groundT = tg;
                 }

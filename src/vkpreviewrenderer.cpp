@@ -150,6 +150,7 @@ struct PtPushConstants {
     float fireflyClamp;
     uint32_t drawGround;
     uint32_t groundColorRgba;
+    float groundScale;
 };
 
 struct PtAtrousPushConstants {
@@ -1968,9 +1969,12 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
         std::memcpy(m_wireOverlayUbo.mapped, &wUbo, sizeof(wUbo));
     }
 
+    QMatrix4x4 groundModel;
     if (params.drawGround) {
+        const float gs = std::clamp(params.groundScale, 0.1f, 50.0f);
+        groundModel.scale(gs, 1.0f, gs);
         VkPbrFrameUniforms gUbo = ubo;
-        copyMat4(gUbo.uModel, QMatrix4x4());
+        copyMat4(gUbo.uModel, groundModel);
         gUbo.uBaseColorWeight[0] = float(params.groundColor.redF()); gUbo.uBaseColorWeight[1] = float(params.groundColor.greenF()); gUbo.uBaseColorWeight[2] = float(params.groundColor.blueF()); gUbo.uBaseColorWeight[3] = 1.0f;
         gUbo.uBaseTintOpacity[0] = 1.0f;  gUbo.uBaseTintOpacity[1] = 1.0f;  gUbo.uBaseTintOpacity[2] = 1.0f;   gUbo.uBaseTintOpacity[3] = 1.0f;
         gUbo.uRmaosFallback[0] = 0.85f;   gUbo.uRmaosFallback[1] = 0.0f;    gUbo.uRmaosFallback[2] = 1.0f;     gUbo.uRmaosFallback[3] = 0.25f;
@@ -2132,7 +2136,7 @@ QImage VkPreviewRenderer::renderFrame(const RenderParams& params)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipelineLayout, 0, 1, &m_groundDescSet, 0, nullptr);
                 ShadowPushConstants gspc{};
                 copyMat4(gspc.lightViewProj, params.viewProj);
-                copyMat4(gspc.model, QMatrix4x4());
+                copyMat4(gspc.model, groundModel);
                 vkCmdPushConstants(cmd, m_shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(gspc), &gspc);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &m_groundVbo.buffer, &off);
                 vkCmdBindIndexBuffer(cmd, m_groundIbo.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -2773,6 +2777,7 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         | (uint32_t(params.groundColor.green()) << 8u)
         | (uint32_t(params.groundColor.blue()) << 16u)
         | 0xFF000000u;
+    pc.groundScale = std::clamp(params.groundScale, 0.1f, 50.0f);
 
     // Keep frame 0 (interactive orbiting) 100% on-GPU via Vulkan A-Trous (0.2 ms, zero PCIe stalls).
     const bool optixAvail = supportsOptixDenoiser() && m_ptHdrStaging.mapped && m_ptAtrousPipeline && m_ptAtrousDescSets[4];

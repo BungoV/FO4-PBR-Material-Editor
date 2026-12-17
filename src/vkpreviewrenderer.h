@@ -174,6 +174,7 @@ public:
         float backgroundBlur = 0.0f;
         bool drawGround = false;
         QColor groundColor = QColor(0x7f, 0x7f, 0x7f);
+        float groundScale = 1.0f;
         bool drawGrid = true;
         bool wireframe = false;
         bool wireframeOverlay = false;

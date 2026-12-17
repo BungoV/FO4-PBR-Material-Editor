@@ -2420,6 +2420,7 @@ void PbrPreviewGL::setExposure(float ev) { m_exposure = std::clamp(ev, -10.0f, 1
 void PbrPreviewGL::setSsao(bool enabled, float strength) { m_ssaoEnabled = enabled; m_ssaoStrength = std::clamp(strength, 0.0f, 1.0f); update(); }
 void PbrPreviewGL::setGroundEnabled(bool value) { m_groundEnabled = value; update(); }
 void PbrPreviewGL::setGroundColor(const QColor& color) { if (color.isValid()) { m_groundColor = color; update(); } }
+void PbrPreviewGL::setGroundScale(float scale) { m_groundScale = std::clamp(scale, 0.1f, 50.0f); update(); }
 bool PbrPreviewGL::specularColorLayerBound() const { return (m_specialMask&(1<<SpecularColorLayer))!=0; }
 void PbrPreviewGL::setShadows(bool enabled, float intensity) { m_shadowsEnabled=enabled;m_shadowIntensity=std::clamp(intensity,0.0f,1.0f);update(); }
 void PbrPreviewGL::setDerivedEnvironmentShadow(bool enabled, float directionalWeight) { m_derivedEnvironmentShadow=enabled;m_derivedEnvironmentShadowWeight=std::clamp(directionalWeight,0.0f,1.0f);update(); }
@@ -4334,6 +4335,7 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
     p.backgroundBlur = m_flatView ? 0.0f : m_backgroundBlur;
     p.drawGround = m_groundEnabled && !m_flatView;
     p.groundColor = m_groundColor;
+    p.groundScale = m_groundScale;
     p.drawGrid = m_gridEnabled && !m_flatView;
     p.wireframe = (m_debugView == DebugView::Wireframe);
     p.wireframeOverlay = m_wireframeOverlay && !m_flatView;
@@ -4893,6 +4895,7 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         stateHash.append(reinterpret_cast<const char*>(&p.drawGround), sizeof(bool));
         const QRgb gRgb = p.groundColor.rgb();
         stateHash.append(reinterpret_cast<const char*>(&gRgb), sizeof(gRgb));
+        stateHash.append(reinterpret_cast<const char*>(&p.groundScale), sizeof(p.groundScale));
         stateHash.append(reinterpret_cast<const char*>(&m_materialGeneration), sizeof(int));
         if (stateHash != m_traceStateHash) {
             m_traceStateHash = stateHash;
@@ -5991,9 +5994,12 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_ground=new QCheckBox(tr("Show ground plane"),scene);m_ground->setChecked(true);
     m_groundColor=new ColorEdit(QColor(0x7f,0x7f,0x7f),false,scene);
     m_groundColor->setToolTip(tr("Albedo color of the studio ground plane."));
+    m_groundScale=new DragNumericEdit(scene);m_groundScale->setRange(0.25,20.0);m_groundScale->setSingleStep(0.25);m_groundScale->setDecimals(2);m_groundScale->setDragSensitivity(0.05);m_groundScale->setValue(1.0);m_groundScale->setSuffix(QStringLiteral("x"));
+    m_groundScale->setToolTip(tr("Size multiplier for the studio ground plane (default 1.00x)."));
     m_grid=new QCheckBox(tr("Ground grid with axis directions"),scene);m_grid->setChecked(true);m_grid->setToolTip(tr("NifSkope-style grid on the ground: X axis red, Z axis blue, direction labels at the ends."));
     sceneForm->addRow(QString(),m_ground);
     sceneForm->addRow(tr("Ground color"),m_groundColor);
+    sceneForm->addRow(tr("Ground scale"),m_groundScale);
     sceneForm->addRow(QString(),m_grid);
 
     addHeading(sceneForm,tr("Camera"));
@@ -6101,6 +6107,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         r.add(m_uvTiling,[this]{m_uvTiling->setValue(1.0);});
         r.add(m_ground,[this]{m_ground->setChecked(true);});
         r.add(m_groundColor,[this]{m_groundColor->setColor(QColor(0x7f,0x7f,0x7f));});
+        r.add(m_groundScale,[this]{m_groundScale->setValue(1.0);});
         r.add(m_cubeBevel,[this]{m_cubeBevel->setValue(0.0);});
         r.add(m_grid,[this]{m_grid->setChecked(true);});
         r.add(m_projection,[this]{m_projection->setCurrentIndex(0);});
@@ -6578,8 +6585,9 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     connect(m_backgroundBlur,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setBackgroundBlur(float(v));m_referenceCanvas->setBackgroundBlur(float(v));savePreviewSettings();});
     connect(m_wireframeOverlay,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setWireframeOverlay(v);m_referenceCanvas->setWireframeOverlay(v);savePreviewSettings();});
     connect(m_debug,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(m_debug->itemData(i).toInt()));savePreviewSettings();});
-    connect(m_ground,&QCheckBox::toggled,this,[this](bool v){m_groundColor->setEnabled(v);m_materialCanvas->setGroundEnabled(v);savePreviewSettings();});
+    connect(m_ground,&QCheckBox::toggled,this,[this](bool v){m_groundColor->setEnabled(v);m_groundScale->setEnabled(v);m_materialCanvas->setGroundEnabled(v);savePreviewSettings();});
     connect(m_groundColor,&ColorEdit::colorChanged,this,[this](const QColor& c){m_materialCanvas->setGroundColor(c);m_referenceCanvas->setGroundColor(c);savePreviewSettings();});
+    connect(m_groundScale,QOverload<double>::of(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setGroundScale(float(v));m_referenceCanvas->setGroundScale(float(v));savePreviewSettings();});
     connect(m_compare,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setComparisonEnabled(v);savePreviewSettings();});
     connect(m_grid,&QCheckBox::toggled,this,[this](bool v){m_materialCanvas->setGridEnabled(v);m_referenceCanvas->setGridEnabled(v);savePreviewSettings();});
     connect(m_debugSplit,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double v){m_materialCanvas->setDebugSplit(float(v)/100.0f);savePreviewSettings();});
@@ -7383,6 +7391,13 @@ void MaterialPreviewWidget::loadPreviewSettings()
         m_groundColor->setEnabled(m_ground->isChecked());
         m_materialCanvas->setGroundColor(m_groundColor->color());
         m_referenceCanvas->setGroundColor(m_groundColor->color());
+        if (m_groundScale) {
+            QSignalBlocker gsb(m_groundScale);
+            m_groundScale->setValue(std::clamp(s.value(QStringLiteral("Preview/groundScale"), 1.0).toDouble(), 0.25, 20.0));
+            m_groundScale->setEnabled(m_ground->isChecked());
+            m_materialCanvas->setGroundScale(float(m_groundScale->value()));
+            m_referenceCanvas->setGroundScale(float(m_groundScale->value()));
+        }
     }
     m_grid->setChecked(s.value(QStringLiteral("Preview/grid"),true).toBool());m_materialCanvas->setGridEnabled(m_grid->isChecked());m_referenceCanvas->setGridEnabled(m_grid->isChecked());{QSignalBlocker splitBlocker(m_debugSplit);m_debugSplit->setValue(m_converterMode?50.0:s.value(QStringLiteral("Preview/debugSplit"),0.0).toDouble());}m_materialCanvas->setDebugSplit(float(m_debugSplit->value())/100.0f);{QSignalBlocker leftBlocker(m_debugLeft);const int leftIndex=m_debugLeft->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),0).toInt(),0,24));m_debugLeft->setCurrentIndex(leftIndex>=0?leftIndex:0);}m_materialCanvas->setDebugViewLeft(static_cast<PbrPreviewGL::DebugView>(m_debugLeft->currentData().toInt()));{QSignalBlocker bloomBlocker(m_bloom),bloomStrengthBlocker(m_bloomStrength);m_bloom->setChecked(s.value(QStringLiteral("Preview/bloom"),true).toBool());m_bloomStrength->setValue(s.value(QStringLiteral("Preview/bloomStrength"),0.4).toDouble());}{QSignalBlocker glareBlocker(m_glare),glareFBlocker(m_glareFNumber);m_glare->setChecked(s.value(QStringLiteral("Preview/glare"),false).toBool());m_glareFNumber->setValue(s.value(QStringLiteral("Preview/glareFNumber"),8.0).toDouble());}m_bloomStrength->setEnabled(m_bloom->isChecked()&&!m_glare->isChecked());m_glare->setEnabled(m_bloom->isChecked());m_glareFNumber->setEnabled(m_bloom->isChecked()&&m_glare->isChecked());m_materialCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_referenceCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_materialCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));m_referenceCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));{QSignalBlocker tonemapBlocker(m_tonemap);m_tonemap->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/tonemap"),4).toInt(),0,4));}m_materialCanvas->setTonemapOperator(m_tonemap->currentIndex());m_referenceCanvas->setTonemapOperator(m_tonemap->currentIndex());{QSignalBlocker ssaoBlocker(m_ssao),ssaoStrengthBlocker(m_ssaoStrength);m_ssao->setChecked(s.value(QStringLiteral("Preview/ssao"),true).toBool());m_ssaoStrength->setValue(s.value(QStringLiteral("Preview/ssaoStrength"),0.5).toDouble());}m_ssaoStrength->setEnabled(m_ssao->isChecked());m_materialCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));m_referenceCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));{QSignalBlocker pathTraceBlocker(m_pathTrace),traceDenoiseBlocker(m_traceDenoiser),bouncesBlocker(m_traceBouncesEdit),samplesBlocker(m_traceMaxSamplesEdit),fireflyBlocker(m_traceFireflyEdit);m_pathTrace->setChecked(s.value(QStringLiteral("Preview/pathTraced"),false).toBool());const int dMode=std::clamp(s.value(QStringLiteral("Preview/traceDenoiserMode"),0).toInt(),0,3);const int dIdx=m_traceDenoiser->findData(dMode);m_traceDenoiser->setCurrentIndex(dIdx>=0?dIdx:0);m_traceBouncesEdit->setValue(s.value(QStringLiteral("Preview/traceBounces"),4).toInt());m_traceMaxSamplesEdit->setValue(s.value(QStringLiteral("Preview/traceMaxSamples"),512).toInt());m_traceFireflyEdit->setValue(s.value(QStringLiteral("Preview/traceFireflyClamp"),20.0).toDouble());}m_materialCanvas->setPathTraced(m_pathTrace->isChecked());m_materialCanvas->setTraceDenoiserMode(m_traceDenoiser->currentData().toInt());m_materialCanvas->setPathTraceSettings(int(std::lround(m_traceBouncesEdit->value())),int(std::lround(m_traceMaxSamplesEdit->value())),float(m_traceFireflyEdit->value()));const bool ptOn=m_pathTrace->isChecked();m_traceDenoiser->setEnabled(ptOn);m_traceBouncesEdit->setEnabled(ptOn);m_traceMaxSamplesEdit->setEnabled(ptOn);m_traceFireflyEdit->setEnabled(ptOn);if(ptOn&&m_overlayChannel){QSignalBlocker ob(m_overlayChannel);const int ti=m_overlayChannel->findData(QStringLiteral("pathtraced"));if(ti>=0)m_overlayChannel->setCurrentIndex(ti);}m_compare->setChecked(s.value(QStringLiteral("Preview/compare"),false).toBool());m_allSubmeshes->setChecked(s.value(QStringLiteral("Preview/allSubmeshes"),true).toBool());m_uvSet->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/layers"),0).toInt(),0,3));m_landscapeLayer->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/landscapeLayer"),0).toInt(),0,15));m_materialCanvas->setLandscapeLayer(m_landscapeLayer->currentIndex());
     const int aaIndex=m_antiAliasing->findData(s.value(QStringLiteral("Preview/antiAliasing"),4).toInt());m_antiAliasing->setCurrentIndex(aaIndex>=0?aaIndex:2);m_materialCanvas->setMsaaSamples(m_antiAliasing->currentData().toInt());
@@ -7511,6 +7526,7 @@ void MaterialPreviewWidget::writePreviewSettingsNow() const
         :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/glare"),m_glare->isChecked());s.setValue(QStringLiteral("Preview/glareFNumber"),m_glareFNumber->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoiserMode"),m_traceDenoiser->currentData().toInt());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
     s.setValue(QStringLiteral("Preview/fov"),m_fov->value());
     s.setValue(QStringLiteral("Preview/groundColor"),m_groundColor->color().name());
+    if (m_groundScale) s.setValue(QStringLiteral("Preview/groundScale"),m_groundScale->value());
     s.setValue(QStringLiteral("Preview/uvTiling"),m_uvTiling->value());
     s.setValue(QStringLiteral("Preview/backgroundBlur"),m_backgroundBlur->value());
     s.setValue(QStringLiteral("Preview/wireframeOverlay"),m_wireframeOverlay->isChecked());
