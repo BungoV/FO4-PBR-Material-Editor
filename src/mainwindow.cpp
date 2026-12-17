@@ -1372,6 +1372,7 @@ void MainWindow::buildWindow()
     m_materialBrowser = browserTree;
     m_materialBrowser->setHeaderHidden(true);
     m_materialBrowser->setUniformRowHeights(true);
+    m_materialBrowser->setAlternatingRowColors(true);
     m_materialBrowser->setIndentation(14);
     m_materialBrowser->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_materialBrowser->setDragEnabled(true);

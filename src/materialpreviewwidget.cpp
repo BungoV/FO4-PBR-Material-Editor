@@ -5542,6 +5542,8 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                 return;
             }
             if (index.column() == 1 && !isSelected && !childMatSelected) {
+                if (opt.features & QStyleOptionViewItem::Alternate)
+                    painter->fillRect(opt.rect, opt.palette.alternateBase());
                 if (!opt.icon.isNull()) {
                     const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);
                     const int ix = opt.rect.left() + (opt.rect.width() - isz.width()) / 2;
@@ -5555,6 +5557,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     private:
         QTreeWidget* m_tree = nullptr;
     };
+    outlinerTree->setAlternatingRowColors(true);
     outlinerTree->setItemDelegate(new OutlinerSelectionDelegate(outlinerTree));
     outlinerTree->onMeshDropped = [this](const QString& path) { importMeshFile(path, true); };
     outlinerTree->onMaterialDropped = [this](const QString& submeshName, const QString& matPath, bool useActive) {
