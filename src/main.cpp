@@ -7,6 +7,7 @@
 #include "texturepacker.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
 #include <QDirIterator>
@@ -22,6 +23,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QSaveFile>
 #include <QToolButton>
 #include <QTimer>
 
@@ -286,6 +288,79 @@ int main(int argc, char* argv[])
         timer.start();
         emitLine(QStringLiteral("Batch compile: %1 .pbrmsrc files under %2").arg(srcFiles.size()).arg(rootDir));
 
+        // Preflight: validate all targets and reject duplicate/conflicting output paths before writing anything.
+        {
+            QHash<QString, QString> seenPbrm;
+            QHash<QString, QString> seenDds;
+            int preflightErrors = 0;
+            const auto normPath = [](const QString& p) {
+                return QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(p).absoluteFilePath())).toLower();
+            };
+            for (const QString& srcPath : srcFiles) {
+                Pbr::MaterialDocument doc;
+                TexturePacker::SourceCompileTarget target;
+                QString err;
+                if (!TexturePacker::loadSourceFile(srcPath, &doc, &target, &err)) {
+                    ++preflightErrors;
+                    emitLine(QStringLiteral("PREFLIGHT FAIL [load] %1: %2").arg(srcPath, err));
+                    continue;
+                }
+                if (target.outputPbrmPath.isEmpty() || target.outputTextureDir.isEmpty()) {
+                    ++preflightErrors;
+                    emitLine(QStringLiteral("PREFLIGHT FAIL [no target] %1").arg(srcPath));
+                    continue;
+                }
+                const QString normOutPbrm = normPath(target.outputPbrmPath);
+                if (seenPbrm.contains(normOutPbrm)) {
+                    ++preflightErrors;
+                    emitLine(QStringLiteral("PREFLIGHT FAIL [duplicate outputPbrmPath] %1 and %2 -> %3")
+                        .arg(seenPbrm.value(normOutPbrm), srcPath, target.outputPbrmPath));
+                } else {
+                    seenPbrm.insert(normOutPbrm, srcPath);
+                }
+                QString textureRoot;
+                const QString normOut = QDir::fromNativeSeparators(target.outputPbrmPath);
+                const int matIdx = normOut.indexOf(QStringLiteral("/Materials/"), 0, Qt::CaseInsensitive);
+                if (matIdx > 0) textureRoot = normOut.left(matIdx) + QStringLiteral("/Textures");
+                else textureRoot = QFileInfo(target.outputTextureDir).absolutePath();
+                const QVector<TexturePacker::PackInput> inputs = TexturePacker::extractInputsFromDocument(doc, textureRoot);
+                TexturePacker::PackOptions opts;
+                opts.baseName = target.baseName.isEmpty() ? QFileInfo(srcPath).completeBaseName() : target.baseName;
+                opts.outputTextureDir = target.outputTextureDir;
+                opts.relativeTexturePrefix = target.relativeTexturePrefix;
+                opts.opaqueBaseColor = doc.setting(QStringLiteral("Transparency/Composition"), QStringLiteral("mode"), QStringLiteral("Opaque")).toString() == QLatin1String("Opaque");
+                opts.packIntoOpaqueBaseColorAlpha = target.packIntoOpaqueBaseColorAlpha;
+                opts.packIntoNormalBA = target.packIntoNormalBA;
+                opts.normalPackMode = target.normalPackMode;
+                opts.allowCrossSlotPacking = target.allowCrossSlotPacking;
+                opts.foldConstantChannels = target.foldConstantChannels;
+                opts.toksvigRoughnessMips = target.toksvigRoughnessMips;
+                opts.grayscaleChromaThreshold = target.grayscaleChromaThreshold;
+                const TexturePacker::PackPlan plan = TexturePacker::planPack(inputs, opts);
+                for (const auto& o : plan.outputs) {
+                    const QString ddsKey = normPath(QDir(target.outputTextureDir).filePath(o.fileName));
+                    const QString sig = srcPath + QLatin1Char('|') + o.contentHash;
+                    if (seenDds.contains(ddsKey)) {
+                        const QString prev = seenDds.value(ddsKey);
+                        const int bar = prev.lastIndexOf(QLatin1Char('|'));
+                        const QString prevHash = bar >= 0 ? prev.mid(bar + 1) : QString();
+                        const QString prevSrc = bar >= 0 ? prev.left(bar) : prev;
+                        if (prevHash != o.contentHash || o.contentHash.isEmpty()) {
+                            ++preflightErrors;
+                            emitLine(QStringLiteral("PREFLIGHT FAIL [conflicting DDS output] %1 and %2 -> %3")
+                                .arg(prevSrc, srcPath, o.fileName));
+                        }
+                    } else {
+                        seenDds.insert(ddsKey, sig);
+                    }
+                }
+            }
+            if (preflightErrors > 0) {
+                emitLine(QStringLiteral("Batch compile aborted: %1 preflight conflict/validation error(s).").arg(preflightErrors));
+                return 1;
+            }
+        }
+
         std::atomic<int> okCount{0}, failCount{0}, totalDds{0}, totalSkipped{0}, totalStale{0}, nextIdx{0};
         std::mutex pathMutex;
 
@@ -341,18 +416,29 @@ int main(int argc, char* argv[])
                         const QString dstHs = outPbrm.absoluteDir().filePath(outPbrm.completeBaseName() + QStringLiteral(".hotspot"));
                         if (QFileInfo(srcHs).canonicalFilePath() != QFileInfo(dstHs).canonicalFilePath()) {
                             std::lock_guard<std::mutex> lk(pathMutex);
-                            QFile::remove(dstHs);
-                            QFile::copy(srcHs, dstHs);
+                            QFile inHs(srcHs);
+                            QSaveFile outHs(dstHs);
+                            if (!inHs.open(QIODevice::ReadOnly) || !outHs.open(QIODevice::WriteOnly)
+                                || outHs.write(inHs.readAll()) == -1 || !outHs.commit()) {
+                                okSave = false;
+                                err = QStringLiteral("failed to copy hotspot sidecar to %1").arg(dstHs);
+                            }
                         }
                     }
                 }
+            }
+            if (okSave) {
                 target.lastCompiledFiles.clear();
                 target.lastOutputHashes.clear();
                 for (const auto& out : plan.outputs) {
                     target.lastCompiledFiles.append(out.fileName);
                     target.lastOutputHashes.insert(out.fileName, out.contentHash);
                 }
-                TexturePacker::saveSourceFile(srcPath, doc, target);
+                if (!TexturePacker::saveSourceFile(srcPath, doc, target, &err)) {
+                    ++failCount;
+                    emitLine(QStringLiteral("FAIL [save-source] %1: %2").arg(srcPath, err));
+                    return;
+                }
                 const int done = ++okCount;
                 totalDds += plan.outputs.size();
                 totalSkipped += skipped;
@@ -414,7 +500,7 @@ int main(int argc, char* argv[])
         while (it.hasNext()) srcFiles.append(it.next());
         srcFiles.sort(Qt::CaseInsensitive);
 
-        int fixedNormals = 0, strippedCurv = 0, recoveredOpacity = 0, extractedOpPngs = 0, touchedFiles = 0;
+        int fixedNormals = 0, strippedCurv = 0, recoveredOpacity = 0, extractedOpPngs = 0, touchedFiles = 0, saveFailures = 0;
         QHash<QString, QString> stemOpacityCache; // stemPath -> opacityPngPath (or "" if opaque)
 
         for (const QString& srcPath : srcFiles) {
@@ -462,26 +548,39 @@ int main(int argc, char* argv[])
             const QString curOp = bc.values.value(QStringLiteral("swapA")).toObject().value(QStringLiteral("path")).toString().trimmed();
             if (compMode != QLatin1String("Opaque") && curOp.isEmpty() && !bcStem.isEmpty()) {
                 QString opPng;
-                if (stemOpacityCache.contains(bcStem)) {
-                    opPng = stemOpacityCache.value(bcStem);
+                QString resolvedDds;
+                if (!target.outputTextureDir.isEmpty()) {
+                    const QString baseStemName = QFileInfo(bcStem).fileName();
+                    const QDir ddsDir(target.outputTextureDir);
+                    const QStringList candidates = {
+                        ddsDir.filePath(baseStemName + QStringLiteral("_BC.dds")),
+                        ddsDir.filePath(baseStemName + QStringLiteral("_D.dds")),
+                        ddsDir.filePath(baseStemName + QStringLiteral("_d.dds")),
+                        ddsDir.filePath(baseStemName + QStringLiteral("_bc.dds")),
+                        ddsDir.filePath(baseStemName + QStringLiteral(".dds")),
+                    };
+                    for (const QString& ddsPath : candidates) {
+                        if (QFileInfo::exists(ddsPath)) {
+                            resolvedDds = QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(ddsPath).absoluteFilePath()));
+                            break;
+                        }
+                    }
+                }
+                const QString cacheKey = !resolvedDds.isEmpty() ? resolvedDds.toLower() : bcStem.toLower();
+                if (stemOpacityCache.contains(cacheKey)) {
+                    opPng = stemOpacityCache.value(cacheKey);
                 } else {
-                    const QString candOp = bcStem + QStringLiteral("_geometry_opacity.png");
+                    const QString ddsHash = resolvedDds.isEmpty()
+                        ? QString()
+                        : QString::fromLatin1(QCryptographicHash::hash(resolvedDds.toLower().toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+                    const QString candOp = ddsHash.isEmpty()
+                        ? (bcStem + QStringLiteral("_geometry_opacity.png"))
+                        : QStringLiteral("%1_%2_geometry_opacity.png").arg(bcStem, ddsHash);
                     if (QFileInfo::exists(candOp)) {
                         opPng = candOp;
-                    } else if (!target.outputTextureDir.isEmpty()) {
-                        const QString baseStemName = QFileInfo(bcStem).fileName();
-                        const QDir ddsDir(target.outputTextureDir);
-                        const QStringList candidates = {
-                            ddsDir.filePath(baseStemName + QStringLiteral("_BC.dds")),
-                            ddsDir.filePath(baseStemName + QStringLiteral("_D.dds")),
-                            ddsDir.filePath(baseStemName + QStringLiteral("_d.dds")),
-                            ddsDir.filePath(baseStemName + QStringLiteral("_bc.dds")),
-                            ddsDir.filePath(baseStemName + QStringLiteral(".dds")),
-                        };
-                        for (const QString& ddsPath : candidates) {
-                            if (!QFileInfo::exists(ddsPath)) continue;
-                            QImage img = TextureImage::load(ddsPath, target.outputTextureDir);
-                            if (img.isNull()) continue;
+                    } else if (!resolvedDds.isEmpty()) {
+                        QImage img = TextureImage::load(resolvedDds, target.outputTextureDir);
+                        if (!img.isNull()) {
                             img = img.convertToFormat(QImage::Format_ARGB32);
                             bool hasAlpha = false;
                             for (int y = 0; y < img.height() && !hasAlpha; y += 2) {
@@ -503,13 +602,12 @@ int main(int argc, char* argv[])
                                 if (opImg.save(candOp, "PNG")) {
                                     opPng = candOp;
                                     ++extractedOpPngs;
-                                    emitLine(QStringLiteral("EXTRACTED_OPACITY: %1 -> %2").arg(QFileInfo(ddsPath).fileName(), QFileInfo(candOp).fileName()));
+                                    emitLine(QStringLiteral("EXTRACTED_OPACITY: %1 -> %2").arg(QFileInfo(resolvedDds).fileName(), QFileInfo(candOp).fileName()));
                                 }
-                                break;
                             }
                         }
                     }
-                    stemOpacityCache.insert(bcStem, opPng);
+                    stemOpacityCache.insert(cacheKey, opPng);
                 }
                 if (!opPng.isEmpty()) {
                     bc.values.insert(QStringLiteral("swapA"), QJsonObject{{QStringLiteral("path"), opPng}, {QStringLiteral("channel"), QStringLiteral("R")}});
@@ -521,13 +619,18 @@ int main(int argc, char* argv[])
             }
 
             if (changed) {
-                TexturePacker::saveSourceFile(srcPath, doc, target);
-                ++touchedFiles;
+                QString saveErr;
+                if (TexturePacker::saveSourceFile(srcPath, doc, target, &saveErr)) {
+                    ++touchedFiles;
+                } else {
+                    ++saveFailures;
+                    emitLine(QStringLiteral("FAIL [save-source] %1: %2").arg(srcPath, saveErr));
+                }
             }
         }
-        emitLine(QStringLiteral("REPAIR DONE: %1 files updated (%2 normals plugged, %3 curvature stripped, %4 opacity wired from %5 extracted PNGs)")
-            .arg(touchedFiles).arg(fixedNormals).arg(strippedCurv).arg(recoveredOpacity).arg(extractedOpPngs));
-        return 0;
+        emitLine(QStringLiteral("REPAIR DONE: %1 files updated, %2 save failure(s) (%3 normals plugged, %4 curvature stripped, %5 opacity wired from %6 extracted PNGs)")
+            .arg(touchedFiles).arg(saveFailures).arg(fixedNormals).arg(strippedCurv).arg(recoveredOpacity).arg(extractedOpPngs));
+        return saveFailures == 0 ? 0 : 1;
     }
 
     const int renderBatchIndex = application.arguments().indexOf(QStringLiteral("--render-batch"));

@@ -839,8 +839,27 @@ void HotspotEditorWidget::loadFromPath(const QString& filePath) {
     syncFromDocument();
 }
 
+bool HotspotEditorWidget::confirmDiscardUnsavedChanges() {
+    if (!m_dirty || m_readOnly)
+        return true;
+    const auto choice = QMessageBox::question(
+        this,
+        QStringLiteral("Unsaved Hotspot Layout"),
+        QStringLiteral("The current hotspot layout has unsaved changes.\nSave before continuing?"),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+        QMessageBox::Save);
+    if (choice == QMessageBox::Cancel)
+        return false;
+    if (choice == QMessageBox::Save) {
+        saveCurrentFile();
+        return !m_dirty;
+    }
+    return true;
+}
+
 void HotspotEditorWidget::createNewFile() {
     if (m_readOnly) return;
+    if (!confirmDiscardUnsavedChanges()) return;
     QString suggestedDir = QDir::currentPath();
     QString suggestedName = QStringLiteral("material.hotspot");
     if (!m_materialFilePath.isEmpty()) {
@@ -874,6 +893,7 @@ void HotspotEditorWidget::createNewFile() {
 
 void HotspotEditorWidget::openExistingFile() {
     if (m_readOnly) return;
+    if (!confirmDiscardUnsavedChanges()) return;
     const QString startDir = !m_materialFilePath.isEmpty()
         ? QFileInfo(m_materialFilePath).absolutePath()
         : QDir::currentPath();

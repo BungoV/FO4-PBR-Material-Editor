@@ -163,6 +163,8 @@ private:
         QString currentPage = QStringLiteral("Primary UV Textures");
         bool isLegacyBgsm = false;
         QString legacyPath;
+        std::shared_ptr<Bgsm::Material> legacyMat;
+        bool legacyModified = false;
         QMap<QString, QWidget*> cachedPageByName;
         QMap<QString, std::function<QWidget*()>> cachedPageFactories;
         QUndoStack* undoStack = nullptr;
@@ -175,6 +177,7 @@ private:
     bool openLegacyBgsmTab(const QString& pathSpec);
     void showLegacyBgsmView(const QString& pathSpec);
     void hideLegacyBgsmView();
+    bool saveActiveLegacyMaterial(bool forceAskPath = false);
     void compileLegacyMaterial(bool askOutputPath);
     void decompileLegacyMaterial();
     void convertLegacySourceToPbr();

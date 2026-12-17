@@ -47,6 +47,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QPointer>
+#include <QSaveFile>
 #include <QThreadPool>
 #include <QLineEdit>
 #include <QListWidget>
@@ -403,7 +404,22 @@ void MainWindow::startLiveIpcServer()
         while (QLocalSocket* sock = m_ipcServer->nextPendingConnection()) {
             auto* buf = new QByteArray();
             connect(sock, &QLocalSocket::readyRead, this, [this, sock, buf] {
-                buf->append(sock->readAll());
+                static constexpr qsizetype kMaxIpcFrameBytes = 1024 * 1024; // 1 MiB
+                const QByteArray chunk = sock->readAll();
+                if (buf->size() + chunk.size() > kMaxIpcFrameBytes) {
+                    const int chunkNl = chunk.indexOf('\n');
+                    const qsizetype firstFrameLen = (chunkNl >= 0)
+                        ? (buf->size() + chunkNl)
+                        : (buf->size() + chunk.size());
+                    if (firstFrameLen > kMaxIpcFrameBytes) {
+                        buf->clear();
+                        sock->write("{\"ok\":false,\"error\":\"IPC frame too large\"}\n");
+                        sock->flush();
+                        sock->disconnectFromServer();
+                        return;
+                    }
+                }
+                buf->append(chunk);
                 int nl = buf->indexOf('\n');
                 while (nl >= 0) {
                     const QByteArray line = buf->left(nl).trimmed();
@@ -424,6 +440,12 @@ void MainWindow::startLiveIpcServer()
                     out.append('\n');
                     sock->write(out);
                     sock->flush();
+                }
+                if (buf->size() > kMaxIpcFrameBytes) {
+                    buf->clear();
+                    sock->write("{\"ok\":false,\"error\":\"IPC frame too large\"}\n");
+                    sock->flush();
+                    sock->disconnectFromServer();
                 }
             });
             connect(sock, &QLocalSocket::disconnected, sock, [sock, buf] {
@@ -916,6 +938,24 @@ void MainWindow::buildWindow()
         }
         void clearSecondarySelection() {
             m_selected.clear();
+            syncTabColors();
+            update();
+        }
+        void remapSelectionForMove(int from, int to) {
+            if (from == to || m_selected.isEmpty()) return;
+            QSet<int> remapped;
+            for (int idx : std::as_const(m_selected)) {
+                if (idx == from) {
+                    remapped.insert(to);
+                } else if (from < to && idx > from && idx <= to) {
+                    remapped.insert(idx - 1);
+                } else if (to < from && idx >= to && idx < from) {
+                    remapped.insert(idx + 1);
+                } else {
+                    remapped.insert(idx);
+                }
+            }
+            m_selected = std::move(remapped);
             syncTabColors();
             update();
         }
@@ -1553,10 +1593,18 @@ void MainWindow::buildWindow()
             return;
         int removed = 0;
         for (const QString& p : paths) {
+            const int tabIdx = findOpenTab(p);
+            if (tabIdx >= 0 && !maybeSaveTab(tabIdx))
+                continue;
             if (QFile::moveToTrash(p)) {
                 ++removed;
-                const int tabIdx = findOpenTab(p);
-                if (tabIdx >= 0) closeTab(tabIdx);
+                const int liveTabIdx = findOpenTab(p);
+                if (liveTabIdx >= 0) {
+                    if (liveTabIdx == m_activeTab) m_document.setModified(false);
+                    else m_tabs[liveTabIdx].document.setModified(false);
+                    m_tabs[liveTabIdx].legacyModified = false;
+                    closeTab(liveTabIdx);
+                }
             }
         }
         rebuildMaterialBrowser();
@@ -2341,7 +2389,7 @@ void MainWindow::buildWindow()
         QWidget* m_browser = nullptr;
         QWidget* m_editor = nullptr;
         QWidget* m_inspector = nullptr;
-        QFrame* m_overlay = nullptr;
+        QPointer<QFrame> m_overlay;
         QVector<HandleEntry> m_handles;
         bool m_pressing = false;
         bool m_dragging = false;
@@ -2389,10 +2437,11 @@ void MainWindow::buildWindow()
         if (index >= 0 && index < m_tabs.size() && index != m_activeTab) switchToTab(index);
     });
     connect(m_documentTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(m_documentTabs, &QTabBar::tabMoved, this, [this](int from, int to) {
+    connect(m_documentTabs, &QTabBar::tabMoved, this, [this, multiTabBar](int from, int to) {
         if (from < 0 || from >= m_tabs.size() || to < 0 || to >= m_tabs.size()) return;
         syncActiveTabToList();
         m_tabs.move(from, to);
+        multiTabBar->remapSelectionForMove(from, to);
         m_activeTab = m_documentTabs->currentIndex();
         saveOpenTabsSession();
     });
@@ -4047,9 +4096,14 @@ void MainWindow::showBatchOperations()
                 // Two-way link: record linked .pbrmsrc path back into the .bgsmsrc / .bgemsrc JSON
                 if (mat.linkedPbrSourcePath != outPbrmSrc) {
                     mat.linkedPbrSourcePath = outPbrmSrc;
-                    QFile lf(file);
-                    if (lf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                        lf.write(Bgsm::writeJson(mat));
+                    QSaveFile lf(file);
+                    const QByteArray jsonBytes = Bgsm::writeJson(mat);
+                    if (!lf.open(QIODevice::WriteOnly) || lf.write(jsonBytes) != jsonBytes.size() || !lf.commit()) {
+                        report->appendPlainText(tr("[WARN] %1 converted to %2, but failed to update source backlink: %3")
+                            .arg(fi.fileName(), QFileInfo(outPbrmSrc).fileName(), lf.errorString()));
+                        ++failed;
+                        continue;
+                    }
                 }
                 report->appendPlainText(tr("[CONVERTED] %1 -> %2").arg(fi.fileName(), QFileInfo(outPbrmSrc).fileName()));
                 ++changed;
@@ -5451,8 +5505,52 @@ bool MainWindow::isCompiledReadOnly() const
     return !fn.isEmpty() && fn.endsWith(QStringLiteral(".pbrm"), Qt::CaseInsensitive);
 }
 
+bool MainWindow::saveActiveLegacyMaterial(bool forceAskPath)
+{
+    if (m_activeTab < 0 || m_activeTab >= m_tabs.size() || !m_tabs[m_activeTab].isLegacyBgsm || !m_activeLegacyMat)
+        return false;
+    const QString pathSpec = m_tabs[m_activeTab].legacyPath;
+    const bool isUntitled = pathSpec.startsWith(QStringLiteral("untitled:"));
+    const bool fromBa2 = pathSpec.startsWith(QStringLiteral("ba2://"));
+    const QString srcExt = (m_activeLegacyMat->kind == Bgsm::Kind::Bgem)
+        ? QStringLiteral(".bgemsrc") : QStringLiteral(".bgsmsrc");
+    QString outPath = (!forceAskPath && !isUntitled && !fromBa2 && pathSpec.endsWith(srcExt, Qt::CaseInsensitive))
+        ? pathSpec : QString();
+    if (outPath.isEmpty()) {
+        const QString startDir = !m_browserRoot.isEmpty() ? m_browserRoot : m_recentDirectory;
+        const QString displayPath = isUntitled
+            ? (pathSpec == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
+            : (fromBa2 ? pathSpec.section(QLatin1Char('|'), 1) : pathSpec);
+        const QString defName = QFileInfo(displayPath).completeBaseName() + srcExt;
+        outPath = QFileDialog::getSaveFileName(this, tr("Save Legacy Material Source"),
+            QDir(startDir).filePath(defName),
+            (m_activeLegacyMat->kind == Bgsm::Kind::Bgem)
+                ? tr("BGEM Source (*.bgemsrc);;All Files (*.*)")
+                : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
+        if (outPath.isEmpty()) return false;
+        if (!outPath.endsWith(srcExt, Qt::CaseInsensitive)) outPath += srcExt;
+    }
+    QSaveFile f(outPath);
+    const QByteArray jsonBytes = Bgsm::writeJson(*m_activeLegacyMat);
+    if (!f.open(QIODevice::WriteOnly) || f.write(jsonBytes) != jsonBytes.size() || !f.commit()) {
+        QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1: %2")
+            .arg(QDir::toNativeSeparators(outPath), f.errorString()));
+        return false;
+    }
+    m_tabs[m_activeTab].legacyPath = QDir::cleanPath(outPath);
+    m_tabs[m_activeTab].legacyModified = false;
+    m_activeLegacyPath = m_tabs[m_activeTab].legacyPath;
+    updateWindowTitle();
+    statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(outPath).fileName()), 2500);
+    rebuildMaterialBrowser();
+    if (m_preview) m_preview->reloadSubmeshMaterials();
+    return true;
+}
+
 bool MainWindow::saveDocument()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm)
+        return saveActiveLegacyMaterial(false);
     if (isCompiledReadOnly()) {
         QMessageBox::information(this, tr("Compiled material is read-only"),
             tr("Compiled .pbrm files cannot be edited directly.\n\nUse \"Decompile to .pbrmsrc…\" first to unpack the textures and edit the source material."));
@@ -5492,6 +5590,8 @@ bool MainWindow::saveDocument()
 
 bool MainWindow::saveDocumentAs()
 {
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm)
+        return saveActiveLegacyMaterial(true);
     QString baseDirectory = m_recentDirectory;
     if (baseDirectory.isEmpty()) baseDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     QString suggested = m_document.fileName().isEmpty() ? baseDirectory + QStringLiteral("/material.pbrmsrc") : m_document.fileName();
@@ -5515,7 +5615,20 @@ bool MainWindow::saveDocumentAs()
 bool MainWindow::maybeSaveTab(int index)
 {
     if (index < 0 || index >= m_tabs.size()) return true;
-    if (m_tabs[index].isLegacyBgsm) return true;
+    if (m_tabs[index].isLegacyBgsm) {
+        if (!m_tabs[index].legacyModified) return true;
+        if (index != m_activeTab) switchToTab(index);
+        const QString lp = m_tabs[index].legacyPath;
+        const QString name = lp.startsWith(QStringLiteral("untitled:"))
+            ? (lp == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
+            : QFileInfo(lp).fileName();
+        const auto answer = QMessageBox::warning(this, tr("Unsaved legacy material"),
+            tr("Save changes to %1?").arg(name),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        if (answer == QMessageBox::Cancel) return false;
+        if (answer == QMessageBox::Save) return saveActiveLegacyMaterial(false);
+        return true;
+    }
     const bool mod = (index == m_activeTab) ? m_document.modified() : m_tabs[index].document.modified();
     if (!mod) return true;
     if (index != m_activeTab) switchToTab(index);
@@ -5541,7 +5654,9 @@ void MainWindow::updateWindowTitle()
         const QString dp = isUntitled
             ? (lp == QLatin1String("untitled:bgem") ? QStringLiteral("Untitled.bgemsrc") : QStringLiteral("Untitled.bgsmsrc"))
             : (lp.startsWith(QStringLiteral("ba2://")) ? lp.section(QLatin1Char('|'), 1) : lp);
-        const QString title = tr("%1 - PBRM Editor").arg(QFileInfo(dp).fileName());
+        const QString title = tr("%1%2 - PBRM Editor").arg(
+            QFileInfo(dp).fileName(),
+            m_tabs[m_activeTab].legacyModified ? QStringLiteral(" *") : QString());
         setWindowTitle(title);
         if (m_titleLabel) m_titleLabel->setText(title);
         refreshTabBar();
@@ -5662,14 +5777,19 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     Bgsm::Material mat;
     QString parseErr;
     bool ok = false;
-    if (isUntitled) {
+    std::shared_ptr<Bgsm::Material> existingLiveMat;
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm && m_tabs[m_activeTab].legacyMat) {
+        existingLiveMat = m_tabs[m_activeTab].legacyMat;
+        mat = *existingLiveMat;
+        ok = true;
+    } else if (isUntitled) {
         mat.kind = (pathSpec == QLatin1String("untitled:bgem")) ? Bgsm::Kind::Bgem : Bgsm::Kind::Bgsm;
         mat.version = 2;
         ok = true;
     } else {
         ok = readBgsmBytes(pathSpec, &raw) && Bgsm::read(raw, &mat, &parseErr);
     }
-    if (ok && !mat.rootMaterialPath.isEmpty()) {
+    if (!existingLiveMat && ok && !mat.rootMaterialPath.isEmpty()) {
         Bgsm::resolveRootChain(&mat, [&](const QString& rel, QByteArray* out) -> bool {
             QString r = QDir::fromNativeSeparators(rel.trimmed());
             if (!r.startsWith(QStringLiteral("materials/"), Qt::CaseInsensitive))
@@ -5683,7 +5803,9 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     }
 
     // Shared mutable state for live viewport editing of this .bgsm / .bgem tab
-    auto liveMat = std::make_shared<Bgsm::Material>(mat);
+    auto liveMat = existingLiveMat ? existingLiveMat : std::make_shared<Bgsm::Material>(mat);
+    if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm)
+        m_tabs[m_activeTab].legacyMat = liveMat;
     m_activeLegacyMat = liveMat;
     m_activeLegacyPath = pathSpec;
     m_activeLegacyTexRoot = texRoot;
@@ -5705,7 +5827,13 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
     if (m_compileDropButton) {
         m_compileDropButton->setEnabled(ok && isSourceFormat);
     }
-    auto pushLive = [this, pathSpec, liveMat]() {
+    auto pushLive = [this, pathSpec, liveMat, isSourceFormat]() {
+        if (isSourceFormat && m_activeTab >= 0 && m_activeTab < m_tabs.size()
+            && m_tabs[m_activeTab].isLegacyBgsm && m_tabs[m_activeTab].legacyMat == liveMat
+            && !m_tabs[m_activeTab].legacyModified) {
+            m_tabs[m_activeTab].legacyModified = true;
+            updateWindowTitle();
+        }
         if (m_preview) m_preview->updateLiveLegacyMaterial(pathSpec, *liveMat);
     };
 
@@ -5797,15 +5925,17 @@ void MainWindow::showLegacyBgsmView(const QString& pathSpec)
                             : tr("BGSM Source (*.bgsmsrc);;All Files (*.*)"));
                     if (outPath.isEmpty()) return;
                 }
-                QFile f(outPath);
-                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                    QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1").arg(QDir::toNativeSeparators(outPath)));
+                QSaveFile f(outPath);
+                const QByteArray jsonBytes = Bgsm::writeJson(*liveMat);
+                if (!f.open(QIODevice::WriteOnly) || f.write(jsonBytes) != jsonBytes.size() || !f.commit()) {
+                    QMessageBox::warning(this, tr("Save failed"), tr("Could not write %1: %2")
+                        .arg(QDir::toNativeSeparators(outPath), f.errorString()));
                     return;
                 }
-                f.write(Bgsm::writeJson(*liveMat));
-                f.close();
                 if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm) {
                     m_tabs[m_activeTab].legacyPath = QDir::cleanPath(outPath);
+                    m_tabs[m_activeTab].legacyModified = false;
+                    m_activeLegacyPath = m_tabs[m_activeTab].legacyPath;
                     updateWindowTitle();
                 }
                 statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(outPath).fileName()), 2500);
@@ -6637,10 +6767,31 @@ void MainWindow::restoreLastSession()
     restored.reserve(openTabs.size());
     for (const QString& path : openTabs) {
         if (path.isEmpty() || !QFileInfo::exists(path)) continue;
+        const QString sidecar = autosaveFileName(path);
+        bool restoredFromAutosave = false;
+        if (!sidecar.isEmpty() && QFileInfo::exists(sidecar)
+            && QFileInfo(sidecar).lastModified() > QFileInfo(path).lastModified()) {
+            const auto answer = QMessageBox::question(this, tr("Recover material"),
+                tr("A newer autosave snapshot exists for %1.\nRestore the recovered changes?").arg(QFileInfo(path).fileName()),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+            if (answer == QMessageBox::Yes) restoredFromAutosave = true;
+            else QFile::remove(sidecar);
+        }
         Pbr::MaterialDocument loaded;
         QString err;
-        if (loaded.load(path, &err))
+        bool ok = loaded.load(restoredFromAutosave ? sidecar : path, &err);
+        if (!ok && restoredFromAutosave) {
+            QFile::remove(sidecar);
+            restoredFromAutosave = false;
+            ok = loaded.load(path, &err);
+        }
+        if (ok) {
+            if (restoredFromAutosave) {
+                loaded.setFileName(path);
+                loaded.setModified(true);
+            }
             restored.push_back(OpenTab{loaded, QStringLiteral("Primary UV Textures")});
+        }
     }
     if (restored.isEmpty()) {
         const QString lastFile = settings.value(QStringLiteral("lastFile")).toString();
@@ -7413,10 +7564,17 @@ void MainWindow::showCompileDialog()
         QSet<QString> protectedStale;
         if (!confirmCompileSafetyWarnings(&dialog, outPbrmPath, m_document.fileName(), inputs, currentPlan, m_browserRoot, &protectedStale))
             return;
+        const auto normDir = [](const QString& d) {
+            return QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(d).absoluteFilePath())).toLower();
+        };
+        const bool sameOutTexDir = target.outputTextureDir.isEmpty()
+            || normDir(currentOptions.outputTextureDir) == normDir(target.outputTextureDir);
         QStringList removablePrev;
-        for (const QString& prev : target.lastCompiledFiles) {
-            if (!protectedStale.contains(prev.toLower()))
-                removablePrev.append(prev);
+        if (sameOutTexDir) {
+            for (const QString& prev : target.lastCompiledFiles) {
+                if (!protectedStale.contains(prev.toLower()))
+                    removablePrev.append(prev);
+            }
         }
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QString err;
@@ -7639,10 +7797,12 @@ void MainWindow::compileLegacyMaterial(bool askOutputPath)
         && !m_activeLegacyPath.startsWith(QStringLiteral("untitled:"))
         && !m_activeLegacyPath.startsWith(QStringLiteral("ba2://"))
         && m_activeLegacyPath.endsWith(srcExt, Qt::CaseInsensitive)) {
-        QFile f(m_activeLegacyPath);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            f.write(Bgsm::writeJson(*m_activeLegacyMat));
-            f.close();
+        QSaveFile f(m_activeLegacyPath);
+        const QByteArray jsonBytes = Bgsm::writeJson(*m_activeLegacyMat);
+        if (!f.open(QIODevice::WriteOnly) || f.write(jsonBytes) != jsonBytes.size() || !f.commit()) {
+            QMessageBox::warning(this, tr("Partial Compile Result"),
+                tr("Compiled binary %1 succeeded, but failed to update source metadata in %2: %3")
+                    .arg(QFileInfo(outPath).fileName(), QFileInfo(m_activeLegacyPath).fileName(), f.errorString()));
         }
     }
 
@@ -8090,9 +8250,13 @@ void MainWindow::convertLegacySourceToPbr()
     // Two-way link: persist linkedPbrSourcePath back into the .bgsmsrc / .bgemsrc file so both know about each other
     if (isSavedSrc) {
         m_activeLegacyMat->linkedPbrSourcePath = cleanOut;
-        QFile sf(srcPath);
-        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            sf.write(Bgsm::writeJson(*m_activeLegacyMat));
+        QSaveFile sf(srcPath);
+        const QByteArray jsonBytes = Bgsm::writeJson(*m_activeLegacyMat);
+        if (!sf.open(QIODevice::WriteOnly) || sf.write(jsonBytes) != jsonBytes.size() || !sf.commit()) {
+            QMessageBox::warning(this, tr("Partial Conversion Result"),
+                tr("Created %1, but failed to write backlink into %2: %3")
+                    .arg(QFileInfo(cleanOut).fileName(), QFileInfo(srcPath).fileName(), sf.errorString()));
+        }
     }
 
     statusBar()->showMessage(tr("Converted %1 -> %2 (two-way linked)")

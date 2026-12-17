@@ -917,7 +917,9 @@ QJsonObject stateToDefinitionJson(const SurfaceStateSpec& state)
 
 } // namespace
 
-QVector<SurfaceStateSpec> resolveSurfaceStates(const MaterialDocument& document)
+namespace {
+
+QVector<SurfaceStateSpec> resolveSurfaceStatesInternal(const MaterialDocument& document, bool includeDisabled)
 {
     // Slots 0-4 default to the factory presets (overridden by any legacy
     // named-group constants, so pre-redesign documents keep their exact look);
@@ -977,9 +979,16 @@ QVector<SurfaceStateSpec> resolveSurfaceStates(const MaterialDocument& document)
         state.slot = slot;
         const QJsonObject group = document.settingGroup(QStringLiteral("SurfaceStates/State%1").arg(slot));
         if (!group.isEmpty()) applyStateJson(state, group);
-        if (state.enabled) states.append(state);
+        if (includeDisabled || state.enabled) states.append(state);
     }
     return states;
+}
+
+} // namespace
+
+QVector<SurfaceStateSpec> resolveSurfaceStates(const MaterialDocument& document)
+{
+    return resolveSurfaceStatesInternal(document, false);
 }
 
 QVector<float> surfaceStateInteractions(const QVector<SurfaceStateSpec>& states, const QVector<float>& amounts)
@@ -1162,7 +1171,7 @@ int stripLegacySurfaceData(MaterialDocument& document)
 
 bool extractLegacyStates(const MaterialDocument& document, const QString& fileName, QString* error)
 {
-    return saveSurfaceStateDefinitions(fileName, resolveSurfaceStates(document), error);
+    return saveSurfaceStateDefinitions(fileName, resolveSurfaceStatesInternal(document, true), error);
 }
 
 QVector<SurfaceStateSpec> activeSurfaceStateDefinitions(QString* sourcePath)

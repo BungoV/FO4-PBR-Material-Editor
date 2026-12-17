@@ -846,7 +846,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float nDotV = max(dot(N, V), 1e-4);
 
         float4 specSample = isBorder ? float4(1.0, 1.0, 1.0, 0.25) : uSpecColorTex.SampleLevel(uLinearClamp, hitUv, 0.0);
-        float ior = ((texFlags2 & 32) != 0) ? lerp(1.0, 3.0, specSample.a) : max(uSpecColorIor.w, 0.0);
+        float ior = ((texFlags2 & 32) != 0) ? (specSample.a * max(uSpecColorIor.w, 1e-4)) : max(uSpecColorIor.w, 0.0);
         float iorF0 = (ior > 0.0) ? pow((ior - 1.0) / (ior + 1.0), 2.0) : 1.0;
         float3 specTint = ((texFlags2 & 16) != 0) ? srgbToLinear(specSample.rgb) : srgbToLinear(uSpecColorIor.rgb);
         float3 dielectricF0 = specTint * iorF0 * specWeight;

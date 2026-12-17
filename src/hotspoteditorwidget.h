@@ -30,6 +30,7 @@ public:
     void setReadOnly(bool readOnly);
     QString resolvedHotspotPath() const;
     bool isDirty() const { return m_dirty; }
+    bool confirmDiscardUnsavedChanges();
 
 signals:
     void hotspotFileChanged(const QString& authoredPath);

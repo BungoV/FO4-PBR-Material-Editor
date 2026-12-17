@@ -4175,73 +4175,119 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         s_misc2Packed = packChannel(coatParamsRaw, 0, 77, coatParamsRaw, 1, 255, txParamsRaw, 0, 0, txParamsRaw, 1, 128);
     }
 
-    // Combined Material (m_uvSet == 3): composite UV1 & UV2 over UV0 on CPU (cached by image keys)
+    // Combined Material (m_uvSet == 3): composite UV1 & UV2 over UV0 on CPU (cached by image keys & composition params)
     QImage effectiveBaseImg = m_baseImage;
     QImage effectiveRmaosImg = m_rmaosImage;
     QImage effectiveEmissiveImg = m_emissiveImage;
     if (m_uvSet == 3 && (m_secondaryLayerActive || m_tertiaryLayerActive)) {
-        auto compositeLayer = [](const QImage& baseImg, const QColor& baseDef,
-                                 const QImage& overImg, const QColor& overDef,
-                                 const QImage& covImg, float constCov, float bias, float contrast, float softness,
-                                 bool isNormal) -> QImage {
-            if (overImg.isNull() && overDef == baseDef && constCov <= 1e-4f) return baseImg;
-            const int w = std::max({baseImg.width(), overImg.width(), covImg.width(), 64});
-            const int h = std::max({baseImg.height(), overImg.height(), covImg.height(), 64});
-            auto prep = [w, h](const QImage& img) -> QImage {
-                if (img.isNull()) return {};
-                QImage r = (img.width() == w && img.height() == h) ? img : img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                return (r.format() == QImage::Format_RGBA8888) ? r : r.convertToFormat(QImage::Format_RGBA8888);
-            };
-            const QImage pb = prep(baseImg), po = prep(overImg), pc = prep(covImg);
-            QImage out(w, h, QImage::Format_RGBA8888);
-            const uchar bDef[4] = {uchar(baseDef.red()), uchar(baseDef.green()), uchar(baseDef.blue()), uchar(baseDef.alpha())};
-            const uchar oDef[4] = {uchar(overDef.red()), uchar(overDef.green()), uchar(overDef.blue()), uchar(overDef.alpha())};
-            const float soft = std::max(softness, 1e-3f);
-            for (int y = 0; y < h; ++y) {
-                uchar* dst = out.scanLine(y);
-                const uchar* sb = pb.isNull() ? nullptr : pb.constScanLine(y);
-                const uchar* so = po.isNull() ? nullptr : po.constScanLine(y);
-                const uchar* sc = pc.isNull() ? nullptr : pc.constScanLine(y);
-                for (int x = 0; x < w; ++x) {
-                    const float rawCov = sc ? (sc[x * 4 + 0] / 255.0f) : constCov;
-                    float t = (rawCov - 0.5f) * contrast + 0.5f + bias;
-                    t = std::clamp((t - (0.5f - soft * 0.5f)) / soft, 0.0f, 1.0f);
-                    t = t * t * (3.0f - 2.0f * t);
-                    for (int c = 0; c < 4; ++c) {
-                        const float bv = sb ? sb[x * 4 + c] : bDef[c];
-                        const float ov = so ? so[x * 4 + c] : oDef[c];
-                        const float v = (isNormal && c == 3) ? bv : (bv + (ov - bv) * t);
-                        dst[x * 4 + c] = uchar(std::clamp(v + 0.5f, 0.0f, 255.0f));
+        QByteArray compKey;
+        auto appendVal = [&compKey](const auto& v) {
+            compKey.append(reinterpret_cast<const char*>(&v), sizeof(v));
+        };
+        const qint64 imgKeys[] = {
+            effectiveBaseImg.cacheKey(), effectiveNormalImg.cacheKey(),
+            effectiveRmaosImg.cacheKey(), effectiveEmissiveImg.cacheKey(),
+            m_secondaryBaseImage.cacheKey(), m_secondaryNormalImage.cacheKey(),
+            m_secondaryRmaosImage.cacheKey(), m_secondaryEmissiveImage.cacheKey(),
+            m_layerCoverageImage.cacheKey(),
+            m_tertiaryBaseImage.cacheKey(), m_tertiaryNormalImage.cacheKey(),
+            m_tertiaryRmaosImage.cacheKey(), m_tertiaryEmissiveImage.cacheKey(),
+            m_tertiaryCoverageImage.cacheKey(),
+        };
+        compKey.append(reinterpret_cast<const char*>(imgKeys), sizeof(imgKeys));
+        const QRgb colorKeys[] = {
+            m_baseColor.rgba(), m_normalColor.rgba(), m_emissiveColor.rgba(),
+            m_secondaryBaseColor.rgba(), m_secondaryNormalColor.rgba(), m_secondaryEmissiveColor.rgba(),
+            m_tertiaryBaseColor.rgba(), m_tertiaryNormalColor.rgba(), m_tertiaryEmissiveColor.rgba(),
+        };
+        compKey.append(reinterpret_cast<const char*>(colorKeys), sizeof(colorKeys));
+        const float floatKeys[] = {
+            m_roughness, m_metallic, m_ao, m_specularWeight,
+            m_secondaryRoughness, m_secondaryMetallic, m_secondaryAo, m_secondarySpecularWeight, m_secondaryEmissiveIntensity,
+            m_hasLayerCoverage ? m_layerCoverageFallback : m_constantCoverage, m_coverageBias, m_coverageContrast, m_coverageSoftness,
+            m_tertiaryRoughness, m_tertiaryMetallic, m_tertiaryAo, m_tertiarySpecularWeight, m_tertiaryEmissiveIntensity,
+            m_hasTertiaryCoverage ? m_tertiaryCoverageFallback : m_tConstantCoverage, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness,
+        };
+        compKey.append(reinterpret_cast<const char*>(floatKeys), sizeof(floatKeys));
+        appendVal(m_secondaryLayerActive);
+        appendVal(m_tertiaryLayerActive);
+
+        static QByteArray s_combinedKey;
+        static QImage s_combinedBase, s_combinedNormal, s_combinedRmaos, s_combinedEmissive;
+        if (compKey == s_combinedKey) {
+            effectiveBaseImg = s_combinedBase;
+            effectiveNormalImg = s_combinedNormal;
+            effectiveRmaosImg = s_combinedRmaos;
+            effectiveEmissiveImg = s_combinedEmissive;
+        } else {
+            auto compositeLayer = [](const QImage& baseImg, const QColor& baseDef,
+                                     const QImage& overImg, const QColor& overDef,
+                                     const QImage& covImg, float constCov, float bias, float contrast, float softness,
+                                     bool isNormal) -> QImage {
+                if (overImg.isNull() && overDef == baseDef && constCov <= 1e-4f) return baseImg;
+                const int w = std::max({baseImg.width(), overImg.width(), covImg.width(), 64});
+                const int h = std::max({baseImg.height(), overImg.height(), covImg.height(), 64});
+                auto prep = [w, h](const QImage& img) -> QImage {
+                    if (img.isNull()) return {};
+                    QImage r = (img.width() == w && img.height() == h) ? img : img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    return (r.format() == QImage::Format_RGBA8888) ? r : r.convertToFormat(QImage::Format_RGBA8888);
+                };
+                const QImage pb = prep(baseImg), po = prep(overImg), pc = prep(covImg);
+                QImage out(w, h, QImage::Format_RGBA8888);
+                const uchar bDef[4] = {uchar(baseDef.red()), uchar(baseDef.green()), uchar(baseDef.blue()), uchar(baseDef.alpha())};
+                const uchar oDef[4] = {uchar(overDef.red()), uchar(overDef.green()), uchar(overDef.blue()), uchar(overDef.alpha())};
+                const float soft = std::max(softness, 1e-3f);
+                for (int y = 0; y < h; ++y) {
+                    uchar* dst = out.scanLine(y);
+                    const uchar* sb = pb.isNull() ? nullptr : pb.constScanLine(y);
+                    const uchar* so = po.isNull() ? nullptr : po.constScanLine(y);
+                    const uchar* sc = pc.isNull() ? nullptr : pc.constScanLine(y);
+                    for (int x = 0; x < w; ++x) {
+                        const float rawCov = sc ? (sc[x * 4 + 0] / 255.0f) : constCov;
+                        float t = (rawCov - 0.5f) * contrast + 0.5f + bias;
+                        t = std::clamp((t - (0.5f - soft * 0.5f)) / soft, 0.0f, 1.0f);
+                        t = t * t * (3.0f - 2.0f * t);
+                        for (int c = 0; c < 4; ++c) {
+                            const float bv = sb ? sb[x * 4 + c] : bDef[c];
+                            const float ov = so ? so[x * 4 + c] : oDef[c];
+                            const float v = (isNormal && c == 3) ? bv : (bv + (ov - bv) * t);
+                            dst[x * 4 + c] = uchar(std::clamp(v + 0.5f, 0.0f, 255.0f));
+                        }
                     }
                 }
-            }
-            return out;
-        };
-        if (m_secondaryLayerActive) {
-            const float cCov = m_hasLayerCoverage ? m_layerCoverageFallback : m_constantCoverage;
-            effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_secondaryBaseImage, m_secondaryBaseColor,
-                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
-            effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_secondaryNormalImage, m_secondaryNormalColor,
-                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, true);
-            effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
-                m_secondaryRmaosImage, QColor::fromRgbF(m_secondaryRoughness, m_secondaryMetallic, m_secondaryAo, m_secondarySpecularWeight),
-                m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
-            if (!m_secondaryEmissiveImage.isNull() || m_secondaryEmissiveIntensity > 1e-4f)
-                effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_secondaryEmissiveImage, m_secondaryEmissiveColor,
+                return out;
+            };
+            if (m_secondaryLayerActive) {
+                const float cCov = m_hasLayerCoverage ? m_layerCoverageFallback : m_constantCoverage;
+                effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_secondaryBaseImage, m_secondaryBaseColor,
                     m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
-        }
-        if (m_tertiaryLayerActive) {
-            const float cCov = m_hasTertiaryCoverage ? m_tertiaryCoverageFallback : m_tConstantCoverage;
-            effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_tertiaryBaseImage, m_tertiaryBaseColor,
-                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
-            effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_tertiaryNormalImage, m_tertiaryNormalColor,
-                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, true);
-            effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
-                m_tertiaryRmaosImage, QColor::fromRgbF(m_tertiaryRoughness, m_tertiaryMetallic, m_tertiaryAo, m_tertiarySpecularWeight),
-                m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
-            if (!m_tertiaryEmissiveImage.isNull() || m_tertiaryEmissiveIntensity > 1e-4f)
-                effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_tertiaryEmissiveImage, m_tertiaryEmissiveColor,
+                effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_secondaryNormalImage, m_secondaryNormalColor,
+                    m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, true);
+                effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
+                    m_secondaryRmaosImage, QColor::fromRgbF(m_secondaryRoughness, m_secondaryMetallic, m_secondaryAo, m_secondarySpecularWeight),
+                    m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
+                if (!m_secondaryEmissiveImage.isNull() || m_secondaryEmissiveIntensity > 1e-4f)
+                    effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_secondaryEmissiveImage, m_secondaryEmissiveColor,
+                        m_layerCoverageImage, cCov, m_coverageBias, m_coverageContrast, m_coverageSoftness, false);
+            }
+            if (m_tertiaryLayerActive) {
+                const float cCov = m_hasTertiaryCoverage ? m_tertiaryCoverageFallback : m_tConstantCoverage;
+                effectiveBaseImg = compositeLayer(effectiveBaseImg, m_baseColor, m_tertiaryBaseImage, m_tertiaryBaseColor,
                     m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+                effectiveNormalImg = compositeLayer(effectiveNormalImg, m_normalColor, m_tertiaryNormalImage, m_tertiaryNormalColor,
+                    m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, true);
+                effectiveRmaosImg = compositeLayer(effectiveRmaosImg, QColor::fromRgbF(m_roughness, m_metallic, m_ao, m_specularWeight),
+                    m_tertiaryRmaosImage, QColor::fromRgbF(m_tertiaryRoughness, m_tertiaryMetallic, m_tertiaryAo, m_tertiarySpecularWeight),
+                    m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+                if (!m_tertiaryEmissiveImage.isNull() || m_tertiaryEmissiveIntensity > 1e-4f)
+                    effectiveEmissiveImg = compositeLayer(effectiveEmissiveImg, m_emissiveColor, m_tertiaryEmissiveImage, m_tertiaryEmissiveColor,
+                        m_tertiaryCoverageImage, cCov, m_tCoverageBias, m_tCoverageContrast, m_tCoverageSoftness, false);
+            }
+            s_combinedKey = compKey;
+            s_combinedBase = effectiveBaseImg;
+            s_combinedNormal = effectiveNormalImg;
+            s_combinedRmaos = effectiveRmaosImg;
+            s_combinedEmissive = effectiveEmissiveImg;
         }
     }
 
@@ -4580,6 +4626,8 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         | (hasCoatNormalMap ? 64 : 0) | (hasCoatRoughMap ? 128 : 0) | (hasCoatWeightMap ? 256 : 0)
         | (hasFuzzMap ? 512 : 0) | (hasFilmThickMap ? 1024 : 0) | (hasFilmWeightMap ? 2048 : 0);
     p.uniforms.uSubsurfaceBaseShape[3] = float(texFlags2);
+    if (hasSpecIorMap)
+        p.uniforms.uSpecColorIor[3] = std::max(1e-4f, float(specSlot.values.value(QStringLiteral("specular_ior_max")).toDouble(4.25)));
 
     // Custom / FO4 extension effects: Glints, Retroreflection, Anisotropy, Fresnel Rim
     const auto retroSlot = slot(QStringLiteral("Retroreflection"));
@@ -7137,6 +7185,13 @@ void MaterialPreviewWidget::loadSubmeshAssignments()
                 m_submeshAssignments.insert(it.key(),stored);
                 continue;
             }
+            if(stored.startsWith(QStringLiteral("ba2://"))){
+                const QString body=stored.mid(6);
+                const int sep=body.indexOf(QLatin1Char('|'));
+                if(sep>0 && TextureArchive::contains(body.left(sep),body.mid(sep+1)))
+                    m_submeshAssignments.insert(it.key(),stored);
+                continue;
+            }
             const QString resolved=QDir::isAbsolutePath(stored)?stored:QDir::cleanPath(meshDir.filePath(stored));
             if(QFileInfo::exists(resolved))
                 m_submeshAssignments.insert(it.key(),resolved);
@@ -7164,7 +7219,7 @@ void MaterialPreviewWidget::saveSubmeshAssignments() const
     const QDir meshDir=QFileInfo(m_assignmentsMeshPath).dir();
     QJsonObject assignments;
     for(auto it=m_submeshAssignments.begin();it!=m_submeshAssignments.end();++it){
-        if(it.value().contains(QStringLiteral("::"))){
+        if(it.value().contains(QStringLiteral("::")) || it.value().startsWith(QStringLiteral("ba2://"))){
             assignments.insert(it.key(),it.value());
         } else {
             const QString relative=meshDir.relativeFilePath(it.value());
@@ -7239,6 +7294,16 @@ void MaterialPreviewWidget::showSubmeshMaterialsDialog()
     for(int i=0;i<mesh.submeshes.size();++i){
         const QString path=pathEdits[i]->text().trimmed();
         if(path.isEmpty())continue;
+        if(path.startsWith(QStringLiteral("ba2://"))){
+            const QString body=path.mid(6);
+            const int sep=body.indexOf(QLatin1Char('|'));
+            if(sep<=0 || !TextureArchive::contains(body.left(sep),body.mid(sep+1))){
+                missing<<tr("%1: %2").arg(mesh.submeshes[i].name,path);
+                continue;
+            }
+            m_submeshAssignments.insert(mesh.submeshes[i].name,path);
+            continue;
+        }
         if(!QFileInfo::exists(path)){missing<<tr("%1: %2").arg(mesh.submeshes[i].name,path);continue;}
         m_submeshAssignments.insert(mesh.submeshes[i].name,path);
     }
@@ -7773,7 +7838,16 @@ void MaterialPreviewWidget::previewSlotInput(const QString& descriptor)
         }
     }
     m_materialCanvas->setNodeOutputImage(img);
-    m_materialCanvas->setDebugView(PbrPreviewGL::DebugView::NodeOutput);
+    m_textureName = paramName;
+    m_textureColor = QColor(120, 136, 168);
+    m_textureError.clear();
+    m_textureImage = img;
+    m_title->setText(paramName + tr(" - Texture Preview"));
+    m_textureCanvas->showTexture(paramName, img, m_textureColor, QStringLiteral("RGBA"), QString());
+    m_stack->setCurrentWidget(m_textureCanvas);
+    m_controls->hide();
+    m_buttonHost->show();
+    rebuildChannelButtons(isColor ? QStringList{QStringLiteral("RGB")} : QStringList{QStringLiteral("R")});
 }
 
 void MaterialPreviewWidget::refreshCustomViewPickerEntries()

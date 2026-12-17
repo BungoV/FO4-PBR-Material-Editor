@@ -1247,43 +1247,56 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                                         const QString opacityFile = QDir::fromNativeSeparators(
                                             fi.absoluteDir().filePath(baseStem + QStringLiteral("_geometry_opacity.png")));
                                         const bool isPng = fi.suffix().compare(QLatin1String("png"), Qt::CaseInsensitive) == 0;
-                                        const QString rgbBaseFile = isPng
-                                            ? QDir::fromNativeSeparators(fi.absoluteFilePath())
+                                        QString rgbBaseFile = isPng
+                                            ? QDir::fromNativeSeparators(fi.absoluteDir().filePath(baseStem + QStringLiteral("_base_color_rgb.png")))
                                             : QDir::fromNativeSeparators(fi.absoluteDir().filePath(baseStem + QStringLiteral("_base_color.png")));
+                                        if (QFileInfo(rgbBaseFile).absoluteFilePath().compare(fi.absoluteFilePath(), Qt::CaseInsensitive) == 0)
+                                            rgbBaseFile = QDir::fromNativeSeparators(fi.absoluteDir().filePath(fi.completeBaseName() + QStringLiteral("_rgb.png")));
 
                                         QMessageBox box(this);
                                         box.setIcon(QMessageBox::Question);
                                         box.setWindowTitle(tr("Alpha Channel Detected in Base Color"));
                                         box.setText(tr("\"%1\" contains a transparency / opacity alpha channel.").arg(fi.fileName()));
-                                        box.setInformativeText(tr("Separate it into a clean RGB Base Color and a standalone Geometry Opacity mask (%1), and hook up both inputs?")
-                                                                   .arg(QFileInfo(opacityFile).fileName()));
+                                        box.setInformativeText(tr("Separate it into a clean RGB Base Color (%1) and a standalone Geometry Opacity mask (%2), and hook up both inputs?")
+                                                                   .arg(QFileInfo(rgbBaseFile).fileName(), QFileInfo(opacityFile).fileName()));
                                         QPushButton* splitBtn = box.addButton(tr("Separate && Hook Up Both"), QMessageBox::AcceptRole);
                                         box.addButton(tr("Keep Base Color Only"), QMessageBox::RejectRole);
                                         box.setDefaultButton(splitBtn);
                                         box.exec();
 
                                         if (box.clickedButton() == splitBtn) {
-                                            const int w = argb.width(), h = argb.height();
-                                            QImage opImg(w, h, QImage::Format_Grayscale8);
-                                            QImage rgbImg(w, h, QImage::Format_RGB888);
-                                            for (int y = 0; y < h; ++y) {
-                                                const auto* sRow = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
-                                                uchar* oRow = opImg.scanLine(y);
-                                                uchar* rRow = rgbImg.scanLine(y);
-                                                for (int x = 0; x < w; ++x) {
-                                                    const QRgb px = sRow[x];
-                                                    oRow[x] = static_cast<uchar>(qAlpha(px));
-                                                    rRow[x * 3 + 0] = static_cast<uchar>(qRed(px));
-                                                    rRow[x * 3 + 1] = static_cast<uchar>(qGreen(px));
-                                                    rRow[x * 3 + 2] = static_cast<uchar>(qBlue(px));
-                                                }
+                                            QStringList existingTargets;
+                                            if (QFileInfo::exists(rgbBaseFile)) existingTargets << QFileInfo(rgbBaseFile).fileName();
+                                            if (QFileInfo::exists(opacityFile)) existingTargets << QFileInfo(opacityFile).fileName();
+                                            bool proceedOverwrite = true;
+                                            if (!existingTargets.isEmpty()) {
+                                                proceedOverwrite = QMessageBox::question(this, tr("Overwrite Existing Files?"),
+                                                    tr("The following output file(s) already exist:\n%1\n\nOverwrite them?").arg(existingTargets.join(QStringLiteral("\n"))),
+                                                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
                                             }
-                                            if (opImg.save(opacityFile, "PNG") && rgbImg.save(rgbBaseFile, "PNG")) {
-                                                effectivePath = rgbBaseFile;
-                                                splitOpacityPath = opacityFile;
-                                            } else {
-                                                QMessageBox::warning(this, tr("Split Alpha Failed"),
-                                                    tr("Could not write separated PNG files next to \"%1\".").arg(fi.fileName()));
+                                            if (proceedOverwrite) {
+                                                const int w = argb.width(), h = argb.height();
+                                                QImage opImg(w, h, QImage::Format_Grayscale8);
+                                                QImage rgbImg(w, h, QImage::Format_RGB888);
+                                                for (int y = 0; y < h; ++y) {
+                                                    const auto* sRow = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+                                                    uchar* oRow = opImg.scanLine(y);
+                                                    uchar* rRow = rgbImg.scanLine(y);
+                                                    for (int x = 0; x < w; ++x) {
+                                                        const QRgb px = sRow[x];
+                                                        oRow[x] = static_cast<uchar>(qAlpha(px));
+                                                        rRow[x * 3 + 0] = static_cast<uchar>(qRed(px));
+                                                        rRow[x * 3 + 1] = static_cast<uchar>(qGreen(px));
+                                                        rRow[x * 3 + 2] = static_cast<uchar>(qBlue(px));
+                                                    }
+                                                }
+                                                if (opImg.save(opacityFile, "PNG") && rgbImg.save(rgbBaseFile, "PNG")) {
+                                                    effectivePath = rgbBaseFile;
+                                                    splitOpacityPath = opacityFile;
+                                                } else {
+                                                    QMessageBox::warning(this, tr("Split Alpha Failed"),
+                                                        tr("Could not write separated PNG files next to \"%1\".").arg(fi.fileName()));
+                                                }
                                             }
                                         }
                                     }
@@ -1317,12 +1330,24 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                                         s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
                                     if (paramName == QLatin1String("curvature"))
                                         s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
-                                    if (paramName == QLatin1String("porosity"))
+                                    if (paramName == QLatin1String("porosity")) {
                                         s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
-                                    if (paramName == QLatin1String("specular_weight"))
+                                        s.values.insert(QStringLiteral("specular_weight_enabled"), false);
+                                        s.values.insert(QStringLiteral("specular_weight_override"), true);
+                                    }
+                                    if (paramName == QLatin1String("specular_weight")) {
                                         s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("SpecularWeight"));
+                                        s.values.insert(QStringLiteral("porosity_enabled"), false);
+                                        s.values.insert(QStringLiteral("porosity_override"), true);
+                                    }
                                 } else {
-                                    s.values.remove(swapKey);
+                                    const bool sharedRmaosA = (paramName == QLatin1String("porosity") || paramName == QLatin1String("specular_weight"));
+                                    const QString carries = s.values.value(QStringLiteral("rmaos_alpha_carries")).toString();
+                                    const bool ownsRmaosA = !sharedRmaosA
+                                        || (paramName == QLatin1String("porosity") && carries == QLatin1String("Porosity"))
+                                        || (paramName == QLatin1String("specular_weight") && carries == QLatin1String("SpecularWeight"));
+                                    if (ownsRmaosA)
+                                        s.values.remove(swapKey);
                                 }
                             }
                             if (!splitOpacityPath.isEmpty()) {
@@ -1385,6 +1410,10 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
             });
             connect(card, &OpenPbrInputCard::fillMatchingRequested, this, fillMatchingMaps);
             connect(card, &OpenPbrInputCard::toolsRequested, this, [this, uvSet, sk, spec, pageTitle, allSpecs](const QString& slotKey, const QString& paramName, const QPoint& globalPos) {
+                if (isCompiledReadOnly()) {
+                    statusBar()->showMessage(tr("Compiled .pbrm is read-only — decompile to .pbrmsrc to use texture authoring tools."), 4000);
+                    return;
+                }
                 QVector<QPair<QString, QString>> allInputChoices;
                 allInputChoices.reserve(allSpecs.size());
                 for (const OpenPbrInputSpec& sp : allSpecs)
@@ -1397,6 +1426,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                 const bool hasCurTex = !curTexPath.isEmpty();
 
                 auto assignGeneratedFile = [this, uvSet, spec, slotKey, paramName, pageTitle](const QString& absOut, const QString& undoTitle) {
+                    if (isCompiledReadOnly()) return;
                     const QString authored = TextureImage::authoredPathForFile(absOut, m_textureRoot);
                     applyDocumentChange(undoTitle, [this, uvSet, spec, slotKey, paramName, authored] {
                         Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
@@ -1592,24 +1622,56 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
 
                     const bool existedBefore = QFileInfo::exists(outPath);
                     const QDateTime prevMtime = existedBefore ? QFileInfo(outPath).lastModified() : QDateTime();
-                    QApplication::setOverrideCursor(Qt::WaitCursor);
-                    QProcess proc;
-                    proc.startCommand(fullCmd);
-                    const bool finished = proc.waitForFinished(300000);
-                    QApplication::restoreOverrideCursor();
-                    const bool producedNew = QFileInfo::exists(outPath)
-                        && (!existedBefore || QFileInfo(outPath).lastModified() != prevMtime);
-                    if (!finished || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || !producedNew) {
-                        const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
-                        QMessageBox::critical(this, tr("AI Upscale Failed"),
-                            tr("Command failed or did not write a new output file:\n%1\n\n%2").arg(fullCmd, errOut.left(600)));
-                        return;
-                    }
-                    if (spec.isNormal && st.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool()) {
-                        QImage up(outPath);
-                        if (!up.isNull()) NormalToAo::reconstructNormalBlue(up).save(outPath, "PNG", 90);
-                    }
-                    assignGeneratedFile(QDir::cleanPath(outPath), tr("AI Upscale Texture"));
+                    const bool reconstructZ = spec.isNormal && st.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool();
+                    auto* proc = new QProcess(this);
+                    auto* timeoutTimer = new QTimer(proc);
+                    timeoutTimer->setSingleShot(true);
+                    auto settled = std::make_shared<bool>(false);
+                    QPointer<MainWindow> self(this);
+                    statusBar()->showMessage(tr("Running AI upscaler…"), 0);
+
+                    auto finishWithError = [self, proc, timeoutTimer, settled, fullCmd](const QString& detail) {
+                        if (*settled) return;
+                        *settled = true;
+                        timeoutTimer->stop();
+                        if (self) {
+                            self->statusBar()->clearMessage();
+                            QMessageBox::critical(self, tr("AI Upscale Failed"),
+                                tr("Command failed or did not write a new output file:\n%1\n\n%2").arg(fullCmd, detail.left(600)));
+                        }
+                        proc->deleteLater();
+                    };
+
+                    connect(timeoutTimer, &QTimer::timeout, proc, [proc, finishWithError]() {
+                        proc->kill();
+                        finishWithError(tr("Timed out after 5 minutes."));
+                    });
+                    connect(proc, &QProcess::errorOccurred, proc, [proc, finishWithError](QProcess::ProcessError) {
+                        finishWithError(proc->errorString());
+                    });
+                    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                        [self, proc, timeoutTimer, settled, outPath, existedBefore, prevMtime, reconstructZ, assignGeneratedFile, finishWithError](int exitCode, QProcess::ExitStatus exitStatus) {
+                            if (*settled) return;
+                            timeoutTimer->stop();
+                            const bool producedNew = QFileInfo::exists(outPath)
+                                && (!existedBefore || QFileInfo(outPath).lastModified() != prevMtime);
+                            if (exitStatus != QProcess::NormalExit || exitCode != 0 || !producedNew) {
+                                const QString errOut = QString::fromLocal8Bit(proc->readAllStandardError()).trimmed();
+                                finishWithError(errOut);
+                                return;
+                            }
+                            *settled = true;
+                            if (self) self->statusBar()->clearMessage();
+                            if (reconstructZ) {
+                                QImage up(outPath);
+                                if (!up.isNull()) NormalToAo::reconstructNormalBlue(up).save(outPath, "PNG", 90);
+                            }
+                            if (self && !self->isCompiledReadOnly())
+                                assignGeneratedFile(QDir::cleanPath(outPath), tr("AI Upscale Texture"));
+                            proc->deleteLater();
+                        });
+                    timeoutTimer->start(300000);
+                    proc->startCommand(fullCmd);
                 });
                 actAiUp->setEnabled(hasCurTex);
 
@@ -2824,11 +2886,12 @@ QWidget* MainWindow::createValidationPage()
             label->setWordWrap(true);
             rowLayout->addWidget(dot, 0, Qt::AlignTop);
             rowLayout->addWidget(label, 1);
-            if (fixable && fixable->fix) {
+            if (fixable && fixable->fix && !isCompiledReadOnly()) {
                 auto* fixButton = new QPushButton(fixable->fixLabel, row);
                 const QString undoText = fixable->undoText;
                 const std::function<void()> fix = fixable->fix;
                 connect(fixButton, &QPushButton::clicked, this, [this, undoText, fix] {
+                    if (isCompiledReadOnly()) return;
                     applyDocumentChange(undoText, fix);
                     // Refresh after the click finishes so the button is not
                     // destroyed mid-signal (the settings-editor rebuild rule).
@@ -3279,7 +3342,17 @@ QWidget* MainWindow::createCompiledMapsPage()
 
 void MainWindow::showHotspotsDialog()
 {
-    QDialog dialog(this);
+    class HotspotDialog final : public QDialog {
+    public:
+        explicit HotspotDialog(QWidget* parent) : QDialog(parent) {}
+        HotspotEditorWidget* editor = nullptr;
+        void reject() override {
+            if (editor && !editor->confirmDiscardUnsavedChanges())
+                return;
+            QDialog::reject();
+        }
+    };
+    HotspotDialog dialog(this);
     dialog.setWindowTitle(tr("Hotspot Layout Editor (.hotspot)"));
     dialog.resize(1080, 700);
     dialog.setMinimumSize(780, 520);
@@ -3289,6 +3362,7 @@ void MainWindow::showHotspotsDialog()
     layout->setSpacing(9);
 
     auto* editor = new HotspotEditorWidget(&dialog);
+    dialog.editor = editor;
     const Pbr::TextureSlotState baseColorSlot = m_document.textureSlot(QStringLiteral("UV0"), QStringLiteral("primaryBaseColor"));
     const QString hotspotSetting = m_document.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString();
     editor->setMaterialContext(m_document.fileName(), m_textureRoot, baseColorSlot, hotspotSetting, isCompiledReadOnly());
@@ -3305,7 +3379,10 @@ void MainWindow::showHotspotsDialog()
     auto* footer = new QHBoxLayout();
     footer->addStretch(1);
     auto* closeBtn = new QPushButton(tr("Close"), &dialog);
-    connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(closeBtn, &QPushButton::clicked, &dialog, [&dialog, editor] {
+        if (editor->confirmDiscardUnsavedChanges())
+            dialog.accept();
+    });
     footer->addWidget(closeBtn);
     layout->addLayout(footer);
 

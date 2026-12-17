@@ -20,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QTextStream>
@@ -351,13 +352,37 @@ int runRepairPaths(const QStringList& args)
                 if (state.path.trimmed().isEmpty()) continue;
                 if (!TextureImage::resolvePath(state.path, textureRoot).isEmpty()) continue;
                 const QString fileName = QFileInfo(state.path).fileName();
+                QVector<const TextureImage::Resource*> matches;
                 for (const TextureImage::Resource& resource : resources) {
-                    if (QFileInfo(resource.path).fileName().compare(fileName, Qt::CaseInsensitive) != 0) continue;
+                    if (QFileInfo(resource.path).fileName().compare(fileName, Qt::CaseInsensitive) == 0)
+                        matches.append(&resource);
+                }
+                const TextureImage::Resource* chosen = nullptr;
+                if (matches.size() == 1) {
+                    chosen = matches.first();
+                } else if (matches.size() > 1) {
+                    // Narrow by matching trailing path segments if unique.
+                    const QString normOrig = QDir::fromNativeSeparators(state.path).toLower();
+                    QVector<const TextureImage::Resource*> suffixMatches;
+                    for (const auto* r : matches) {
+                        const QString normCand = QDir::fromNativeSeparators(r->path).toLower();
+                        if (normCand.endsWith(normOrig) || normOrig.endsWith(normCand))
+                            suffixMatches.append(r);
+                    }
+                    if (suffixMatches.size() == 1) {
+                        chosen = suffixMatches.first();
+                    } else {
+                        findings.append({file, true,
+                            QStringLiteral("ambiguous basename match for %1/%2 (%3): %4 candidates")
+                                .arg(setName, slotIt.key(), state.path)
+                                .arg(matches.size())});
+                    }
+                }
+                if (chosen) {
                     notes << setName + QLatin1Char('/') + slotIt.key() + QStringLiteral(": ") + state.path
-                        + QStringLiteral(" -> ") + resource.path;
-                    state.path = resource.path;
+                        + QStringLiteral(" -> ") + chosen->path;
+                    state.path = chosen->path;
                     document.setTextureSlot(setName, slotIt.key(), state);
-                    break;
                 }
             }
         }
@@ -1023,7 +1048,13 @@ int runCompile(const QStringList& args)
     opts.foldConstantChannels = target.foldConstantChannels;
     opts.toksvigRoughnessMips = target.toksvigRoughnessMips;
     opts.grayscaleChromaThreshold = target.grayscaleChromaThreshold;
-    opts.previousOutputHashes = target.lastOutputHashes;
+    const auto normDir = [](const QString& d) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(d).absoluteFilePath())).toLower();
+    };
+    const bool sameOutTexDir = target.outputTextureDir.isEmpty()
+        || normDir(opts.outputTextureDir) == normDir(target.outputTextureDir);
+    if (sameOutTexDir)
+        opts.previousOutputHashes = target.lastOutputHashes;
 
     qint64 beforeBytes = 0;
     const auto inputs = TexturePacker::extractInputsFromDocument(doc, textureRoot, &beforeBytes);
@@ -1049,13 +1080,35 @@ int runCompile(const QStringList& args)
 
     QStringList removed;
     int skipped = 0;
-    if (!TexturePacker::executePack(plan, inputs, opts, target.lastCompiledFiles, &removed, &skipped, &err)) {
+    const QStringList priorFiles = sameOutTexDir ? target.lastCompiledFiles : QStringList{};
+    if (!TexturePacker::executePack(plan, inputs, opts, priorFiles, &removed, &skipped, &err)) {
         out() << "error: " << err << "\n" << Qt::flush;
         return 1;
     }
     if (!TexturePacker::saveCompiledV7(destPbrm, doc, plan, &err)) {
         out() << "error: " << err << "\n" << Qt::flush;
         return 1;
+    }
+    {
+        const QString hsSetting = doc.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
+        if (!hsSetting.isEmpty()) {
+            QString srcHs = hsSetting;
+            if (!QFileInfo(srcHs).isAbsolute())
+                srcHs = fi.absoluteDir().filePath(hsSetting);
+            if (QFileInfo::exists(srcHs)) {
+                const QFileInfo outPbrmFi(destPbrm);
+                const QString dstHs = outPbrmFi.absoluteDir().filePath(outPbrmFi.completeBaseName() + QStringLiteral(".hotspot"));
+                if (QFileInfo(srcHs).canonicalFilePath() != QFileInfo(dstHs).canonicalFilePath()) {
+                    QFile inHs(srcHs);
+                    QSaveFile outHs(dstHs);
+                    if (!inHs.open(QIODevice::ReadOnly) || !outHs.open(QIODevice::WriteOnly)
+                        || outHs.write(inHs.readAll()) == -1 || !outHs.commit()) {
+                        out() << "error: failed to copy hotspot sidecar to " << dstHs << "\n" << Qt::flush;
+                        return 1;
+                    }
+                }
+            }
+        }
     }
     if (isSrc) {
         target.outputPbrmPath = destPbrm;
@@ -1180,13 +1233,34 @@ int runDecompileMod(const QStringList& args)
             if (firstRelTexDir.isEmpty() && !subDir.isEmpty())
                 firstRelTexDir = subDir;
 
-            const QString pngName = QStringLiteral("%1_%2.png").arg(cleanStem(relFi.fileName()), in.paramName);
-            const QString dstRel = subDir.isEmpty() ? pngName : (subDir + QLatin1Char('/') + pngName);
-            const QString dstPng = destDir.filePath(QStringLiteral("Textures/") + dstRel);
-
-            const QString jobKey = dstPng.toLower();
-            if (!uniqueJobs.contains(jobKey))
-                uniqueJobs.insert(jobKey, ExtractJob{in.sourcePath, dstPng, in.sourceSwizzle, in.channels});
+            const QString basePngName = QStringLiteral("%1_%2").arg(cleanStem(relFi.fileName()), in.paramName);
+            const QString srcSig = QStringLiteral("%1|%2|%3")
+                .arg(QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(in.sourcePath).absoluteFilePath())).toLower(),
+                     in.sourceSwizzle.toLower())
+                .arg(in.channels);
+            QString dstPng;
+            for (int suffix = 0; ; ++suffix) {
+                const QString pngName = (suffix == 0)
+                    ? (basePngName + QStringLiteral(".png"))
+                    : QStringLiteral("%1_%2.png").arg(basePngName).arg(suffix + 1);
+                const QString dstRel = subDir.isEmpty() ? pngName : (subDir + QLatin1Char('/') + pngName);
+                const QString cand = destDir.filePath(QStringLiteral("Textures/") + dstRel);
+                const QString jobKey = cand.toLower();
+                const auto existing = uniqueJobs.constFind(jobKey);
+                if (existing == uniqueJobs.constEnd()) {
+                    uniqueJobs.insert(jobKey, ExtractJob{in.sourcePath, cand, in.sourceSwizzle, in.channels});
+                    dstPng = cand;
+                    break;
+                }
+                const QString existSig = QStringLiteral("%1|%2|%3")
+                    .arg(QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(existing->srcDds).absoluteFilePath())).toLower(),
+                         existing->swiz.toLower())
+                    .arg(existing->channels);
+                if (existSig == srcSig) {
+                    dstPng = cand;
+                    break;
+                }
+            }
 
             auto wireInput = [&](const QString& slotKey, const QString& swapKey, const QString& overrideKey) {
                 Pbr::TextureSlotState st = unpackedDoc.textureSlot(QStringLiteral("UV0"), slotKey);
@@ -1203,6 +1277,8 @@ int runDecompileMod(const QStringList& args)
 
             if (in.paramName == QLatin1String("base_color")) wireInput(QStringLiteral("primaryBaseColor"), {}, QStringLiteral("base_color_override"));
             else if (in.paramName == QLatin1String("geometry_opacity")) wireInput(QStringLiteral("primaryBaseColor"), QStringLiteral("swapA"), QStringLiteral("geometry_opacity_override"));
+            else if (in.paramName == QLatin1String("base_weight")) wireInput(QStringLiteral("primaryBaseExtras"), QStringLiteral("swapR"), QStringLiteral("base_weight_override"));
+            else if (in.paramName == QLatin1String("base_diffuse_roughness")) wireInput(QStringLiteral("primaryBaseExtras"), QStringLiteral("swapG"), QStringLiteral("base_diffuse_roughness_override"));
             else if (in.paramName == QLatin1String("geometry_normal")) wireInput(QStringLiteral("primaryNormal"), {}, QStringLiteral("geometry_normal_override"));
             else if (in.paramName == QLatin1String("geometry_height")) wireInput(QStringLiteral("primaryNormal"), QStringLiteral("swapB"), QStringLiteral("geometry_height_override"));
             else if (in.paramName == QLatin1String("curvature")) wireInput(QStringLiteral("primaryNormal"), QStringLiteral("swapA"), {});
