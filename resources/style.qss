@@ -36,7 +36,7 @@ QMenuBar::item:selected {
 }
 QMenuBar::item:pressed, QMenuBar::item:selected:pressed {
     background: #26282d;
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-bottom: 1px solid #26282d;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
@@ -63,7 +63,7 @@ QToolButton#TitleBarCloseButton:pressed { background: #a32216; }
 QMenu {
     background-color: #26282d;
     color: #e6e8eb;
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-radius: 6px;
     padding: 4px;
 }
@@ -473,7 +473,7 @@ QToolButton#TypeFilterButton[filterActive="true"] {
 QToolButton#NewTabButton[menuOpen="true"],
 QToolButton#TypeFilterButton[menuOpen="true"] {
     background: #26282d;
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-bottom: 1px solid #26282d;
     border-bottom-left-radius: 0px;
     border-bottom-right-radius: 0px;
