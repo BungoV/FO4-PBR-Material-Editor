@@ -5402,10 +5402,14 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                     }
                 }
             }
-            if (!paintedBg && viewport()->underMouse()) {
-                const QModelIndex hov = indexAt(viewport()->mapFromGlobal(QCursor::pos()));
+            if (!paintedBg) {
+                const QModelIndex hov = viewport()->underMouse()
+                    ? indexAt(viewport()->mapFromGlobal(QCursor::pos()))
+                    : QModelIndex();
                 if (hov.isValid() && hov.siblingAtColumn(0) == col0) {
                     painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1e, 0x3b, 0x56));
+                } else if (options.features & QStyleOptionViewItem::Alternate) {
+                    painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x2d, 0x30, 0x34));
                 }
             }
             QTreeWidget::drawRow(painter, options, index);
@@ -5491,7 +5495,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     outlinerTree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
     outlinerTree->header()->resizeSection(1, 20);
     outlinerTree->setAlternatingRowColors(false);
-    outlinerTree->setIndentation(14);
+    outlinerTree->setIndentation(16);
     outlinerTree->setUniformRowHeights(true);
     outlinerTree->setIconSize(QSize(16, 16));
     outlinerTree->setAcceptDrops(true);

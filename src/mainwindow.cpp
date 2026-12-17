@@ -1248,6 +1248,26 @@ void MainWindow::buildWindow()
                        "Click Folder… above or drop a folder here."));
             }
         }
+        void drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const override {
+            const QModelIndex col0 = index.siblingAtColumn(0);
+            const bool isSel = selectionModel() && selectionModel()->isSelected(col0);
+            if (isSel) {
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x2d, 0x48, 0x66));
+            } else if (viewport()->underMouse() && indexAt(viewport()->mapFromGlobal(QCursor::pos())).siblingAtColumn(0) == col0) {
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1e, 0x3b, 0x56));
+            } else if (options.features & QStyleOptionViewItem::Alternate) {
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x2d, 0x30, 0x34));
+            }
+            QTreeWidget::drawRow(painter, options, index);
+        }
+        void mouseMoveEvent(QMouseEvent* e) override {
+            QTreeWidget::mouseMoveEvent(e);
+            viewport()->update();
+        }
+        void leaveEvent(QEvent* e) override {
+            QTreeWidget::leaveEvent(e);
+            viewport()->update();
+        }
         void dragEnterEvent(QDragEnterEvent* e) override {
             if (e->source() != this && e->mimeData()->hasUrls()) {
                 for (const QUrl& u : e->mimeData()->urls()) {
@@ -1372,8 +1392,9 @@ void MainWindow::buildWindow()
     m_materialBrowser = browserTree;
     m_materialBrowser->setHeaderHidden(true);
     m_materialBrowser->setUniformRowHeights(true);
+    m_materialBrowser->setMouseTracking(true);
     m_materialBrowser->setAlternatingRowColors(true);
-    m_materialBrowser->setIndentation(14);
+    m_materialBrowser->setIndentation(16);
     m_materialBrowser->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_materialBrowser->setDragEnabled(true);
     m_materialBrowser->setDragDropMode(QAbstractItemView::DragDrop);

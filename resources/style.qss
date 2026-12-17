@@ -294,18 +294,20 @@ QTreeView, QTreeWidget {
     outline: none;
 }
 QTreeView::item { min-height: 22px; }
-QTreeView::branch:alternate { background: #2d3034; }
-QTreeView::item:hover:!selected, QTreeView::branch:hover:!selected { background: #1e3b56; }
+QTreeView::branch { background: transparent; }
+QTreeView::item:hover:!selected { background: #1e3b56; }
 QTreeView::item:selected, QTreeView::branch:selected { background: #334d80; color: #ffffff; }
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
     border-image: none;
     image: url(:/chevron_right.xpm);
+    padding-left: 2px;
 }
 QTreeView::branch:open:has-children:!has-siblings,
 QTreeView::branch:open:has-children:has-siblings {
     border-image: none;
     image: url(:/chevron_down.xpm);
+    padding-left: 2px;
 }
 QHeaderView::section {
     background: #2c2f33;
