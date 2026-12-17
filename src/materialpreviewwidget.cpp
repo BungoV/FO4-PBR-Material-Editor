@@ -2691,7 +2691,7 @@ void MaterialPreviewWidget::fillViewPicker(QComboBox* picker)
         addMode(tr("Original (FO76)"),PbrPreviewGL::DebugView::NativeFo76);
     }
     addHeader(tr("OPENPBR INPUTS"));
-    addMode(tr("Base Color"),PbrPreviewGL::DebugView::BaseColor);
+    addMode(tr("Base Color / Diffuse"),PbrPreviewGL::DebugView::BaseColor);
     addMode(tr("Base Metalness"),PbrPreviewGL::DebugView::Metallic);
     addMode(tr("Specular Roughness"),PbrPreviewGL::DebugView::Roughness);
     addMode(tr("Specular Weight"),PbrPreviewGL::DebugView::F0);
@@ -6256,7 +6256,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     m_debugLeft=new QComboBox(display);m_debugLeft->setObjectName(QStringLiteral("PreviewRenderModeLeft"));
     m_debugLeft->setToolTip(tr("What the LEFT half of the split view renders. Shaded compares against the lit material; Base Color gives the flat unlit texture; any channel makes an A | B comparison."));
     const auto addRenderMode=[this](const QString& name,PbrPreviewGL::DebugView mode){m_debug->addItem(name,int(mode));m_debugLeft->addItem(name,int(mode));};
-    addRenderMode(tr("Shaded"),PbrPreviewGL::DebugView::Shaded);addRenderMode(tr("Base Color"),PbrPreviewGL::DebugView::BaseColor);addRenderMode(tr("Opacity"),PbrPreviewGL::DebugView::Opacity);
+    addRenderMode(tr("Shaded"),PbrPreviewGL::DebugView::Shaded);addRenderMode(tr("Base Color / Diffuse"),PbrPreviewGL::DebugView::BaseColor);addRenderMode(tr("Opacity"),PbrPreviewGL::DebugView::Opacity);
     addRenderMode(tr("Normal Map (Tangent Space)"),PbrPreviewGL::DebugView::TangentNormal);addRenderMode(tr("Normal (World Space)"),PbrPreviewGL::DebugView::Normals);addRenderMode(tr("Height"),PbrPreviewGL::DebugView::Height);
     addRenderMode(tr("Roughness"),PbrPreviewGL::DebugView::Roughness);addRenderMode(tr("Metallic"),PbrPreviewGL::DebugView::Metallic);addRenderMode(tr("Roughness + Metallic (R/G)"),PbrPreviewGL::DebugView::RoughnessMetallic);
     addRenderMode(tr("Ambient Occlusion"),PbrPreviewGL::DebugView::AmbientOcclusion);addRenderMode(tr("Specular F0"),PbrPreviewGL::DebugView::F0);addRenderMode(tr("RMAOS (Packed RGB)"),PbrPreviewGL::DebugView::Rmaos);
