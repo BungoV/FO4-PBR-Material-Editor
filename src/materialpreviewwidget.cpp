@@ -5388,18 +5388,35 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
         void drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const override {
             const QModelIndex col0 = index.siblingAtColumn(0);
             const bool isSel = selectionModel() && selectionModel()->isSelected(col0);
+            bool paintedBg = false;
             if (isSel) {
                 painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x33, 0x4d, 0x80));
+                paintedBg = true;
             } else if (col0.data(Qt::UserRole + 2).toString() == QLatin1String("submesh") && selectionModel()) {
                 const int rows = model()->rowCount(col0);
                 for (int r = 0; r < rows; ++r) {
                     if (selectionModel()->isSelected(model()->index(r, 0, col0))) {
                         painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1d, 0x31, 0x4d));
+                        paintedBg = true;
                         break;
                     }
                 }
             }
+            if (!paintedBg && viewport()->underMouse()) {
+                const QModelIndex hov = indexAt(viewport()->mapFromGlobal(QCursor::pos()));
+                if (hov.isValid() && hov.siblingAtColumn(0) == col0) {
+                    painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1e, 0x3b, 0x56));
+                }
+            }
             QTreeWidget::drawRow(painter, options, index);
+        }
+        void mouseMoveEvent(QMouseEvent* e) override {
+            QTreeWidget::mouseMoveEvent(e);
+            viewport()->update();
+        }
+        void leaveEvent(QEvent* e) override {
+            QTreeWidget::leaveEvent(e);
+            viewport()->update();
         }
         void dragEnterEvent(QDragEnterEvent* e) override {
             const QMimeData* md = e->mimeData();
@@ -5542,7 +5559,11 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                 return;
             }
             if (index.column() == 1 && !isSelected && !childMatSelected) {
-                if (opt.features & QStyleOptionViewItem::Alternate)
+                const bool rowHovered = m_tree && m_tree->viewport()->underMouse()
+                    && m_tree->indexAt(m_tree->viewport()->mapFromGlobal(QCursor::pos())).siblingAtColumn(0) == col0;
+                if (rowHovered)
+                    painter->fillRect(opt.rect, QColor(0x1e, 0x3b, 0x56));
+                else if (opt.features & QStyleOptionViewItem::Alternate)
                     painter->fillRect(opt.rect, opt.palette.alternateBase());
                 if (!opt.icon.isNull()) {
                     const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);
@@ -5557,6 +5578,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
     private:
         QTreeWidget* m_tree = nullptr;
     };
+    outlinerTree->setMouseTracking(true);
     outlinerTree->setAlternatingRowColors(true);
     outlinerTree->setItemDelegate(new OutlinerSelectionDelegate(outlinerTree));
     outlinerTree->onMeshDropped = [this](const QString& path) { importMeshFile(path, true); };
