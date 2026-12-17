@@ -232,6 +232,7 @@ private:
     QString m_textureRoot;
     QUndoGroup* m_undoGroup = nullptr;
     QUndoStack* m_undoStack = nullptr;
+    int m_undoLimit = 100;
     QFileSystemWatcher* m_textureWatcher = nullptr;
     QTimer* m_textureReloadTimer = nullptr;
     QTimer* m_autosaveTimer = nullptr;

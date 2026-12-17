@@ -355,6 +355,7 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
         m_textureRoot = mods.value(0, settings.value(QStringLiteral("TextureSources/fallout4Textures")).toString());
     }
     m_advancedInterface = settings.value(QStringLiteral("Interface/advanced"), false).toBool();
+    m_undoLimit = qBound(0, settings.value(QStringLiteral("Interface/undoLimit"), 100).toInt(), 1000);
     setAcceptDrops(true);
     m_undoGroup = new QUndoGroup(this);
     m_textureWatcher = new QFileSystemWatcher(this);
@@ -2905,6 +2906,15 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     autosaveLay->addStretch();
     genForm->addRow(tr("Autosave"), autosaveRow);
 
+    auto* undoLimitSpin = new QSpinBox(genPage);
+    undoLimitSpin->setRange(0, 1000);
+    undoLimitSpin->setSingleStep(10);
+    undoLimitSpin->setSpecialValueText(tr("Unlimited"));
+    undoLimitSpin->setSuffix(tr(" steps"));
+    undoLimitSpin->setValue(m_undoLimit);
+    undoLimitSpin->setToolTip(tr("Maximum number of undo/redo steps kept per tab (0 = Unlimited). Applies immediately to empty/new tabs."));
+    genForm->addRow(tr("Undo history"), undoLimitSpin);
+
     auto* jsonSidecar = new QCheckBox(tr("Write a .pbrm.json sidecar on save"), genPage);
     jsonSidecar->setChecked(appSettings.value(QStringLiteral("Interface/jsonSidecar"), false).toBool());
     jsonSidecar->setToolTip(tr("Writes a readable JSON mirror next to the material so version-control diffs are reviewable. The .pbrm stays authoritative; the sidecar is never read back."));
@@ -3254,6 +3264,12 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
         setAdvancedInterface(newAdv);
     appSettings.setValue(QStringLiteral("Interface/autosaveEnabled"), autosaveEnabled->isChecked());
     appSettings.setValue(QStringLiteral("Interface/autosaveMinutes"), autosaveMinutes->value());
+    m_undoLimit = undoLimitSpin->value();
+    appSettings.setValue(QStringLiteral("Interface/undoLimit"), m_undoLimit);
+    for (OpenTab& t : m_tabs) {
+        if (t.undoStack && t.undoStack->count() == 0)
+            t.undoStack->setUndoLimit(m_undoLimit);
+    }
     appSettings.setValue(QStringLiteral("Interface/jsonSidecar"), jsonSidecar->isChecked());
     applyAutosaveSettings();
 
@@ -5174,6 +5190,7 @@ QUndoStack* MainWindow::ensureTabUndoStack(OpenTab& tab)
 {
     if (!tab.undoStack) {
         tab.undoStack = new QUndoStack(m_undoGroup);
+        tab.undoStack->setUndoLimit(m_undoLimit);
         if (m_undoGroup) m_undoGroup->addStack(tab.undoStack);
     }
     return tab.undoStack;
