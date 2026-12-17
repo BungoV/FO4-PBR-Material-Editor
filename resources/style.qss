@@ -196,15 +196,18 @@ QComboBox:focus {
     border-color: #5d92c5;
 }
 QComboBox:on {
-    background: #4772b3;
-    border-color: #5a86c9;
+    background: #26282d;
+    border: 1px solid #444850;
+    border-bottom-color: #26282d;
     border-top-left-radius: 3px;
     border-top-right-radius: 3px;
     border-bottom-left-radius: 0px;
     border-bottom-right-radius: 0px;
-    color: #ffffff;
+    color: #e6e8eb;
 }
 QComboBox:on[popupAbove="true"] {
+    border-top-color: #26282d;
+    border-bottom-color: #444850;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
     border-bottom-left-radius: 3px;
@@ -540,35 +543,35 @@ QPushButton#DecompileButton {
 QPushButton#DecompileButton:hover { background: #856636; border-color: #c49c5c; }
 QPushButton#DecompileButton:pressed { background: #523e20; }
 QComboBox QAbstractItemView {
-    background: #232529;
+    background: #26282d;
     color: #e6e8eb;
-    border: 1px solid #3c3f45;
+    border: 1px solid #444850;
     border-top: none;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
-    border-bottom-left-radius: 3px;
-    border-bottom-right-radius: 3px;
-    selection-background-color: #4772b3;
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+    selection-background-color: #3d6f9f;
     selection-color: #ffffff;
     outline: 0;
     padding: 4px;
 }
 QComboBox QAbstractItemView[popupAbove="true"] {
-    border: 1px solid #3c3f45;
+    border: 1px solid #444850;
     border-bottom: none;
-    border-top-left-radius: 3px;
-    border-top-right-radius: 3px;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
     border-bottom-left-radius: 0px;
     border-bottom-right-radius: 0px;
 }
 QComboBox QAbstractItemView::item {
-    padding: 4px 8px 4px 4px;
+    padding: 4px 8px 4px 3px;
     min-height: 20px;
-    border-radius: 3px;
+    border-radius: 4px;
 }
 QComboBox QAbstractItemView::item:hover,
 QComboBox QAbstractItemView::item:selected {
-    background: #4772b3;
+    background: #3d6f9f;
     color: #ffffff;
 }
 QComboBox QAbstractItemView::item:disabled {

@@ -107,7 +107,7 @@ bool ProximityScrollBarController::eventFilter(QObject* watched, QEvent* event)
                     }
                     const QRect r = popupWin->rect();
                     if (r.width() > 8 && r.height() > 8) {
-                        const qreal rad = 5.0;
+                        const qreal rad = 6.0;
                         QPainterPath path;
                         if (above) {
                             path.moveTo(r.left(), r.bottom() + 1);
