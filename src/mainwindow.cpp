@@ -1260,6 +1260,18 @@ void MainWindow::buildWindow()
             }
             QTreeWidget::drawRow(painter, options, index);
         }
+        void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+            if (!model() || !model()->hasChildren(index)) return;
+            static const QPixmap kDown(QStringLiteral(":/chevron_down.xpm"));
+            static const QPixmap kRight(QStringLiteral(":/chevron_right.xpm"));
+            const QPixmap& pm = isExpanded(index) ? kDown : kRight;
+            if (pm.isNull()) return;
+            const int ind = indentation();
+            const int cellLeft = rect.right() - ind + 1;
+            const int px = cellLeft + 2 + (ind - 2 - pm.width()) / 2;
+            const int py = rect.top() + (rect.height() - pm.height()) / 2;
+            painter->drawPixmap(px, py, pm);
+        }
         void mouseMoveEvent(QMouseEvent* e) override {
             QTreeWidget::mouseMoveEvent(e);
             viewport()->update();
