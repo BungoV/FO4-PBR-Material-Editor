@@ -294,7 +294,7 @@ QTreeView, QTreeWidget {
 QTreeView::item { min-height: 22px; }
 QTreeView::branch { background: transparent; }
 QTreeView::item:hover:!selected { background: #32353b; }
-QTreeView::item:selected, QTreeView::branch:selected { background: #334d80; color: #ffffff; }
+QTreeView::item:selected { background: #334d80; color: #ffffff; }
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
     border-image: none;
