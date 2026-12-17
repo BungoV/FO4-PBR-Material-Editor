@@ -5897,17 +5897,22 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     // The tab pages outgrew the fixed panel height; scrolling beats letting
     // the form layout compress and clip its rows.
     const auto wrapSettingsTab=[tabs](QWidget* page){
-        auto* scroll=new QScrollArea(tabs);
+        auto* host=new QWidget(tabs);
+        auto* hostLay=new QVBoxLayout(host);
+        hostLay->setContentsMargins(0, 6, 6, 6);
+        hostLay->setSpacing(0);
+        auto* scroll=new QScrollArea(host);
         scroll->setWidget(page);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        return scroll;
+        hostLay->addWidget(scroll);
+        return host;
     };
 
     const auto addHeading=[](QFormLayout* form,const QString& text){auto* heading=new QLabel(text,form->parentWidget());heading->setObjectName(QStringLiteral("PreviewSubheading"));form->addRow(heading);};
 
-    auto* scene=new QWidget(tabs);auto* sceneForm=new QFormLayout(scene);sceneForm->setContentsMargins(6,6,6,6);sceneForm->setVerticalSpacing(6);
+    auto* scene=new QWidget(tabs);auto* sceneForm=new QFormLayout(scene);sceneForm->setContentsMargins(6,0,6,0);sceneForm->setVerticalSpacing(6);
     addHeading(sceneForm,tr("Preview Object"));
     auto* modelField=new QWidget(scene);auto* modelRow=new QHBoxLayout(modelField);modelRow->setContentsMargins(0,0,0,0);modelRow->setSpacing(6);
     m_shape=new QComboBox(modelField);m_shape->setObjectName(QStringLiteral("PreviewModel"));
@@ -6074,7 +6079,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     }
     tabs->addTab(wrapSettingsTab(scene),tr("Scene"));
 
-    auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(6,6,6,6);lightingForm->setVerticalSpacing(6);
+    auto* lighting=new QWidget(tabs);auto* lightingForm=new QFormLayout(lighting);lightingForm->setContentsMargins(6,0,6,0);lightingForm->setVerticalSpacing(6);
     addHeading(lightingForm,tr("Environment"));
     m_cubemap=new QComboBox(lighting);
     m_cubemap->setObjectName(QStringLiteral("PreviewEnvironment"));m_cubemap->setToolTip(tr("Choose an HDRI panorama (.exr / .hdr) or DDS cubemap for reflections and ambient light."));
@@ -6191,7 +6196,7 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
     }
     tabs->addTab(wrapSettingsTab(lighting),tr("Lighting"));
 
-    auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(6,6,6,6);displayForm->setVerticalSpacing(6);
+    auto* display=new QWidget(tabs);auto* displayForm=new QFormLayout(display);displayForm->setContentsMargins(6,0,6,0);displayForm->setVerticalSpacing(6);
     m_exposure=spin(-8,8,.25,tr(" EV"),display);
     m_tonemap=new QComboBox(display);m_tonemap->addItems({tr("ACES"),tr("AgX"),tr("Reinhard"),tr("Linear (None)"),tr("GT7 (Physical)")});m_tonemap->setCurrentIndex(4);
     m_tonemap->setToolTip(tr("HDR-to-display transform. ACES is filmic and punchy, AgX keeps saturated emissives from skewing hue, Reinhard is the soft legacy curve, Linear clamps raw output for honest comparisons. "

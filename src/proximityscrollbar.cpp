@@ -179,20 +179,25 @@ void ProximityScrollBarController::paintScrollBar(QScrollBar* sb) const
     QPainter painter(sb);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRect r = sb->rect();
-    // Dedicated recessed track channel behind the scrollbar, matching the dark theme.
-    painter.fillRect(r, QColor(0x2d, 0x2f, 0x33));
+    const bool horizontal = (sb->orientation() == Qt::Horizontal);
+    QRect r = sb->rect();
+    if (!horizontal && r.width() > 12) {
+        r.setLeft(r.right() - 11);
+    } else if (horizontal && r.height() > 12) {
+        r.setTop(r.bottom() - 11);
+    }
+    // Dedicated recessed track channel behind the scrollbar (transparent outside so it blends on any surface).
     const QRectF channelRect = QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5);
+    const double channelRadius = std::min(channelRect.width(), channelRect.height()) * 0.5;
     painter.setPen(QPen(QColor(0x36, 0x39, 0x40), 1.0));
     painter.setBrush(QColor(0x1f, 0x21, 0x25));
-    painter.drawRoundedRect(channelRect, 3.0, 3.0);
+    painter.drawRoundedRect(channelRect, channelRadius, channelRadius);
 
     const int minVal = sb->minimum();
     const int maxVal = sb->maximum();
     if (maxVal <= minVal)
         return;
 
-    const bool horizontal = (sb->orientation() == Qt::Horizontal);
     const QRect fullGroove = horizontal
         ? r.adjusted(int(kExpandedEndMargin), 0, -int(kExpandedEndMargin), 0)
         : r.adjusted(0, int(kExpandedEndMargin), 0, -int(kExpandedEndMargin));
@@ -224,7 +229,7 @@ void ProximityScrollBarController::paintScrollBar(QScrollBar* sb) const
         + (kExpandedEndMargin - kCollapsedEndMargin) * expand;
     const double thickness = kCollapsedThickness
         + (kExpandedThickness - kCollapsedThickness) * expand;
-    const double radius = (thickness * 0.5) * (1.0 - expand) + 2.5 * expand;
+    const double radius = thickness * 0.5;
 
     const double maxlen = std::max(1.0, (horizontal ? double(r.width()) : double(r.height())) - 2.0 * endMargin);
     double sliderlen = (total > 0.0)
@@ -235,19 +240,19 @@ void ProximityScrollBarController::paintScrollBar(QScrollBar* sb) const
         ? double(sb->sliderPosition() - minVal) / double(range)
         : 0.0;
     const double effRatio = sb->invertedAppearance() ? (1.0 - posRatio) : posRatio;
-    const double sliderstart = endMargin + effRatio * (maxlen - sliderlen);
+    const double sliderstart = (horizontal ? double(r.left()) : double(r.top())) + endMargin + effRatio * (maxlen - sliderlen);
 
     // Center thumb inside its dedicated track channel so it expands smoothly
     // in all directions to fill the track when approached/hovered.
     QRectF thumbRect;
     if (horizontal) {
-        const double cy = r.height() * 0.5;
+        const double cy = r.top() + r.height() * 0.5;
         thumbRect = QRectF(sliderstart,
                            cy - thickness * 0.5,
                            sliderlen,
                            thickness);
     } else {
-        const double cx = r.width() * 0.5;
+        const double cx = r.left() + r.width() * 0.5;
         thumbRect = QRectF(cx - thickness * 0.5,
                            sliderstart,
                            thickness,
