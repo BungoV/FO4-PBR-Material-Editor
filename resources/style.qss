@@ -198,7 +198,7 @@ QComboBox:focus {
 QComboBox:on {
     background: #26282d;
     border: 1px solid #5d92c5;
-    border-bottom: none;
+    border-bottom-color: #26282d;
     border-top-left-radius: 3px;
     border-top-right-radius: 3px;
     border-bottom-left-radius: 0px;
@@ -206,8 +206,8 @@ QComboBox:on {
     color: #e6e8eb;
 }
 QComboBox:on[popupAbove="true"] {
-    border-top: none;
-    border-bottom: 1px solid #5d92c5;
+    border-top-color: #26282d;
+    border-bottom-color: #5d92c5;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
     border-bottom-left-radius: 3px;
