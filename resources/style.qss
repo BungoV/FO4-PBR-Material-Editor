@@ -153,7 +153,7 @@ QLineEdit:hover, QDoubleSpinBox:hover, QSpinBox:hover {
     background: #43474e;
     border-color: #6b7280;
 }
-QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color: #5d92c5; }
+QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color: #707887; }
 QPlainTextEdit, QTextEdit {
     background: #202226;
     color: #d8dce4;
@@ -163,7 +163,7 @@ QPlainTextEdit, QTextEdit {
     selection-background-color: #334d80;
     selection-color: #ffffff;
 }
-QPlainTextEdit:focus, QTextEdit:focus { border-color: #5d92c5; }
+QPlainTextEdit:focus, QTextEdit:focus { border-color: #707887; }
 QProgressBar {
     background: #232529;
     border: 1px solid #444850;
@@ -192,12 +192,9 @@ QComboBox:hover {
     background: #2e3239;
     border-color: #707887;
 }
-QComboBox:focus {
-    border-color: #5d92c5;
-}
 QComboBox:on {
     background: #26282d;
-    border: 1px solid #5d92c5;
+    border: 1px solid #444850;
     border-bottom-color: #26282d;
     border-top-left-radius: 3px;
     border-top-right-radius: 3px;
@@ -207,7 +204,7 @@ QComboBox:on {
 }
 QComboBox:on[popupAbove="true"] {
     border-top-color: #26282d;
-    border-bottom-color: #5d92c5;
+    border-bottom-color: #444850;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
     border-bottom-left-radius: 3px;
@@ -549,7 +546,7 @@ QPushButton#DecompileButton:pressed { background: #523e20; }
 QComboBox QAbstractItemView {
     background: #26282d;
     color: #e6e8eb;
-    border: 1px solid #5d92c5;
+    border: 1px solid #444850;
     border-top: none;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
@@ -561,7 +558,7 @@ QComboBox QAbstractItemView {
     padding: 4px;
 }
 QComboBox QAbstractItemView[popupAbove="true"] {
-    border: 1px solid #5d92c5;
+    border: 1px solid #444850;
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
