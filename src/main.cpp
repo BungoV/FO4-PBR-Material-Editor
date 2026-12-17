@@ -619,6 +619,7 @@ int main(int argc, char* argv[])
     };
     application.installEventFilter(new RoundedMenuFilter(&application));
 
+    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, false);
     QFile style(QStringLiteral(":/style.qss"));
     if (style.open(QIODevice::ReadOnly))
         application.setStyleSheet(QString::fromUtf8(style.readAll()));
