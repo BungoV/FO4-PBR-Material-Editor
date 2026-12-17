@@ -71,20 +71,6 @@ QString cleanEnvironmentLabel(const QString& filePath)
     QString label = QFileInfo(filePath).completeBaseName();
     label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]_HDR$")));
     label.remove(QRegularExpression(QStringLiteral("_[0-9]+[Kk]$")));
-    static const QHash<QString, QString> kFriendlyNames{
-        {QStringLiteral("lago_disola"),          QStringLiteral("Alpine Lake")},
-        {QStringLiteral("aarfontein_sunrise"),   QStringLiteral("Sunrise")},
-        {QStringLiteral("valley_of_desolation"), QStringLiteral("Clear Desert")},
-        {QStringLiteral("waterkloof_farm"),      QStringLiteral("Countryside")},
-        {QStringLiteral("herkulessaulen"),       QStringLiteral("Forest")},
-        {QStringLiteral("poolbeg"),              QStringLiteral("Coast")},
-        {QStringLiteral("abandoned_garage"),     QStringLiteral("Garage")},
-        {QStringLiteral("ferndale_studio_01"),   QStringLiteral("Studio Bright")},
-        {QStringLiteral("ferndale_studio_07"),   QStringLiteral("Studio Soft")},
-    };
-    const auto it = kFriendlyNames.constFind(label.toLower());
-    if (it != kFriendlyNames.cend())
-        return it.value();
     if (label.contains(QLatin1Char('_'))) {
         QStringList words = label.split(QLatin1Char('_'), Qt::SkipEmptyParts);
         for (QString& w : words) {

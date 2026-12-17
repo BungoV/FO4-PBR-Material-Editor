@@ -3114,14 +3114,28 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
     envLay->addWidget(customList, 1);
     auto* customButtons = new QHBoxLayout();
     auto* addCube = new QPushButton(tr("Add File…"), envPage);
+    auto* renameCube = new QPushButton(tr("Rename…"), envPage);
     auto* removeCube = new QPushButton(tr("Remove"), envPage);
     auto* restoreBundled = new QPushButton(tr("Restore Bundled"), envPage);
     restoreBundled->setToolTip(tr("Re-add any shipped environments from the bundled environments folder."));
     customButtons->addWidget(addCube);
+    customButtons->addWidget(renameCube);
     customButtons->addWidget(removeCube);
     customButtons->addWidget(restoreBundled);
     customButtons->addStretch();
     envLay->addLayout(customButtons);
+
+    auto renameSelectedEnv = [&dialog, customList] {
+        QListWidgetItem* item = customList->currentItem();
+        if (!item) return;
+        const QString curName = item->data(Qt::UserRole).toString();
+        const QString path = item->data(Qt::UserRole + 1).toString();
+        bool ok = false;
+        const QString nextName = QInputDialog::getText(&dialog, tr("Rename environment"), tr("Name"), QLineEdit::Normal, curName, &ok).trimmed();
+        if (!ok || nextName.isEmpty()) return;
+        item->setData(Qt::UserRole, nextName);
+        item->setText(QStringLiteral("%1 - %2").arg(nextName, path));
+    };
 
     connect(browseDefault, &QPushButton::clicked, &dialog, [&] {
         const QString path = QFileDialog::getOpenFileName(&dialog, tr("Select default preview environment"), defaultPath->text(),
@@ -3141,13 +3155,15 @@ bool MainWindow::showSettingsDialog(int initialPage, const QString& ensureUpscal
             tr("Preview environments (*.exr *.hdr *.dds);;OpenEXR (*.exr);;Radiance HDR (*.hdr);;DDS cubemap (*.dds);;All files (*.*)"));
         if (path.isEmpty()) return;
         bool ok = false;
-        const QString suggested = QFileInfo(path).completeBaseName();
+        const QString suggested = PreviewEnvironmentSettings::cleanEnvironmentLabel(path);
         const QString name = QInputDialog::getText(&dialog, tr("Environment name"), tr("Name"), QLineEdit::Normal, suggested, &ok).trimmed();
         if (!ok || name.isEmpty()) return;
         auto* item = new QListWidgetItem(QStringLiteral("%1 - %2").arg(name, QDir::toNativeSeparators(path)), customList);
         item->setData(Qt::UserRole, name);
         item->setData(Qt::UserRole + 1, QDir::toNativeSeparators(path));
     });
+    connect(renameCube, &QPushButton::clicked, &dialog, renameSelectedEnv);
+    connect(customList, &QListWidget::itemDoubleClicked, &dialog, [renameSelectedEnv](QListWidgetItem*) { renameSelectedEnv(); });
     connect(removeCube, &QPushButton::clicked, &dialog, [customList] { delete customList->takeItem(customList->currentRow()); });
     connect(restoreBundled, &QPushButton::clicked, &dialog, [customList] {
         const QString bundledDefault = PreviewEnvironmentSettings::defaultEnvironmentPath();
