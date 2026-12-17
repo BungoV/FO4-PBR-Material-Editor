@@ -13,7 +13,9 @@ An independent C++20 / Qt 6 / Vulkan 1.2 material authoring suite written from s
 - **Vulkan 1.2 Raster & Hardware RTX Path-Traced Viewport:** Live OpenPBR 1.1 shading, 2D CDF HDRI importance sampling, hardware Ray Query path tracing with Vulkan A-Trous & NVIDIA OptiX RTX denoising, split-screen debug views, multi-submesh NIF/FBX/glTF/OBJ Scene Outliner, and interactive `.hotspot` layout editing.
 - **Link Mode:** Share compiled `.dds` textures and channels across materials with zero VRAM duplication (drag `.pbrm`/`.pbrmsrc`/`.dds` directly onto any input card).
 - **100% Portable:** Stores settings, preview environments, and caches in `data/` next to `PBRM Editor.exe` (zero Windows Registry writes).
-- Eleven focused shader families plus the `Advanced` validation/authoring superset.
+- Nine focused shader families (`Standard`, `Hair`, `Eye`, `Landscape`, `Glass`,
+  `Water`, `Unlit Effect`, `Simple Lit Effect`, `Physically Lit Effect`) plus
+  the `Advanced` validation/authoring superset (10 total).
 - Primary plus optional Secondary and Tertiary UV texture sets, including
   explicit overlay-to-UV0 layout mirroring and independently authored
   transforms/animation. The Tertiary layer can source either mesh UV channel
@@ -178,24 +180,31 @@ An independent C++20 / Qt 6 / Vulkan 1.2 material authoring suite written from s
   an authored-overrides comparison page, Ctrl+Backspace field reset,
   expert-mode overrides, and root-relative portable paths.
 
-The editor defines and previews authoring data; Fusion Shaders renders the
-saved materials in game. Animated/skinned NIF evaluation and Creation Kit
-integration remain separate follow-up work.
+The editor defines, packs, and previews authoring data; **Fallout 4 Fusion Shaders**
+and **Garden Engine** render the saved materials in game. Animated/skinned NIF
+evaluation and Creation Kit integration remain separate follow-up work.
 
 ## Build
 
-The project uses qmake and the same Qt 6/MinGW family as the custom NifSkope
-fork.
+The project uses qmake and the same Qt 6 / MinGW UCRT64 toolchain as the custom
+NifSkope fork, plus DXC for compiling the Vulkan 1.2 HLSL shaders to SPIR-V.
 
 ```powershell
 $env:Path = 'C:\msys64\ucrt64\bin;C:\msys64\usr\bin;' + $env:Path
+.\scripts\compile_vk_shaders.ps1   # optional unless shaders/vk/*.hlsl changed
 qmake6 PBRMaterialEditor.pro
-mingw32-make -j4
+mingw32-make -f Makefile.Release -j8
 ```
 
-The executable is written to `bin/PBRM Editor.exe`. The console
-companion builds from `cli/PbrmCli.pro` the same way and lands at
-`bin/pbrm.exe`.
+The executable is written to `bin/PBRM Editor.exe`. The console companion builds
+from `cli/PbrmCli.pro` the same way and lands at `bin/pbrm.exe`.
+
+To download and MD5-verify the 9 optional CC0 2K Poly Haven `.exr` preview
+environments (excluded from git to keep the repo lightweight):
+
+```powershell
+.\scripts\fetch_environments.ps1
+```
 
 Create a portable folder (including the MSYS2 runtime dependencies omitted by
 `windeployqt`) with:
@@ -222,12 +231,14 @@ pbrm pack --material <m.pbrm> --slot <key> --out <f.dds>
           [--set UV0] [--format bc1|bc4|bc5|bc7|bc7-srgb|rgba8]
           [--no-mips] [--toksvig <normal>] [--texture-root <dir>]
 pbrm inspect [--texture-root <dir>] <textures> # diagnostics + channel statistics
-pbrm compile <file.pbrmsrc> [--out <file.pbrm>] [--texture-root <dir>]
+pbrm compile [--dry-run] [--texture-root <dir>] [--out-pbrm <path>]
+             [--out-textures <dir>] [--prefix <rel>] <file.pbrmsrc|file.pbrm>
 pbrm decompile <file.pbrm> [--out <file.pbrmsrc>] [--texture-root <dir>]
 pbrm decompile-mod <modDir> [--out <outDir>] [--texture-root <dir>]
 pbrm set-slot --slot <key> --path <tex> [--set UV0] <paths>
 pbrm disable-slot --slot <key> [--set UV0] <paths>
 pbrm copy-slot --from <src.pbrm> --slot <key> [--set UV0] <paths>
+pbrm set-subsurface [--thin-walled true|false] [--weight <f>] [--mode <m>] <paths>
 pbrm material-info <.bgsm/.bgem files>        # parsed material field dump
 pbrm bake-ao --mesh <nif/fbx> --out <image>   # geometry AO from a reference mesh
              [--size <px>] [--directions <n>] [--strength <exp>]
@@ -268,14 +279,17 @@ Third-party source and licenses are in `third_party/ufbx/`,
 
 ## PBRM format
 
-See [docs/PBRM-v6.md](docs/PBRM-v6.md). Version 6 replaces the authored dielectric F0 with OpenPBR specular weight and IOR ([docs/PBRM-v6-Specular.md](docs/PBRM-v6-Specular.md)). Version 5 moves surface state
-behavior out of materials into runtime-owned definitions
-([docs/SurfaceStates-Architecture.md](docs/SurfaceStates-Architecture.md)):
-materials carry physical maps — porosity in RMAOS alpha, signed curvature in
-Normal alpha — and v4 files load through an in-memory migration. The Fusion
-Shaders runtime reads versions 4, 5 and 6.
+- **PBRM v7 (current, OpenPBR 1.1):** See [docs/PBRM-v7-OpenPBR.md](docs/PBRM-v7-OpenPBR.md) and [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md). Authoring lives in `.pbrmsrc` (loose lossless textures + OpenPBR parameters); `pbrm compile` / **Compile** auto-packs active channels into deduplicated BC4/BC5/BC7 `.dds` maps with swizzled `textures[]` bindings and auto-folded scalar constants inside a compiled v7 `.pbrm`.
+- **PBRM v6 / v5 / v4 (legacy compatibility):** See [docs/PBRM-v6.md](docs/PBRM-v6.md), [docs/PBRM-v6-Specular.md](docs/PBRM-v6-Specular.md), and [docs/SurfaceStates-Architecture.md](docs/SurfaceStates-Architecture.md). Version 6 replaced authored dielectric F0 with OpenPBR specular weight and IOR; version 5 moved surface state behavior into runtime-owned definitions (`FO4.PBRM.SurfaceStateDefinitions`); v4 files load through in-memory migration. Both **Fallout 4 Fusion Shaders** and **Garden Engine** read the compiled `.pbrm` formats.
 
 ## Changelog
+
+### 2026-12 — Vulkan 1.2 + RTX Ray Query, PBRM v7 auto-packer, legacy BGSM/BGEM, and Garden Engine
+
+- **Full Vulkan 1.2 viewport & hardware RTX Ray Query path tracer:** Replaced the legacy OpenGL 3.3 / CPU BVH renderer with a native Vulkan 1.2 OpenPBR 1.1 rasterizer and hardware Ray Query path tracer featuring 2D CDF HDRI importance sampling, adaptive GPU batching, Vulkan A-Trous & NVIDIA OptiX RTX AI denoising, GT7 tonemapper, and physical glare/bloom.
+- **PBRM v7 `.pbrmsrc` ↔ `.pbrm` auto-packer & Link Mode:** Two-file authoring/compile workflow with optimal BC4/BC5/BC7 packing, constant-channel folding, incremental hash-based skips, stale `.dds` cleanup, cross-material Link Mode, and full `decompile` / `decompile-mod` round-tripping.
+- **Native legacy `.bgsm` / `.bgem` authoring & two-way PBR conversion:** Direct viewing, decompiling, editing, and compiling of Fallout 4 `.bgsm`/`.bgem` materials (`.bgsmsrc`/`.bgemsrc`), `.ba2` browsing, and two-way linked conversion to OpenPBR `.pbrmsrc`.
+- **Workflow & tooling:** Multi-submesh Scene Outliner (NIF/FBX/glTF/OBJ) with `.pbrmset` sidecars, `.hotspot` UV layout editor, per-tab `QUndoGroup` undo/redo with configurable history limit, AI texture upscaling & authoring tools, `pbrm.exe` CLI, and stdio MCP server.
 
 ### 2026-09-17 — OpenPBR alignment (preview and format)
 
