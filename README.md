@@ -113,22 +113,24 @@ An independent C++20 / Qt 6 / Vulkan 1.2 material authoring suite written from s
 - A searchable NifSkope-style texture browser merges configured loose and BA2
   assets, identifies their source, previews supported formats, and assigns the
   portable virtual path directly to a texture input.
-- A live OpenGL 3.3 metal/rough material preview on a camera-facing plane,
-  cube, sphere, or imported static FBX/Fallout 4 NIF mesh. It includes UV0/UV1 and submesh
-  selection, perspective/orthographic and axis views, a generated studio
-  cubemap, DDS cubemaps and floating-point 2:1 OpenEXR preview environments,
-  an independently rotatable key light, lighting presets (including Rim
-  Backlight and Overhead Softbox studio rigs), exposure, selectable tonemap
-  operators (ACES, AgX, Reinhard, Linear), backgrounds, a ground plane,
-  PCSS-style contact-hardening key-light shadows, depth-based SSAO, bloom,
-  a camera turntable, overlay-free PNG viewport screenshots, comparison,
-  material debug views, and a Substance-style PBR Validation render mode
-  that false-colors non-physical albedo/metallic values.
-  A progressive path-traced reference mode (BVH-accelerated, 1 spp/frame up
-  to 512 spp) renders true soft area shadows, bounce light, and traced
-  reflections for ground-truth material checks; it simplifies to the primary
-  layer with smooth vertex normals and pauses raster-only effects while
-  active.
+- A live **Vulkan 1.2** OpenPBR 1.1 material preview on a camera-facing plane,
+  cube, sphere, or imported static FBX / glTF / OBJ / Fallout 4 NIF mesh. It
+  includes UV0/UV1/UV2/Combined and multi-submesh selection, perspective/orthographic
+  and axis views, a generated studio cubemap, DDS cubemaps and floating-point
+  2:1 OpenEXR preview environments, an independently rotatable key/fill/rim
+  light rig, lighting presets (including Rim Backlight and Overhead Softbox
+  studio rigs), exposure, selectable tonemap operators (ACES, AgX, Reinhard,
+  Linear, GT7), backgrounds, a scalable ground plane, PCSS-style
+  contact-hardening key-light shadows, depth-based SSAO, physical glare &
+  separable compute bloom, a camera turntable, overlay-free PNG viewport
+  screenshots, split-screen comparison, material debug views, and a
+  Substance-style PBR Validation render mode that false-colors non-physical
+  albedo/metallic values.
+  A progressive hardware **Vulkan RTX Ray Query path-traced reference mode**
+  (adaptive GPU batching with 2D CDF HDRI importance sampling, Vulkan A-Trous
+  and NVIDIA OptiX RTX AI denoising) renders true soft area shadows,
+  multi-bounce indirect light, transmission, and traced reflections for
+  ground-truth material checks.
   Specular image-based lighting uses a GGX-prefiltered cubemap across its full
   roughness mip range and a generated split-sum BRDF lookup table; the sharp
   source cubemap remains separate for the background and mirror reflections.
