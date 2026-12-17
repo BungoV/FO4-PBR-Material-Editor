@@ -197,7 +197,7 @@ QComboBox:focus {
 }
 QComboBox:on {
     background: #26282d;
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-bottom-color: #26282d;
     border-top-left-radius: 3px;
     border-top-right-radius: 3px;
@@ -207,7 +207,7 @@ QComboBox:on {
 }
 QComboBox:on[popupAbove="true"] {
     border-top-color: #26282d;
-    border-bottom-color: #444850;
+    border-bottom-color: #5d92c5;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
     border-bottom-left-radius: 3px;
@@ -545,7 +545,7 @@ QPushButton#DecompileButton:pressed { background: #523e20; }
 QComboBox QAbstractItemView {
     background: #26282d;
     color: #e6e8eb;
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-top: none;
     border-top-left-radius: 0px;
     border-top-right-radius: 0px;
@@ -557,7 +557,7 @@ QComboBox QAbstractItemView {
     padding: 4px;
 }
 QComboBox QAbstractItemView[popupAbove="true"] {
-    border: 1px solid #444850;
+    border: 1px solid #5d92c5;
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
