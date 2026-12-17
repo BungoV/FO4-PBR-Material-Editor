@@ -290,7 +290,7 @@ QTreeView, QTreeWidget {
     color: #e6e8eb;
     border: 1px solid #4d5056;
     border-radius: 3px;
-    padding: 6px;
+    padding: 6px 0px;
     outline: none;
 }
 QTreeView::item { min-height: 22px; }
