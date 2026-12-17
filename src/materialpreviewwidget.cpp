@@ -51,6 +51,8 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -2815,7 +2817,36 @@ void MaterialPreviewWidget::buildViewportOverlay()
         }
     });
 
-    m_overlaySplit = new QToolButton(m_materialCanvas);
+    class SplitOverlayButton final : public QToolButton {
+    public:
+        using QToolButton::QToolButton;
+    protected:
+        void paintEvent(QPaintEvent*) override {
+            QStylePainter p(this);
+            QStyleOptionToolButton opt;
+            initStyleOption(&opt);
+            opt.text.clear();
+            p.drawComplexControl(QStyle::CC_ToolButton, opt);
+
+            const QFontMetrics fm(font());
+            const QRect tightA = fm.tightBoundingRect(QLatin1String("A"));
+            const int glyphH = std::max(tightA.height(), fm.capHeight());
+            const int wA = fm.horizontalAdvance(QLatin1String("A"));
+            const int wB = fm.horizontalAdvance(QLatin1String("B"));
+            constexpr int gap = 3;
+            const int totalW = wA + gap + 1 + gap + wB;
+            const int x0 = (width() - totalW) / 2;
+            const int topY = (height() - glyphH) / 2;
+            const int baseY = topY - tightA.top();
+
+            const QColor col = opt.palette.color(QPalette::ButtonText);
+            p.setPen(col);
+            p.drawText(x0, baseY, QLatin1String("A"));
+            p.fillRect(x0 + wA + gap, topY - 1, 1, glyphH + 2, col);
+            p.drawText(x0 + wA + gap + 1 + gap, baseY, QLatin1String("B"));
+        }
+    };
+    m_overlaySplit = new SplitOverlayButton(m_materialCanvas);
     m_overlaySplit->setCheckable(true);
     m_overlaySplit->setText(tr("A|B"));
     m_overlaySplit->setToolTip(tr("Toggle A | B split-screen comparison (drag the vertical divider in the viewport to wipe between Left and Right views)."));
