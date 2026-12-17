@@ -159,8 +159,8 @@ Compiled `.dds` filenames join `<baseName>` + `_` + each packed channel's short 
 
 ### Fusion Shaders (FO4CS / D3D11)
 1. Load `textures[0..N-1]` once through the existing texture cache (deduplicated SRVs).
-2. For each OpenPBR input, pack `(texIndex, swizzle)` into a compact binding descriptor (e.g. `uint16`: 4-bit texture slot index + 12-bit swizzle, or `0xFFFF` = constant).
-3. In HLSL, sample each unique bound texture at most **once** per pixel into a local `float4 texSamples[MAX_TEX]`, then read every input directly from `texSamples[texIdx]` using its swizzle — **zero duplicate texture fetches** even when `base_color` and `specular_roughness` share `textures[0]`!
+2. For each OpenPBR input, pack `(texIndex, swizzle, srgbFlag)` into a compact binding descriptor (e.g. `uint16`: 4-bit texture slot index + 11-bit swizzle + 1-bit `srgb` flag, or `0xFFFF` = constant).
+3. In HLSL, sample each unique bound texture at most **once** per pixel into a local `float4 texSamples[MAX_TEX]`, then read every input directly from `texSamples[texIdx]` using its swizzle and apply `srgbToLinear()` **only** to color bindings whose `srgb` flag is set — **zero duplicate texture fetches** even when `base_color` and `specular_roughness` share `textures[0]`, without altering linear scalar channels!
 
 ### Godot
 1. Load `textures[0..N-1]` once via `ResourceLoader.load(...)`.

@@ -13,13 +13,13 @@ v5's semantic change: surface state behavior moved out of the material into
 runtime-owned definitions (`FO4.PBRM.SurfaceStateDefinitions`); the material
 carries physical maps only — porosity in RMAOS alpha, signed curvature in
 Normal alpha — plus the small `SurfaceResponse` bindings. See
-`docs/SurfaceStates-Architecture.md` for the design. The editor reads v4 with
-an in-memory migration and always writes v5.
+`docs/SurfaceStates-Architecture.md` for the design. The v6 authoring format
+reads v4/v5 with in-memory migration and writes envelope version 6.
 
 | Offset | Type | Meaning |
 | ---: | --- | --- |
 | 0 | `char[4]` | ASCII `PBRM` |
-| 4 | `uint32` | Envelope version (`5`; `4` accepted on read) |
+| 4 | `uint32` | Envelope version (`6`; `4` and `5` accepted on read) |
 | 8 | `uint32` | JSON payload size in bytes |
 | 12 | `byte[]` | Compact UTF-8 JSON payload |
 

@@ -55,11 +55,12 @@ namespace {
 
 int failures = 0;
 
-void check(bool condition, const QString& message)
+bool check(bool condition, const QString& message)
 {
     QTextStream out(condition ? stdout : stderr);
     out << (condition ? "PASS: " : "FAIL: ") << message << Qt::endl;
     if (!condition) ++failures;
+    return condition;
 }
 
 QString fixturePath(const QString& name)
@@ -299,31 +300,35 @@ int main(int argc, char* argv[])
     TextureSlotWidget channelWidget(QStringLiteral("UV0"), channelSpec, channelState);
     check(channelWidget.hasChannelSources(), QStringLiteral("texture inputs detect channels with constant fallbacks"));
     const auto fallbackEditors = channelWidget.findChildren<QDoubleSpinBox*>();
-    check(fallbackEditors.size() == 1 && !fallbackEditors.first()->isEnabled(),
-        QStringLiteral("constant override is disabled while its texture channel is available"));
-    channelWidget.setAllChannelSources(true);
-    check(fallbackEditors.first()->isEnabled(), QStringLiteral("fallback value is enabled for a constant override"));
-    check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
-        QStringLiteral("per-texture master control persists the positive override state"));
-    channelWidget.setAllChannelSources(false);
-    check(!fallbackEditors.first()->isEnabled()
-            && !channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(true),
-        QStringLiteral("available texture channels can disable their constant overrides"));
+    if (check(fallbackEditors.size() == 1, QStringLiteral("texture input exposes one constant fallback editor"))) {
+        check(!fallbackEditors.first()->isEnabled(),
+            QStringLiteral("constant override is disabled while its texture channel is available"));
+        channelWidget.setAllChannelSources(true);
+        check(fallbackEditors.first()->isEnabled(), QStringLiteral("fallback value is enabled for a constant override"));
+        check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
+            QStringLiteral("per-texture master control persists the positive override state"));
+        channelWidget.setAllChannelSources(false);
+        check(!fallbackEditors.first()->isEnabled()
+                && !channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(true),
+            QStringLiteral("available texture channels can disable their constant overrides"));
+    }
     auto* channelPath = channelWidget.findChild<QLineEdit*>();
-    channelWidget.setAllChannelSources(true);
-    channelPath->setText(channelTexture);
-    QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
-    check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
-        QStringLiteral("deliberate overrides survive replacement by another complete texture"));
-    channelWidget.setAllChannelSources(false);
-    channelPath->clear();
-    QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
-    check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
-        QStringLiteral("clearing a texture forces its constant override on"));
-    channelPath->setText(channelTexture);
-    QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
-    check(!channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(true),
-        QStringLiteral("loading a complete texture clears an automatically forced override"));
+    if (check(channelPath != nullptr, QStringLiteral("texture input exposes a path line edit"))) {
+        channelWidget.setAllChannelSources(true);
+        channelPath->setText(channelTexture);
+        QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
+        check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
+            QStringLiteral("deliberate overrides survive replacement by another complete texture"));
+        channelWidget.setAllChannelSources(false);
+        channelPath->clear();
+        QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
+        check(channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(false),
+            QStringLiteral("clearing a texture forces its constant override on"));
+        channelPath->setText(channelTexture);
+        QMetaObject::invokeMethod(channelPath, "editingFinished", Qt::DirectConnection);
+        check(!channelWidget.state().values.value(QStringLiteral("specular_roughness_override")).toBool(true),
+            QStringLiteral("loading a complete texture clears an automatically forced override"));
+    }
 
     check(channelWidget.findChild<QLabel*>(QStringLiteral("StateBadge")) == nullptr,
         QStringLiteral("texture cards no longer show a status dot"));

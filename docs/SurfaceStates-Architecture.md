@@ -116,8 +116,8 @@ Effective porosity resolution:
 ### Signed curvature → Normal+Height alpha
 
 Curvature comes from the same high-poly bake as the normal map — the classic
-pairing. Encoding: 0.5 neutral, < 0.5 convex (edges, shed), > 0.5 concave
-(cavities, collect). Opting in costs BC5 → BC7, same 8 bpp, zero memory.
+pairing. Encoding: 0.5 neutral, < 0.5 concave (cavities, collect), > 0.5 convex
+(edges, shed). Opting in costs BC5 → BC7, same 8 bpp, zero memory.
 
 Slot changes:
 
@@ -282,10 +282,11 @@ neighborhood fixes) — they are runtime behavior, previewed by the editor.
   profile widgets as an editor for the definitions JSON itself
   (File → Surface State Definitions…). Not part of the first slice.
 
-## Migration
+## Migration (Historical — v4 → v5)
 
-Prototype-format license applies (breaking changes accepted). Bump
-`schemaVersion` to 5 with load-time migration:
+Historical design note from the v4 → v5 transition (prototype-format license
+applied; current compiled output uses v7, see `docs/PBRM-v7-OpenPBR.md`). The
+v5 transition bumped `schemaVersion` to 5 with load-time migration:
 
 - Legacy `SurfaceStates/State0..7` and named legacy groups
   (Wetness/Dust/Frost/Heat/Blood): stripped on load. A batch operation

@@ -71,10 +71,19 @@ struct VSOut {
     [[vk::location(0)]] float2 uv0 : TEXCOORD0;
 };
 
+float applyAddress1D(float c, int mode, out bool outOfBorder) {
+    outOfBorder = false;
+    if (mode == 1) { float t = frac(c * 0.5) * 2.0; return (t > 1.0) ? (2.0 - t) : t; }
+    if (mode == 2) return clamp(c, 0.0, 1.0);
+    if (mode == 3) { outOfBorder = (c < 0.0 || c > 1.0); return clamp(c, 0.0, 1.0); }
+    if (mode == 4) return clamp(abs(c), 0.0, 1.0);
+    return frac(c);
+}
+
 VSOut VSMain(VSIn input) {
     VSOut o;
     o.pos = mul(pc.lightViewProj, mul(pc.model, float4(input.position, 1.0)));
-    float2 centered = input.uv0 * max(uPreviewExtra.x, 0.01) - float2(0.5, 0.5);
+    float2 centered = input.uv0 - float2(0.5, 0.5);
     float s = sin(uUvAnimExtra.x), c = cos(uUvAnimExtra.x);
     float2 rotated = float2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) + float2(0.5, 0.5);
     o.uv0 = rotated * uUvTransform.xy + uUvTransform.zw;
@@ -87,11 +96,15 @@ void PSMain(VSOut input) {
     if (alphaMode == 1 || alphaMode == 2 || alphaMode == 3) {
         int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
         int hFlags = int(uParallaxParams.w + 0.5);
+        int addrU = (hFlags >> 3) & 7;
+        int addrV = (hFlags >> 6) & 7;
         int flatTiles = (hFlags >> 9) & 15;
-        float2 uv = (flatTiles > 0) ? (input.uv0 * float(flatTiles)) : input.uv0;
-        float opacity = saturate((((texFlags2 & 4) != 0)
-            ? uBaseColorTex.Sample(uLinearWrap, uv).a
-            : uBaseTintOpacity.w) * uUvAnimExtra.w);
+        float2 rawUv = (flatTiles > 0) ? (input.uv0 * float(flatTiles)) : input.uv0;
+        bool borderU = false, borderV = false;
+        float2 uv = float2(applyAddress1D(rawUv.x, addrU, borderU), applyAddress1D(rawUv.y, addrV, borderV));
+        bool isBorder = borderU || borderV;
+        float sampledA = isBorder ? 1.0 : uBaseColorTex.Sample(uLinearWrap, uv).a;
+        float opacity = saturate((((texFlags2 & 4) != 0) ? sampledA : uBaseTintOpacity.w) * uUvAnimExtra.w);
         if ((alphaField & 8) != 0 && alphaMode == 1) {
             float bayer = frac(dot(floor(input.pos.xy), float2(0.75487766, 0.56984029)));
             if (opacity < bayer) discard;

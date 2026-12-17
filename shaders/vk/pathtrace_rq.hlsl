@@ -263,9 +263,10 @@ float3 sampleGgxHalfVector(float3 n, float roughness, inout uint rng) {
 }
 
 float dGgx(float nDotH, float a) {
+    float nh = saturate(nDotH);
     float a2 = a * a;
-    float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1e-6);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-10);
 }
 
 float gSmith(float nDotV, float nDotL, float roughness) {
@@ -370,7 +371,7 @@ float3 tonemap(float3 c, float exposure, int op) {
     return pow(max(c, 0.0), 1.0 / 2.2);
 }
 
-bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord) {
+bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord, bool isShadowRay, inout uint rng) {
     int alphaField = int(uViewportSize.w + 0.5);
     int alphaMode = alphaField & 7;
     int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
@@ -381,10 +382,22 @@ bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord) {
         PtVertex v0 = fetchVertex(uIndices[prim * 3u + 0u]);
         PtVertex v1 = fetchVertex(uIndices[prim * 3u + 1u]);
         PtVertex v2 = fetchVertex(uIndices[prim * 3u + 2u]);
-        float2 uv = transformUv(v0.uv0 * w0 + v1.uv0 * bary.x + v2.uv0 * bary.y);
-        alpha = uBaseTex.SampleLevel(uLinearWrap, uv, 0.0).a * uUvAnimExtra.w;
+        float2 rawUv = transformUv(v0.uv0 * w0 + v1.uv0 * bary.x + v2.uv0 * bary.y);
+        int hFlags = int(uParallaxParams.w + 0.5);
+        int addrU = (hFlags >> 3) & 7;
+        int addrV = (hFlags >> 6) & 7;
+        int flatTiles = (hFlags >> 9) & 15;
+        if (flatTiles > 0) rawUv *= float(flatTiles);
+        bool borderU = false, borderV = false;
+        float2 uv = float2(applyAddress1D(rawUv.x, addrU, borderU), applyAddress1D(rawUv.y, addrV, borderV));
+        bool isBorder = borderU || borderV;
+        alpha = (isBorder ? 1.0 : uBaseTex.SampleLevel(uLinearClamp, uv, 0.0).a) * uUvAnimExtra.w;
     }
-    if (alphaMode >= 2) return alpha > 0.001;
+    alpha = saturate(alpha);
+    if (alphaMode >= 2) {
+        if (isShadowRay) return rand01(rng) < alpha;
+        return alpha > 0.001;
+    }
     if ((alphaField & 8) != 0) {
         static const float kBayer4[16] = {
              0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
@@ -399,7 +412,7 @@ bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord) {
     return alpha >= uViewportSize.z;
 }
 
-bool traceShadowRay(float3 origin, float3 dir, uint2 pixCoord) {
+bool traceShadowRay(float3 origin, float3 dir, uint2 pixCoord, inout uint rng) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
@@ -409,7 +422,7 @@ bool traceShadowRay(float3 origin, float3 dir, uint2 pixCoord) {
     sq.TraceRayInline(uSceneTlas, RAY_FLAG_NONE, 0xFF, ray);
     while (sq.Proceed()) {
         if (sq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            if (alphaTestPass(sq.CandidatePrimitiveIndex(), sq.CandidateTriangleBarycentrics(), pixCoord)) {
+            if (alphaTestPass(sq.CandidatePrimitiveIndex(), sq.CandidateTriangleBarycentrics(), pixCoord, true, rng)) {
                 sq.CommitNonOpaqueTriangleHit();
                 sq.Abort();
                 break;
@@ -460,7 +473,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         q.TraceRayInline(uSceneTlas, RAY_FLAG_NONE, 0xFF, ray);
         while (q.Proceed()) {
             if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-                if (alphaTestPass(q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), id.xy)) {
+                if (alphaTestPass(q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), id.xy, false, rng)) {
                     q.CommitNonOpaqueTriangleHit();
                 }
             }
@@ -568,7 +581,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float phiSun = 2.0 * PI * rand01(rng);
                 float3 Ljit = normalize(L + (lt * cos(phiSun) + lb * sin(phiSun)) * rSun);
                 float nDotL = max(dot(gN, Ljit), 0.0);
-                if (nDotL > 0.0 && traceShadowRay(gPos + gN * 0.002, Ljit, id.xy)) {
+                if (nDotL > 0.0 && traceShadowRay(gPos + gN * 0.002, Ljit, id.xy, rng)) {
                     radiance += throughput * (gAlbedo / PI) * (gLightCol * gInt) * nDotL;
                 }
             }
@@ -577,9 +590,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float pdfEnv;
                 sampleEnvImportance(r2Blue2D(id.xy, pc.sampleIndex, 1u + bounce * 3u), Lenv, pdfEnv);
                 float nDotL = max(dot(gN, Lenv), 0.0);
-                if (nDotL > 0.0 && pdfEnv > 1e-6 && traceShadowRay(gPos + gN * 0.002, Lenv, id.xy)) {
+                if (nDotL > 0.0 && pdfEnv > 1e-6 && traceShadowRay(gPos + gN * 0.002, Lenv, id.xy, rng)) {
                     float pdfBsdf = nDotL / PI;
-                    float wMis = powerHeuristic(pdfEnv, pdfBsdf);
+                    float wMis = (bounce + 1u >= bounces) ? 1.0 : powerHeuristic(pdfEnv, pdfBsdf);
                     float3 envRad = sampleEnv(Lenv, 0.0);
                     float cap = max(pc.fireflyClamp * 4.0, 32.0);
                     radiance += throughput * min((gAlbedo / PI) * envRad * (nDotL * wMis / pdfEnv), float3(cap, cap, cap));
@@ -680,13 +693,12 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 continue;
             }
         } else if (alphaModeEarly == 3) {
-            // Premultiplied: body attenuates with pass-through
+            // Premultiplied: stochastic pass-through already accounts for opacity
             if (rand01(rng) > opVal) {
                 ro = hitPos + rd * 0.002;
                 if (transparentSteps < kMaxTransparentSteps) { ++transparentSteps; --bounce; }
                 continue;
             }
-            baseColor *= opVal;
         } else if (alphaModeEarly == 4) {
             // Additive: emit glowing color*opacity and pass straight through
             radiance += throughput * baseColor * opVal * 1.25;
@@ -886,7 +898,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             float phiSun = 2.0 * PI * rand01(rng);
             float3 Ljit = normalize(L + (lt * cos(phiSun) + lb * sin(phiSun)) * rSun);
             float nDotL = max(dot(N, Ljit), 0.0);
-            if (nDotL > 0.0 && traceShadowRay(hitPos + geomN * 0.002, Ljit, id.xy)) {
+            if (nDotL > 0.0 && traceShadowRay(hitPos + geomN * 0.002, Ljit, id.xy, rng)) {
                 float3 H = normalize(V + Ljit);
                 float nDotH = max(dot(N, H), 0.0);
                 float vDotH = max(dot(V, H), 0.0);
@@ -980,7 +992,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 if (uSubsurfaceParams.x > 0.5) {
                     float nDotLBack = max(dot(-N, Ljit), 0.0);
                     float viewForward = pow(saturate(dot(V, -Ljit)), 3.0);
-                    if ((nDotLBack > 0.0 || viewForward > 0.01) && traceShadowRay(hitPos - geomN * 0.002, Ljit, id.xy)) {
+                    if ((nDotLBack > 0.0 || viewForward > 0.01) && traceShadowRay(hitPos - geomN * 0.002, Ljit, id.xy, rng)) {
                         float backTerm = (nDotLBack / PI) + viewForward * 1.65;
                         float3 backSss = 0.5 * sssColor * (1.0 + sssAnisoEff) * backTerm * sssScale * sssThickAtten;
                         radiance += throughput * (1.0 - metalness) * (1.0 - txWEff) * sssW * backSss * (ptLightCol * keyIntensity);
@@ -991,7 +1003,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     float backScatter = pow(saturate(dot(V, -Ljit + N * 0.35)), 3.0) * 0.45 * min(sssScale, 4.0) * sssThickAtten;
                     if (wrapNdotL + backScatter > 0.001) {
                         float3 sssOrig = (dot(geomN, Ljit) >= 0.0) ? (hitPos + geomN * 0.002) : (hitPos - geomN * 0.002);
-                        if (traceShadowRay(sssOrig, Ljit, id.xy)) {
+                        if (traceShadowRay(sssOrig, Ljit, id.xy, rng)) {
                             float wrapExtra = max(wrapNdotL - nDotL, 0.0) * 0.55 + backScatter;
                             radiance += throughput * (1.0 - metalness) * (1.0 - txWEff) * sssW * (sssColor / PI) * wrapExtra * (ptLightCol * keyIntensity);
                         }
@@ -1026,7 +1038,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             float pdfEnv;
             sampleEnvImportance(r2Blue2D(id.xy, pc.sampleIndex, 1u + bounce * 3u), Lenv, pdfEnv);
             float nDotL = max(dot(N, Lenv), 0.0);
-            if (nDotL > 0.0 && dot(geomN, Lenv) > 0.0 && pdfEnv > 1e-6 && traceShadowRay(hitPos + geomN * 0.002, Lenv, id.xy)) {
+            if (nDotL > 0.0 && dot(geomN, Lenv) > 0.0 && pdfEnv > 1e-6 && traceShadowRay(hitPos + geomN * 0.002, Lenv, id.xy, rng)) {
                 float3 H = normalize(V + Lenv);
                 float nDotH = max(dot(N, H), 0.0);
                 float vDotH = max(dot(V, H), 1e-4);
@@ -1099,7 +1111,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 float pdfSpec = Dpdf * nDotH / max(4.0 * vDotH, 1e-4);
                 float pdfDiff = max(dot(bentN, Lenv), 0.0) / PI;
                 float pdfBsdf = coatProb * pdfCoat + remProb * specProb * pdfSpec + diffProb * pdfDiff;
-                float wMis = powerHeuristic(pdfEnv, pdfBsdf);
+                float wMis = (bounce + 1u >= bounces) ? 1.0 : powerHeuristic(pdfEnv, pdfBsdf);
                 float3 envRad = sampleEnv(Lenv, 0.0);
                 float cap = max(pc.fireflyClamp * 4.0, 32.0);
                 radiance += throughput * min(brdf * envRad * (nDotL * wMis / pdfEnv), float3(cap, cap, cap));

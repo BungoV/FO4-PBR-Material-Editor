@@ -134,9 +134,10 @@ float3 samplePrefiltered(float3 dir, float lod) {
 }
 
 float dGgx(float nDotH, float a) {
+    float nh = saturate(nDotH);
     float a2 = a * a;
-    float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1e-6);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-10);
 }
 
 float gSmith(float nDotV, float nDotL, float roughness) {

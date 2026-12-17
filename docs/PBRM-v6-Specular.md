@@ -88,7 +88,9 @@ fixes (editor) and are handled by `pbrm migrate` (CLI):
   alpha (a white sRGB color map is created if the slot is empty) with
   `overrideIor=false`.
 - v5 specular color map whose alpha was a tint coverage: bake
-  `lerp(1, rgb, a)` into RGB, set alpha to texel 90 (IOR 1.5), `overrideIor=false`.
+  `lerp(1, rgb, a)` into RGB **before** writing the migrated IOR to alpha
+  (retaining any migrated IOR from RMAOS alpha, or defaulting to texel 90 / IOR 1.5
+  only when no IOR was migrated), with `overrideIor=false`.
   Equivalent by construction, since v5 resolved the tint as exactly that lerp.
 
 A v5 document with constants only renders identically after migration; that is
@@ -107,7 +109,8 @@ a test pin. A v6 file is refused by a v5 reader (schemaVersion gate, as before).
   `overrideSpecularWeight=false`, `alphaCarries="Specular Weight"`); 9
   `NormalCurvature` condition becomes `alphaCarries="Curvature"`; 25
   `SpecularColorTexture` gains `overrideColor=false`; NEW 26
-  `SpecularIorTexture` (bit 25 and `overrideIor=false`); NEW 27 `NormalConeMap`
+  `SpecularIorTexture` (specular texture enabled & valid and `overrideIor=false`,
+  independent of `overrideColor`); NEW 27 `NormalConeMap`
   (bit 1 and `alphaCarries="Cone Map"`), reserved, no consumer yet.
 - PREREQUISITE: the glossy-diffuse energy split (OpenPBR alignment item A2,
   `ambient_ibl_pass.hlsl` ~1086/3587). With the guard gone, a dielectric can
