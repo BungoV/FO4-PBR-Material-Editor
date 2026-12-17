@@ -78,6 +78,7 @@
 #include <QTreeWidget>
 #include <QTimer>
 #include <QUndoCommand>
+#include <QUndoGroup>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -355,7 +356,7 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     }
     m_advancedInterface = settings.value(QStringLiteral("Interface/advanced"), false).toBool();
     setAcceptDrops(true);
-    m_undoStack = new QUndoStack(this);
+    m_undoGroup = new QUndoGroup(this);
     m_textureWatcher = new QFileSystemWatcher(this);
     m_textureReloadTimer = new QTimer(this);
     // Exporters write several times per save and often replace-by-rename, so
@@ -381,7 +382,9 @@ MainWindow::MainWindow(QWidget* parent, bool deferInitialWorkspace)
     if (!deferInitialWorkspace) rebuildWorkspace();
     updateWindowTitle();
     statusBar()->showMessage(tr("Ready"));
-    connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool clean) {
+    connect(m_undoGroup, &QUndoGroup::cleanChanged, this, [this](bool clean) {
+        if (m_activeTab >= 0 && m_activeTab < m_tabs.size() && m_tabs[m_activeTab].isLegacyBgsm)
+            return;
         m_document.setModified(!clean);
         updateWindowTitle();
     });
@@ -2378,6 +2381,7 @@ void MainWindow::buildWindow()
     m_tabs.clear();
     m_tabs.push_back(OpenTab{m_document, QStringLiteral("Primary UV Textures")});
     m_activeTab = 0;
+    activateTabUndoStack(0);
     refreshTabBar();
 
     connect(m_documentTabs, &QTabBar::currentChanged, this, [this](int index) {
@@ -2653,8 +2657,12 @@ void MainWindow::buildMenus()
     file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
     auto* edit = addBarMenu(tr("&Edit"));
-    edit->addAction(m_undoStack->createUndoAction(this, tr("&Undo")));
-    edit->addAction(m_undoStack->createRedoAction(this, tr("&Redo")));
+    auto* undoAct = m_undoGroup->createUndoAction(this, tr("&Undo"));
+    undoAct->setShortcut(QKeySequence::Undo);
+    edit->addAction(undoAct);
+    auto* redoAct = m_undoGroup->createRedoAction(this, tr("&Redo"));
+    redoAct->setShortcuts({QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    edit->addAction(redoAct);
     edit->addSeparator();
     auto* openSettingsAct = edit->addAction(tr("Settings…"), this, [this] { showSettingsDialog(0); });
     openSettingsAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
@@ -4897,12 +4905,16 @@ void MainWindow::openSearchResult(const QString& displayText)
 
 void MainWindow::applyDocumentChange(const QString& description, const std::function<void()>& mutation)
 {
+    if (!m_undoStack)
+        activateTabUndoStack(m_activeTab);
     const Pbr::MaterialDocument before = m_document;
     mutation();
     const Pbr::MaterialDocument after = m_document;
     if (before.toJson() == after.toJson()) return;
-    m_undoStack->push(new DocumentCommand(description, before, after,
-        [this](const Pbr::MaterialDocument& document) { restoreDocument(document); }));
+    if (m_undoStack) {
+        m_undoStack->push(new DocumentCommand(description, before, after,
+            [this](const Pbr::MaterialDocument& document) { restoreDocument(document); }));
+    }
     m_preview->setMaterial(m_document);
     updateWindowTitle();
 }
@@ -5150,6 +5162,34 @@ void MainWindow::disposeTabPages(OpenTab& tab)
     }
     tab.cachedPageByName.clear();
     tab.cachedPageFactories.clear();
+    if (tab.undoStack) {
+        if (m_undoStack == tab.undoStack) m_undoStack = nullptr;
+        if (m_undoGroup) m_undoGroup->removeStack(tab.undoStack);
+        tab.undoStack->deleteLater();
+        tab.undoStack = nullptr;
+    }
+}
+
+QUndoStack* MainWindow::ensureTabUndoStack(OpenTab& tab)
+{
+    if (!tab.undoStack) {
+        tab.undoStack = new QUndoStack(m_undoGroup);
+        if (m_undoGroup) m_undoGroup->addStack(tab.undoStack);
+    }
+    return tab.undoStack;
+}
+
+void MainWindow::activateTabUndoStack(int index)
+{
+    const QSignalBlocker blk(m_undoGroup);
+    if (index < 0 || index >= m_tabs.size() || m_tabs[index].isLegacyBgsm) {
+        m_undoStack = nullptr;
+        if (m_undoGroup) m_undoGroup->setActiveStack(nullptr);
+        return;
+    }
+    QUndoStack* stack = ensureTabUndoStack(m_tabs[index]);
+    m_undoStack = stack;
+    if (m_undoGroup) m_undoGroup->setActiveStack(stack);
 }
 
 bool MainWindow::restoreCachedTabPages()
@@ -5220,11 +5260,7 @@ void MainWindow::switchToTab(int index)
         if (m_preview) m_preview->setTextureRoot(m_textureRoot);
     }
     const bool wasModified = m_document.modified();
-    {
-        const QSignalBlocker blk(m_undoStack);
-        m_undoStack->clear();
-        m_undoStack->setClean();
-    }
+    activateTabUndoStack(m_activeTab);
     m_document.setModified(wasModified);
     if (!restoreCachedTabPages())
         rebuildWorkspace(m_tabs[m_activeTab].currentPage);
@@ -5246,8 +5282,7 @@ void MainWindow::closeTab(int index)
         m_document.reset();
         m_tabs[0] = OpenTab{m_document, QStringLiteral("Primary UV Textures")};
         m_activeTab = 0;
-        m_undoStack->clear();
-        m_undoStack->setClean();
+        activateTabUndoStack(0);
         rebuildWorkspace();
         m_preview->showFullMaterial();
         updateWindowTitle();
@@ -5281,11 +5316,7 @@ void MainWindow::closeTab(int index)
         if (m_preview) m_preview->setTextureRoot(m_textureRoot);
     }
     const bool wasModified = m_document.modified();
-    {
-        const QSignalBlocker blk(m_undoStack);
-        m_undoStack->clear();
-        m_undoStack->setClean();
-    }
+    activateTabUndoStack(m_activeTab);
     m_document.setModified(wasModified);
     if (!restoreCachedTabPages())
         rebuildWorkspace(m_tabs[m_activeTab].currentPage);
@@ -5303,8 +5334,7 @@ void MainWindow::newDocument()
     m_tabs.push_back(OpenTab{fresh, QStringLiteral("Primary UV Textures")});
     m_activeTab = int(m_tabs.size()) - 1;
     m_document = fresh;
-    m_undoStack->clear();
-    m_undoStack->setClean();
+    activateTabUndoStack(m_activeTab);
     rebuildWorkspace();
     m_preview->showFullMaterial();
     updateWindowTitle();
@@ -5369,6 +5399,7 @@ bool MainWindow::openFile(const QString& fileName)
     const bool reuseCurrent = (m_activeTab >= 0 && m_activeTab < m_tabs.size()
                                && m_document.fileName().isEmpty() && !m_document.modified());
     if (reuseCurrent) {
+        disposeTabPages(m_tabs[m_activeTab]);
         m_document = loaded;
         m_tabs[m_activeTab] = OpenTab{loaded, QStringLiteral("Primary UV Textures")};
     } else {
@@ -5387,11 +5418,7 @@ bool MainWindow::openFile(const QString& fileName)
         if (m_preview) m_preview->setTextureRoot(m_textureRoot);
     }
     const bool wasModified = m_document.modified();
-    {
-        const QSignalBlocker blk(m_undoStack);
-        m_undoStack->clear();
-        m_undoStack->setClean();
-    }
+    activateTabUndoStack(m_activeTab);
     m_document.setModified(wasModified);
     rebuildWorkspace(QStringLiteral("Primary UV Textures"));
     m_preview->showFullMaterial();
@@ -5439,7 +5466,7 @@ bool MainWindow::saveDocument()
             sidecar.write(QJsonDocument(m_document.toJson()).toJson(QJsonDocument::Indented));
     }
     addRecentFile(m_document.fileName());
-    m_undoStack->setClean();
+    if (m_undoStack) m_undoStack->setClean();
     updateWindowTitle();
     saveOpenTabsSession();
     statusBar()->showMessage(tr("Saved %1").arg(QFileInfo(m_document.fileName()).fileName()), 4000);
@@ -5559,6 +5586,7 @@ bool MainWindow::openLegacyBgsmTab(const QString& pathSpec)
 
 void MainWindow::showLegacyBgsmView(const QString& pathSpec)
 {
+    activateTabUndoStack(-1);
     if (!m_legacyBgsmView) return;
     if (m_pbrTabbedHost) m_pbrTabbedHost->hide();
     if (m_compileButton) m_compileButton->setEnabled(false);
@@ -6513,7 +6541,7 @@ void MainWindow::rebuildTemplateMenu()
             m_document = templateDocument;
             m_document.setFileName(QString());
             m_document.setModified(true);
-            m_undoStack->clear();
+            if (m_undoStack) m_undoStack->clear();
             rebuildWorkspace();
             updateWindowTitle();
             statusBar()->showMessage(tr("Created material from template %1").arg(name), 3000);
@@ -6602,6 +6630,8 @@ void MainWindow::restoreLastSession()
         if (!lastFile.isEmpty() && QFileInfo::exists(lastFile)) openFile(lastFile);
         return;
     }
+    for (auto& oldTab : m_tabs)
+        disposeTabPages(oldTab);
     m_tabs = std::move(restored);
     const QString activeFile = settings.value(QStringLiteral("activeTabFile")).toString();
     int idx = findOpenTab(activeFile);
@@ -6609,7 +6639,7 @@ void MainWindow::restoreLastSession()
     m_activeTab = idx;
     m_document = m_tabs[m_activeTab].document;
     updateRecentDirectory(m_document.fileName());
-    m_undoStack->clear();
+    activateTabUndoStack(m_activeTab);
     refreshTabBar();
     rebuildWorkspace(m_tabs[m_activeTab].currentPage);
     updateWindowTitle();

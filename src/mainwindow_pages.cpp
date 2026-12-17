@@ -2919,8 +2919,10 @@ void MainWindow::applyMaterialTemplate(const QString& templateName)
         setSlot(QStringLiteral("Landscape"), QStringLiteral("rmaosArray"), true,
             {{"specular_weight", 1.0}});
     }
-    m_undoStack->clear();
-    m_undoStack->resetClean();
+    if (m_undoStack) {
+        m_undoStack->clear();
+        m_undoStack->resetClean();
+    }
     m_document.setModified(true);
     rebuildWorkspace(m_document.shaderMode() == Pbr::ShaderMode::LandscapeSurface
         ? QStringLiteral("Landscape") : QStringLiteral("Primary UV Textures"));
