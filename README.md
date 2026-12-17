@@ -1,16 +1,16 @@
 # PBRM Editor
 
-An editor and texture auto-packer for **`.pbrmsrc` → `.pbrm` (v7 OpenPBR 1.1)** materials used by **Fallout 4 Fusion Shaders**.
+A standalone **OpenPBR 1.1 & legacy BGSM/BGEM** material editor, **Vulkan 1.2 / RTX Ray Query path-traced previewer**, **BC4/BC5/BC7 texture auto-packer**, and **CLI** for **Fallout 4 Fusion Shaders** and **Garden Engine**.
 
-> **Full User & Format Guide:** See [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) for everything about the editor, `.pbrmsrc` and `.pbrm` v7 formats, all 60+ OpenPBR + FO4 parameters, Link Mode, auto-packing, decompiling, drag-and-drop, portable data, and the `pbrm.exe` CLI.
+> **Full User & Format Guide:** See [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) for everything about the editor, `.pbrmsrc` / `.pbrm` v7 and `.bgsmsrc` / `.bgemsrc` formats, all 60+ OpenPBR + FO4 parameters, Link Mode, auto-packing, decompiling, drag-and-drop, portable data, and the `pbrm.exe` CLI.
 
-An independent C++20/Qt 6/Vulkan 1.2 material authoring application for the Fallout 4
-Fusion Shaders PBR material system. The UI, Vulkan Real-Time & RTX Path-Traced preview,
-and texture compiler were written from scratch and do not depend on Bethesda's Material Editor.
+An independent C++20 / Qt 6 / Vulkan 1.2 material authoring suite written from scratch with zero dependency on Bethesda's Material Editor. It supports full OpenPBR 1.1 authoring (`.pbrmsrc` ↔ `.pbrm` v7), native Fallout 4 legacy material editing and two-way conversion (`.bgsmsrc`/`.bgemsrc` ↔ `.bgsm`/`.bgem` ↔ `.pbrmsrc`), BA2 archive browsing, multi-submesh NIF/FBX/glTF/OBJ preview with a Scene Outliner, a `.hotspot` UV layout editor, geometry AO baking, and headless CLI/MCP batch automation.
 
 ## Current scope
 
-- **Two-file `.pbrmsrc` → `.pbrm` (v7) workflow:** Author loose lossless textures (`.png`, `.tga`, `.tif`, `.exr`, `.psd`, `.dds`) and compile into GPU-optimal BC4/BC5/BC7/BC7 sRGB `.dds` + binary v7 `.pbrm` files, or decompile `.pbrm` back to editable `.pbrmsrc` + loose PNGs.
+- **Two-file `.pbrmsrc` ↔ `.pbrm` (v7) workflow:** Author loose lossless textures (`.png`, `.tga`, `.tif`, `.exr`, `.psd`, `.dds`) and compile into GPU-optimal BC4/BC5/BC7/BC7 sRGB `.dds` + binary v7 `.pbrm` files, or decompile `.pbrm` back to editable `.pbrmsrc` + loose PNGs.
+- **Native Legacy `.bgsm` / `.bgem` Support & Two-Way PBR Conversion:** Inspect, decompile, edit, and compile classic Fallout 4 `.bgsm`/`.bgem` materials (`.bgsmsrc`/`.bgemsrc`), browse directly inside `.ba2` archives, and convert to linked OpenPBR `.pbrmsrc` materials with per-input regeneration.
+- **Vulkan 1.2 Raster & Hardware RTX Path-Traced Viewport:** Live OpenPBR 1.1 shading, 2D CDF HDRI importance sampling, hardware Ray Query path tracing with Vulkan A-Trous & NVIDIA OptiX RTX denoising, split-screen debug views, multi-submesh NIF/FBX/glTF/OBJ Scene Outliner, and interactive `.hotspot` layout editing.
 - **Link Mode:** Share compiled `.dds` textures and channels across materials with zero VRAM duplication (drag `.pbrm`/`.pbrmsrc`/`.dds` directly onto any input card).
 - **100% Portable:** Stores settings, preview environments, and caches in `data/` next to `PBRM Editor.exe` (zero Windows Registry writes).
 - Eleven focused shader families plus the `Advanced` validation/authoring superset.
