@@ -6843,10 +6843,10 @@ void MaterialPreviewWidget::rebuildSceneOutliner()
             p.setPen(Qt::NoPen);
             p.drawEllipse(QPointF(8.0, 8.0), 2.15, 2.15);
         } else {
-            // Clean Blender-style closed eyelid arch (no lashes)
+            // Clean Blender-style closed eyelid curve (downward)
             QPainterPath lid;
-            lid.moveTo(2.2, 9.2);
-            lid.cubicTo(5.0, 6.2, 11.0, 6.2, 13.8, 9.2);
+            lid.moveTo(2.2, 6.8);
+            lid.cubicTo(5.0, 9.8, 11.0, 9.8, 13.8, 6.8);
             p.drawPath(lid);
         }
         return QIcon(pm);
