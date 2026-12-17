@@ -1254,7 +1254,7 @@ void MainWindow::buildWindow()
             if (isSel) {
                 painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x33, 0x4d, 0x80));
             } else if (viewport()->underMouse() && indexAt(viewport()->mapFromGlobal(QCursor::pos())).siblingAtColumn(0) == col0) {
-                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1d, 0x31, 0x4d));
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x32, 0x35, 0x3b));
             } else if (options.features & QStyleOptionViewItem::Alternate) {
                 painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x2d, 0x30, 0x34));
             }

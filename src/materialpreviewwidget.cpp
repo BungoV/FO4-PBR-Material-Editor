@@ -5407,7 +5407,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                     ? indexAt(viewport()->mapFromGlobal(QCursor::pos()))
                     : QModelIndex();
                 if (hov.isValid() && hov.siblingAtColumn(0) == col0) {
-                    painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x1d, 0x31, 0x4d));
+                    painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x32, 0x35, 0x3b));
                 } else if (options.features & QStyleOptionViewItem::Alternate) {
                     painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x2d, 0x30, 0x34));
                 }
@@ -5578,7 +5578,7 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
                 const bool rowHovered = m_tree && m_tree->viewport()->underMouse()
                     && m_tree->indexAt(m_tree->viewport()->mapFromGlobal(QCursor::pos())).siblingAtColumn(0) == col0;
                 if (rowHovered)
-                    painter->fillRect(opt.rect, QColor(0x1d, 0x31, 0x4d));
+                    painter->fillRect(opt.rect, QColor(0x32, 0x35, 0x3b));
                 else if (opt.features & QStyleOptionViewItem::Alternate)
                     painter->fillRect(opt.rect, opt.palette.alternateBase());
                 if (!opt.icon.isNull()) {

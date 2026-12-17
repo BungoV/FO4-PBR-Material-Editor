@@ -174,7 +174,7 @@ QProgressBar {
     max-height: 18px;
 }
 QProgressBar::chunk {
-    background: #3d78ae;
+    background: #4772b3;
     border-radius: 2px;
 }
 QComboBox {
@@ -248,11 +248,11 @@ QPushButton, QToolButton {
     outline: none;
 }
 QPushButton:hover, QToolButton:hover { background: #4c515a; border-color: #7e8694; }
-QPushButton:pressed, QToolButton:pressed { background: #355f86; border-color: #5a8bc0; }
+QPushButton:pressed, QToolButton:pressed { background: #4772b3; border-color: #5a8bc0; }
 QToolButton#InputToggle { padding: 0; min-height: 24px; max-height: 24px; min-width: 24px; max-width: 24px; }
 QToolButton#DisclosureButton { padding: 0; min-height: 24px; max-height: 24px; min-width: 24px; max-width: 24px; }
 QToolButton#CardToolsButton, QToolButton#CardLinkButton, QToolButton#CardGearButton, QToolButton#CardMenuButton, QToolButton#SquareIconButton, QPushButton#SquareIconButton { padding: 0; min-height: 24px; max-height: 24px; min-width: 24px; max-width: 24px; font-weight: 600; }
-QToolButton#InputToggle:checked { background: #4777ad; border-color: #76a1d0; }
+QToolButton#InputToggle:checked { background: #4772b3; border-color: #76a1d0; }
 QToolButton#InputToggle:checked:hover { background: #5689c4; border-color: #97bfe8; }
 QToolButton#InputToggle:disabled:checked { background: #314b66; border-color: #4b698a; }
 QToolButton#InputToggle:!checked { background: #25272b; border-color: #62666d; }
@@ -295,7 +295,7 @@ QTreeView, QTreeWidget {
 }
 QTreeView::item { min-height: 22px; }
 QTreeView::branch { background: transparent; }
-QTreeView::item:hover:!selected { background: #1d314d; }
+QTreeView::item:hover:!selected { background: #32353b; }
 QTreeView::item:selected, QTreeView::branch:selected { background: #334d80; color: #ffffff; }
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
@@ -351,7 +351,7 @@ QTreeView::indicator:unchecked:hover, QTreeWidget::indicator:unchecked:hover {
 }
 QCheckBox::indicator:checked, QGroupBox::indicator:checked,
 QTreeView::indicator:checked, QTreeWidget::indicator:checked {
-    background: #3d78ae;
+    background: #4772b3;
     border: 1px solid #77a7d3;
     image: url(:/check.xpm);
 }
