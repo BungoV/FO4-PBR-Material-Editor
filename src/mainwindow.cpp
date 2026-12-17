@@ -1252,7 +1252,9 @@ void MainWindow::buildWindow()
             const QModelIndex col0 = index.siblingAtColumn(0);
             const bool isSel = selectionModel() && selectionModel()->isSelected(col0);
             if (isSel) {
-                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x33, 0x4d, 0x80));
+                const bool isPrimary = (currentIndex().siblingAtColumn(0) == col0);
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()),
+                                  isPrimary ? QColor(0x33, 0x4d, 0x80) : QColor(0x1d, 0x31, 0x4d));
             } else if (viewport()->underMouse() && indexAt(viewport()->mapFromGlobal(QCursor::pos())).siblingAtColumn(0) == col0) {
                 painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x32, 0x35, 0x3b));
             } else if (options.features & QStyleOptionViewItem::Alternate) {
@@ -1356,7 +1358,7 @@ void MainWindow::buildWindow()
             if (opt.state & QStyle::State_Selected) {
                 const bool isPrimary = (m_tree && index == m_tree->currentIndex());
                 painter->save();
-                painter->fillRect(opt.rect, QColor(0x33, 0x4d, 0x80));
+                painter->fillRect(opt.rect, isPrimary ? QColor(0x33, 0x4d, 0x80) : QColor(0x1d, 0x31, 0x4d));
                 int x = opt.rect.left() + 4;
                 if (!opt.icon.isNull()) {
                     const QSize isz = opt.decorationSize.isValid() ? opt.decorationSize : QSize(16, 16);

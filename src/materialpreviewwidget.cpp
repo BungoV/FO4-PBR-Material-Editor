@@ -5393,7 +5393,9 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
             const bool isSel = selectionModel() && selectionModel()->isSelected(col0);
             bool paintedBg = false;
             if (isSel) {
-                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()), QColor(0x33, 0x4d, 0x80));
+                const bool isPrimary = (currentIndex().siblingAtColumn(0) == col0);
+                painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()),
+                                  isPrimary ? QColor(0x33, 0x4d, 0x80) : QColor(0x1d, 0x31, 0x4d));
                 paintedBg = true;
             } else if (col0.data(Qt::UserRole + 2).toString() == QLatin1String("submesh") && selectionModel()) {
                 const int rows = model()->rowCount(col0);
@@ -5543,9 +5545,9 @@ MaterialPreviewWidget::MaterialPreviewWidget(QWidget* parent, bool converterMode
             }
             if (isSelected || childMatSelected) {
                 const bool isPrimary = (m_tree->currentIndex().siblingAtColumn(0) == col0) || childMatPrimary;
-                const QColor bgCol = (isSubmesh && childMatSelected && !isSelected)
-                    ? QColor(0x1d, 0x31, 0x4d)
-                    : QColor(0x33, 0x4d, 0x80);
+                const QColor bgCol = (isSelected && m_tree->currentIndex().siblingAtColumn(0) == col0)
+                    ? QColor(0x33, 0x4d, 0x80)
+                    : QColor(0x1d, 0x31, 0x4d);
                 painter->save();
                 painter->fillRect(opt.rect, bgCol);
                 int x = opt.rect.left() + 3;
