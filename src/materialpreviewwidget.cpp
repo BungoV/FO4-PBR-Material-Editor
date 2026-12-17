@@ -2830,20 +2830,18 @@ void MaterialPreviewWidget::buildViewportOverlay()
 
             const QFontMetrics fm(font());
             const QRect tightA = fm.tightBoundingRect(QLatin1String("A"));
-            const int glyphH = std::max(tightA.height(), fm.capHeight());
-            const int wA = fm.horizontalAdvance(QLatin1String("A"));
-            const int wB = fm.horizontalAdvance(QLatin1String("B"));
             constexpr int gap = 3;
-            const int totalW = wA + gap + 1 + gap + wB;
-            const int x0 = (width() - totalW) / 2;
-            const int topY = (height() - glyphH) / 2;
-            const int baseY = topY - tightA.top();
+            const int cx = width() / 2;
 
             const QColor col = opt.palette.color(QPalette::ButtonText);
             p.setPen(col);
-            p.drawText(x0, baseY, QLatin1String("A"));
-            p.fillRect(x0 + wA + gap, topY - 1, 1, glyphH + 2, col);
-            p.drawText(x0 + wA + gap + 1 + gap, baseY, QLatin1String("B"));
+            p.drawText(QRect(0, 0, cx - gap, height()), Qt::AlignVCenter | Qt::AlignRight, QLatin1String("A"));
+            p.drawText(QRect(cx + 1 + gap, 0, width() - (cx + 1 + gap), height()), Qt::AlignVCenter | Qt::AlignLeft, QLatin1String("B"));
+
+            const int baseY = (height() + fm.ascent() - fm.descent()) / 2;
+            const int yTop = baseY + tightA.top();
+            const int barH = tightA.height() + 2;
+            p.fillRect(cx, yTop - 1, 1, barH, col);
         }
     };
     m_overlaySplit = new SplitOverlayButton(m_materialCanvas);
