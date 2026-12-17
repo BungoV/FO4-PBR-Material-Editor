@@ -8,7 +8,7 @@ An independent C++20 / Qt 6 / Vulkan 1.2 material authoring suite written from s
 
 ## Current scope
 
-- **Two-file `.pbrmsrc` ↔ `.pbrm` (v7) workflow:** Author loose lossless textures (`.png`, `.tga`, `.tif`, `.exr`, `.psd`, `.dds`) and compile into GPU-optimal BC4/BC5/BC7/BC7 sRGB `.dds` + binary v7 `.pbrm` files, or decompile `.pbrm` back to editable `.pbrmsrc` + loose PNGs.
+- **Two-file `.pbrmsrc` ↔ `.pbrm` (v7) workflow:** Author loose textures (`.png`, `.tga`, `.tif`, `.exr`, `.psd`, `.jpg`/`.jpeg`, `.webp`, `.bmp`, `.dds`) and compile into GPU-optimal BC4/BC5/BC7/BC7 sRGB `.dds` + binary v7 `.pbrm` files, or decompile `.pbrm` back to editable `.pbrmsrc` + loose PNGs.
 - **Native Legacy `.bgsm` / `.bgem` Support & Two-Way PBR Conversion:** Inspect, decompile, edit, and compile classic Fallout 4 `.bgsm`/`.bgem` materials (`.bgsmsrc`/`.bgemsrc`), browse directly inside `.ba2` archives, and convert to linked OpenPBR `.pbrmsrc` materials with per-input regeneration.
 - **Vulkan 1.2 Raster & Hardware RTX Path-Traced Viewport:** Live OpenPBR 1.1 shading, 2D CDF HDRI importance sampling, hardware Ray Query path tracing with Vulkan A-Trous & NVIDIA OptiX RTX denoising, split-screen debug views, multi-submesh NIF/FBX/glTF/OBJ Scene Outliner, and interactive `.hotspot` layout editing.
 - **Link Mode:** Share compiled `.dds` textures and channels across materials with zero VRAM duplication (drag `.pbrm`/`.pbrmsrc`/`.dds` directly onto any input card).
