@@ -27,6 +27,9 @@ constexpr uint32_t kShadowMapSize = 2048u;
 constexpr uint32_t kBrdfLutSize = 256u;
 constexpr uint32_t kPrefilterSize = 128u;
 constexpr uint32_t kPrefilterMips = 6u;
+constexpr uint32_t kEnvCdfW = 256u;
+constexpr uint32_t kEnvCdfH = 128u;
+constexpr uint32_t kEnvCdfCount = 1u + kEnvCdfH + kEnvCdfW * kEnvCdfH;
 
 VkSampleCountFlagBits clampSampleCount(int requested, int maxSupported)
 {
@@ -385,7 +388,7 @@ bool VkPreviewRenderer::initialize(QString* error)
 
     // Optional Ray Query Path Tracer descriptor set layout + set
     if (ctx.supportsRayQuery()) {
-        std::array<VkDescriptorSetLayoutBinding, 31> ptBindings{{
+        std::array<VkDescriptorSetLayoutBinding, 32> ptBindings{{
             {0,  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {1,  VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {2,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -417,6 +420,7 @@ bool VkPreviewRenderer::initialize(QString* error)
             {28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {29, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {30, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,              1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {31, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         }};
         VkDescriptorSetLayoutCreateInfo ptLayoutInfo{};
         ptLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -696,6 +700,7 @@ void VkPreviewRenderer::shutdown()
         ctx.destroyBuffer(m_groundVbo);
         ctx.destroyBuffer(m_groundIbo);
         ctx.destroyBuffer(m_gridVbo);
+        ctx.destroyBuffer(m_envCdfBuffer);
     }
     m_ready = false;
 }
@@ -1484,6 +1489,126 @@ void VkPreviewRenderer::setMesh(const PreviewMesh& mesh)
     m_ptDescDirty = true;
 }
 
+void VkPreviewRenderer::buildEnvironmentCdf(const QVector<QImage>& faces)
+{
+    VkContext& ctx = VkContext::shared();
+    if (!ctx.isReady() || faces.size() != 6) return;
+
+    const VkDeviceSize cdfBytes = VkDeviceSize(kEnvCdfCount) * sizeof(float);
+    if (!m_envCdfBuffer.buffer) {
+        if (!ctx.createBuffer(cdfBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                              m_envCdfBuffer, true)) {
+            return;
+        }
+    }
+
+    const bool isHdr = (faces[0].format() == QImage::Format_RGBA32FPx4);
+    QVector<QImage> normFaces(6);
+    for (int f = 0; f < 6; ++f) {
+        if (isHdr && faces[f].format() == QImage::Format_RGBA32FPx4) {
+            normFaces[f] = faces[f];
+        } else {
+            normFaces[f] = (faces[f].format() == QImage::Format_RGBA8888)
+                ? faces[f]
+                : faces[f].convertToFormat(QImage::Format_RGBA8888);
+        }
+    }
+
+    auto sampleCubeLum = [&](float dx, float dy, float dz) -> float {
+        const float ax = std::fabs(dx), ay = std::fabs(dy), az = std::fabs(dz);
+        int face = 0;
+        float sc = 0.0f, tc = 0.0f, ma = 1.0f;
+        if (ax >= ay && ax >= az) {
+            ma = ax;
+            if (dx >= 0.0f) { face = 0; sc = -dz; tc = -dy; }
+            else            { face = 1; sc =  dz; tc = -dy; }
+        } else if (ay >= ax && ay >= az) {
+            ma = ay;
+            if (dy >= 0.0f) { face = 2; sc =  dx; tc =  dz; }
+            else            { face = 3; sc =  dx; tc = -dz; }
+        } else {
+            ma = az;
+            if (dz >= 0.0f) { face = 4; sc =  dx; tc = -dy; }
+            else            { face = 5; sc = -dx; tc = -dy; }
+        }
+        const QImage& img = normFaces[face];
+        const int w = img.width();
+        const int h = img.height();
+        if (w <= 0 || h <= 0) return 0.0f;
+        const float fu = 0.5f * (sc / std::max(ma, 1e-6f) + 1.0f);
+        const float fv = 0.5f * (tc / std::max(ma, 1e-6f) + 1.0f);
+        const int ix = std::clamp(int(fu * float(w)), 0, w - 1);
+        const int iy = std::clamp(int(fv * float(h)), 0, h - 1);
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        if (img.format() == QImage::Format_RGBA32FPx4) {
+            const float* px = reinterpret_cast<const float*>(img.constScanLine(iy)) + ix * 4;
+            r = std::isfinite(px[0]) ? std::max(0.0f, px[0]) : 0.0f;
+            g = std::isfinite(px[1]) ? std::max(0.0f, px[1]) : 0.0f;
+            b = std::isfinite(px[2]) ? std::max(0.0f, px[2]) : 0.0f;
+        } else {
+            const uchar* px = img.constScanLine(iy) + ix * 4;
+            r = float(px[0]) / 255.0f;
+            g = float(px[1]) / 255.0f;
+            b = float(px[2]) / 255.0f;
+        }
+        return std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 1e-5f);
+    };
+
+    std::vector<float> cdf(kEnvCdfCount, 0.0f);
+    constexpr double kPi = 3.14159265358979323846;
+    double totalSum = 0.0;
+    std::array<double, kEnvCdfH> rowSums{};
+
+    for (uint32_t y = 0; y < kEnvCdfH; ++y) {
+        const double theta = (double(y) + 0.5) / double(kEnvCdfH) * kPi;
+        const double sinTheta = std::sin(theta);
+        const double cosTheta = std::cos(theta);
+        double rowAcc = 0.0;
+        const uint32_t rowOff = 1u + kEnvCdfH + y * kEnvCdfW;
+        for (uint32_t x = 0; x < kEnvCdfW; ++x) {
+            const double phi = (double(x) + 0.5) / double(kEnvCdfW) * (2.0 * kPi);
+            const float dx = float(sinTheta * std::cos(phi));
+            const float dy = float(cosTheta);
+            const float dz = float(sinTheta * std::sin(phi));
+            const double w = double(sampleCubeLum(dx, dy, dz)) * sinTheta;
+            rowAcc += w;
+            cdf[rowOff + x] = float(rowAcc);
+        }
+        rowSums[y] = rowAcc;
+        totalSum += rowAcc;
+        if (rowAcc > 1e-12) {
+            const double invRow = 1.0 / rowAcc;
+            for (uint32_t x = 0; x < kEnvCdfW; ++x) {
+                cdf[rowOff + x] = float(double(cdf[rowOff + x]) * invRow);
+            }
+        } else {
+            for (uint32_t x = 0; x < kEnvCdfW; ++x) {
+                cdf[rowOff + x] = float(x + 1u) / float(kEnvCdfW);
+            }
+        }
+        cdf[rowOff + kEnvCdfW - 1u] = 1.0f;
+    }
+
+    double margAcc = 0.0;
+    if (totalSum > 1e-12) {
+        const double invTotal = 1.0 / totalSum;
+        for (uint32_t y = 0; y < kEnvCdfH; ++y) {
+            margAcc += rowSums[y];
+            cdf[1u + y] = float(margAcc * invTotal);
+        }
+        cdf[1u + kEnvCdfH - 1u] = 1.0f;
+        cdf[0] = float(totalSum);
+    } else {
+        for (uint32_t y = 0; y < kEnvCdfH; ++y) {
+            cdf[1u + y] = float(y + 1u) / float(kEnvCdfH);
+        }
+        cdf[0] = 0.0f;
+    }
+
+    std::memcpy(m_envCdfBuffer.mapped, cdf.data(), size_t(cdfBytes));
+}
+
 void VkPreviewRenderer::setEnvironment(const QVector<QImage>& faces)
 {
     VkContext& ctx = VkContext::shared();
@@ -1493,6 +1618,7 @@ void VkPreviewRenderer::setEnvironment(const QVector<QImage>& faces)
     vkDeviceWaitIdle(ctx.device());
     if (ctx.uploadCubemap(effective, true, hdr, m_envSource)) {
         prefilterEnvironment(nullptr);
+        buildEnvironmentCdf(effective);
         m_ptDescDirty = true;
     }
 }
@@ -2575,7 +2701,8 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
             {VK_NULL_HANDLE, m_slotTextures[19].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         }};
 
-        std::array<VkWriteDescriptorSet, 31> writes{};
+        VkDescriptorBufferInfo envCdfInfo{m_envCdfBuffer.buffer, 0, VK_WHOLE_SIZE};
+        std::array<VkWriteDescriptorSet, 32> writes{};
         writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
         writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &asWrite, m_ptDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, nullptr, nullptr, nullptr};
         writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &vbInfo, nullptr};
@@ -2592,6 +2719,7 @@ QImage VkPreviewRenderer::renderPathTracedFrame(const RenderParams& params, int 
         writes[22] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 22, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &normalInfo, nullptr, nullptr};
         for (uint32_t i = 0; i < 8; ++i)
             writes[23 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 23 + i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ptExtraTex2[i], nullptr, nullptr};
+        writes[31] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_ptDescSet, 31, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &envCdfInfo, nullptr};
         vkUpdateDescriptorSets(dev, uint32_t(writes.size()), writes.data(), 0, nullptr);
 
         // Bind the 5 A-Trous denoiser passes (0: Accum->A, 1: A->B, 2: B->A, 3: A->B, 4: B->PostOut)

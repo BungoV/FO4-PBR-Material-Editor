@@ -116,8 +116,11 @@ PtVertex fetchVertex(uint idx) {
 [[vk::binding(28, 0)]] Texture2D<float4> uSssParamsTex;
 [[vk::binding(29, 0)]] Texture2D<float4> uMiscParamsTex;
 [[vk::binding(30, 0)]] Texture2D<float4> uMiscParams2Tex;
+[[vk::binding(31, 0)]] StructuredBuffer<float> uEnvCdf;
 
 static const float PI = 3.14159265359;
+static const uint ENV_CDF_W = 256u;
+static const uint ENV_CDF_H = 128u;
 
 uint pcgHash(inout uint state) {
     state = state * 747796405u + 2891336453u;
@@ -129,11 +132,42 @@ float rand01(inout uint rng) {
     return float(pcgHash(rng)) / 4294967296.0;
 }
 
+float ignNoise(uint2 p, uint seed) {
+    float2 q = float2(p) + float2(float(seed) * 5.588238, float(seed) * 11.176476);
+    return frac(52.9829189 * frac(dot(q, float2(0.06711056, 0.00583715))));
+}
+
+float2 r2Blue2D(uint2 pix, uint sampleIdx, uint dimOffset) {
+    // Roberts R2 low-discrepancy sequence with per-pixel IGN Cranley-Patterson rotation
+    const float a1 = 0.75487766624669276;
+    const float a2 = 0.56984029099805327;
+    float n = float(sampleIdx + 1u);
+    float2 ld = frac(float2(a1 * n, a2 * n));
+    float2 shift = float2(ignNoise(pix, dimOffset * 2u), ignNoise(pix, dimOffset * 2u + 1u));
+    return frac(ld + shift);
+}
+
+float powerHeuristic(float pdfA, float pdfB) {
+    float a2 = pdfA * pdfA;
+    float b2 = pdfB * pdfB;
+    return a2 / max(a2 + b2, 1e-12);
+}
+
 float3 srgbToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 
 float3 rotateY(float3 v, float angle) {
     float c = cos(angle), s = sin(angle);
     return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+float3 worldDirToCube(float3 dir) {
+    float3 r = rotateY(dir, uEnvParams.x);
+    return normalize(float3(r.x, r.z, -r.y));
+}
+
+float3 cubeDirToWorld(float3 cubeDir) {
+    float3 r = float3(cubeDir.x, -cubeDir.z, cubeDir.y);
+    return normalize(rotateY(r, -uEnvParams.x));
 }
 
 float3 sampleEnv(float3 dir, float lod) {
@@ -142,32 +176,89 @@ float3 sampleEnv(float3 dir, float lod) {
     return uEnvTex.SampleLevel(uLinearClamp, cubeDir, lod).rgb * uKeyColor.w;
 }
 
+float envImportancePdf(float3 worldDir) {
+    if (uEnvCdf[0] <= 0.0) return 0.0;
+    float3 cd = worldDirToCube(worldDir);
+    float phi = atan2(cd.z, cd.x);
+    if (phi < 0.0) phi += 2.0 * PI;
+    float u = saturate(phi / (2.0 * PI));
+    float theta = acos(clamp(cd.y, -1.0, 1.0));
+    float v = saturate(theta / PI);
+    uint y = min(uint(v * float(ENV_CDF_H)), ENV_CDF_H - 1u);
+    uint x = min(uint(u * float(ENV_CDF_W)), ENV_CDF_W - 1u);
+    float pRow = max(uEnvCdf[1u + y] - ((y > 0u) ? uEnvCdf[y] : 0.0), 0.0);
+    uint rowOff = 1u + ENV_CDF_H + y * ENV_CDF_W;
+    float pCol = max(uEnvCdf[rowOff + x] - ((x > 0u) ? uEnvCdf[rowOff + x - 1u] : 0.0), 0.0);
+    float sinTheta = max(sin(theta), 1e-4);
+    return (pRow * pCol * float(ENV_CDF_W * ENV_CDF_H)) / (2.0 * PI * PI * sinTheta);
+}
+
+void sampleEnvImportance(float2 xi, out float3 outDir, out float outPdf) {
+    uint lo = 0u, hi = ENV_CDF_H - 1u;
+    [unroll]
+    for (int i = 0; i < 7; ++i) {
+        uint mid = (lo + hi) >> 1u;
+        if (uEnvCdf[1u + mid] < xi.y) lo = mid + 1u;
+        else hi = mid;
+    }
+    uint y = lo;
+    float rowPrev = (y > 0u) ? uEnvCdf[y] : 0.0;
+    float pRow = max(uEnvCdf[1u + y] - rowPrev, 0.0);
+    float dv = (pRow > 1e-8) ? saturate((xi.y - rowPrev) / pRow) : 0.5;
+
+    uint rowOff = 1u + ENV_CDF_H + y * ENV_CDF_W;
+    lo = 0u; hi = ENV_CDF_W - 1u;
+    [unroll]
+    for (int j = 0; j < 8; ++j) {
+        uint mid = (lo + hi) >> 1u;
+        if (uEnvCdf[rowOff + mid] < xi.x) lo = mid + 1u;
+        else hi = mid;
+    }
+    uint x = lo;
+    float colPrev = (x > 0u) ? uEnvCdf[rowOff + x - 1u] : 0.0;
+    float pCol = max(uEnvCdf[rowOff + x] - colPrev, 0.0);
+    float du = (pCol > 1e-8) ? saturate((xi.x - colPrev) / pCol) : 0.5;
+
+    float u = (float(x) + du) / float(ENV_CDF_W);
+    float v = (float(y) + dv) / float(ENV_CDF_H);
+    float phi = u * 2.0 * PI;
+    float theta = v * PI;
+    float sinTheta = sin(theta);
+    float3 cubeDir = float3(sinTheta * cos(phi), cos(theta), sinTheta * sin(phi));
+    outDir = cubeDirToWorld(cubeDir);
+    outPdf = (pRow * pCol * float(ENV_CDF_W * ENV_CDF_H)) / max(2.0 * PI * PI * sinTheta, 1e-6);
+}
+
 void buildOrthonormalBasis(float3 n, out float3 t, out float3 b) {
     float3 up = abs(n.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     t = normalize(cross(up, n));
     b = cross(n, t);
 }
 
-float3 sampleCosineHemisphere(float3 n, inout uint rng) {
-    float u1 = rand01(rng);
-    float u2 = rand01(rng);
-    float r = sqrt(u1);
-    float phi = 2.0 * PI * u2;
+float3 sampleCosineHemisphereU(float3 n, float2 u) {
+    float r = sqrt(u.x);
+    float phi = 2.0 * PI * u.y;
     float3 t, b;
     buildOrthonormalBasis(n, t, b);
-    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(1.0 - u1, 0.0)));
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(1.0 - u.x, 0.0)));
 }
 
-float3 sampleGgxHalfVector(float3 n, float roughness, inout uint rng) {
+float3 sampleCosineHemisphere(float3 n, inout uint rng) {
+    return sampleCosineHemisphereU(n, float2(rand01(rng), rand01(rng)));
+}
+
+float3 sampleGgxHalfVectorU(float3 n, float roughness, float2 u) {
     float a = max(roughness * roughness, 0.002);
-    float u1 = rand01(rng);
-    float u2 = rand01(rng);
-    float phi = 2.0 * PI * u1;
-    float cosTheta = sqrt((1.0 - u2) / max(1.0 + (a * a - 1.0) * u2, 1e-6));
+    float phi = 2.0 * PI * u.x;
+    float cosTheta = sqrt((1.0 - u.y) / max(1.0 + (a * a - 1.0) * u.y, 1e-6));
     float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
     float3 t, b;
     buildOrthonormalBasis(n, t, b);
     return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + n * cosTheta);
+}
+
+float3 sampleGgxHalfVector(float3 n, float roughness, inout uint rng) {
+    return sampleGgxHalfVectorU(n, roughness, float2(rand01(rng), rand01(rng)));
 }
 
 float dGgx(float nDotH, float a) {
@@ -331,7 +422,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     if (id.x >= pc.width || id.y >= pc.height) return;
 
     uint rng = (id.x + id.y * pc.width) * 1664525u + pc.sampleIndex * 1013904223u + 374761393u;
-    float2 jitter = float2(rand01(rng), rand01(rng));
+    float2 jitter = r2Blue2D(id.xy, pc.sampleIndex, 0u);
     float2 uv = (float2(id.xy) + jitter) / float2(pc.width, pc.height);
     // Match negative-height Vulkan raster viewport (Y=0 at top -> NDC Y=+1)
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -348,6 +439,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     bool recordedFirst = false;
     bool prevSssTransmit = false;
     bool isDisplayBg = false;
+    float prevBsdfPdf = 0.0;
+    bool prevWasEnvMis = false;
+    bool envMisActive = (uEnvCdf[0] > 0.0 && uKeyColor.w > 0.001);
     float3x3 nMat = (float3x3)uModel;
     uint bounces = max(pc.maxBounces, 1u);
 
@@ -421,21 +515,25 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 }
                 radiance += throughput * bgCol;
             } else {
-                float envLod = (bounce == 0u) ? 0.0 : (prevSssTransmit ? 1.5 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0)));
-                float3 envSample = sampleEnv(rd, envLod);
-                if (bounce > 0u) {
-                    // When EXR Sun NEE is active (uPreviewExtra.z > 0), the excess sun energy above 6.0
-                    // is evaluated cleanly via direct NEE shadow rays, so cap indirect sky bounces at 6.0 * envIntensity
-                    // for exact energy conservation with ZERO sun fireflies from sample 1!
-                    // For backlit SSS transmission rays, allow brighter HDR sky halo transmission to match Real-Time glow.
-                    float cap = prevSssTransmit
-                        ? max(pc.fireflyClamp * 2.0, 24.0 * uKeyColor.w)
-                        : ((uPreviewExtra.z > 0.001)
-                            ? max(6.0 * uKeyColor.w, 1.0)
-                            : ((bounce == 1u) ? max(pc.fireflyClamp * 4.0, 32.0) : max(pc.fireflyClamp, 8.0)));
-                    envSample = min(envSample, float3(cap, cap, cap));
+                if (bounce > 0u && prevWasEnvMis && prevBsdfPdf > 0.0) {
+                    float3 envSample = sampleEnv(rd, 0.0);
+                    float pdfEnv = envImportancePdf(rd);
+                    float wMis = powerHeuristic(prevBsdfPdf, pdfEnv);
+                    float cap = max(pc.fireflyClamp * 4.0, 32.0);
+                    radiance += throughput * min(envSample * wMis, float3(cap, cap, cap));
+                } else {
+                    float envLod = (bounce == 0u) ? 0.0 : (prevSssTransmit ? 1.5 : ((uPreviewExtra.z > 0.001 && bounce == 1u) ? 0.0 : (bounce == 1u ? 1.0 : 2.0)));
+                    float3 envSample = sampleEnv(rd, envLod);
+                    if (bounce > 0u) {
+                        float cap = prevSssTransmit
+                            ? max(pc.fireflyClamp * 2.0, 24.0 * uKeyColor.w)
+                            : ((uPreviewExtra.z > 0.001 && !envMisActive)
+                                ? max(6.0 * uKeyColor.w, 1.0)
+                                : ((bounce == 1u) ? max(pc.fireflyClamp * 4.0, 32.0) : max(pc.fireflyClamp, 8.0)));
+                        envSample = min(envSample, float3(cap, cap, cap));
+                    }
+                    radiance += throughput * envSample;
                 }
-                radiance += throughput * envSample;
             }
             break;
         }
@@ -456,7 +554,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             for (int gLi = 0; gLi < 3; ++gLi) {
                 float4 gLightDirInt = (gLi == 0) ? uKeyDirIntensity : ((gLi == 1) ? uFillDirIntensity : uRimDirIntensity);
                 float3 gLightCol = (gLi == 0) ? uKeyColor.rgb : ((gLi == 1) ? uFillColor.rgb : uRimColor.rgb);
-                float gInt = (gLi == 0 && gLightDirInt.w <= 0.001) ? uPreviewExtra.z : gLightDirInt.w;
+                float gInt = (gLi == 0 && gLightDirInt.w <= 0.001) ? (envMisActive ? 0.0 : uPreviewExtra.z) : gLightDirInt.w;
                 if (gInt <= 0.001) continue;
                 float3 L = normalize(gLightDirInt.xyz);
                 float3 lt, lb;
@@ -469,9 +567,24 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     radiance += throughput * (gAlbedo / PI) * (gLightCol * gInt) * nDotL;
                 }
             }
+            if (envMisActive) {
+                float3 Lenv;
+                float pdfEnv;
+                sampleEnvImportance(r2Blue2D(id.xy, pc.sampleIndex, 1u + bounce * 3u), Lenv, pdfEnv);
+                float nDotL = max(dot(gN, Lenv), 0.0);
+                if (nDotL > 0.0 && pdfEnv > 1e-6 && traceShadowRay(gPos + gN * 0.002, Lenv, id.xy)) {
+                    float pdfBsdf = nDotL / PI;
+                    float wMis = powerHeuristic(pdfEnv, pdfBsdf);
+                    float3 envRad = sampleEnv(Lenv, 0.0);
+                    float cap = max(pc.fireflyClamp * 4.0, 32.0);
+                    radiance += throughput * min((gAlbedo / PI) * envRad * (nDotL * wMis / pdfEnv), float3(cap, cap, cap));
+                }
+            }
             throughput *= gAlbedo;
             ro = gPos + gN * 0.002;
-            rd = sampleCosineHemisphere(gN, rng);
+            rd = sampleCosineHemisphereU(gN, r2Blue2D(id.xy, pc.sampleIndex, 2u + bounce * 3u));
+            prevBsdfPdf = max(dot(gN, rd), 1e-4) / PI;
+            prevWasEnvMis = envMisActive;
             continue;
         }
 
@@ -755,7 +868,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         for (int ptLi = 0; ptLi < 3; ++ptLi) {
         float4 ptLightDirInt = (ptLi == 0) ? uKeyDirIntensity : ((ptLi == 1) ? uFillDirIntensity : uRimDirIntensity);
         float3 ptLightCol = (ptLi == 0) ? uKeyColor.rgb : ((ptLi == 1) ? uFillColor.rgb : uRimColor.rgb);
-        float keyIntensity = (ptLi == 0 && ptLightDirInt.w <= 0.001) ? uPreviewExtra.z : ptLightDirInt.w;
+        float keyIntensity = (ptLi == 0 && ptLightDirInt.w <= 0.001) ? (envMisActive ? 0.0 : uPreviewExtra.z) : ptLightDirInt.w;
         if (keyIntensity > 0.001) {
             float3 L = normalize(ptLightDirInt.xyz);
             float3 lt, lb;
@@ -886,7 +999,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         }
         }
 
-        // Indirect bounce sampling (Coat / Specular GGX / Transmission Refraction / Subsurface / Fuzz / Diffuse)
+        // Indirect bounce lobe probabilities (shared with HDRI MIS)
         float coatW = coatWInit;
         float txW = txWEff;
         float3 fView = lerp(fresnelSchlick(nDotV, dielectricF0), fresnelF82(nDotV, baseColor, specTint), metalness);
@@ -894,21 +1007,116 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float coatProb = coatW * 0.35;
         float remProb = max(1.0 - coatProb, 1e-3);
         float txProb = remProb * (1.0 - specProb) * txW * (1.0 - metalness);
+        float diffProb = max(remProb * (1.0 - specProb) - txProb, 1e-3);
+        float aSpec = max(roughness * roughness, 0.002);
+        float aCoat = max(coatRoughEff * coatRoughEff, 0.002);
+
+        // Next-Event Estimation: HDRI 2D CDF Importance Sampling + Power-Heuristic MIS
+        if (envMisActive) {
+            float3 Lenv;
+            float pdfEnv;
+            sampleEnvImportance(r2Blue2D(id.xy, pc.sampleIndex, 1u + bounce * 3u), Lenv, pdfEnv);
+            float nDotL = max(dot(N, Lenv), 0.0);
+            if (nDotL > 0.0 && dot(geomN, Lenv) > 0.0 && pdfEnv > 1e-6 && traceShadowRay(hitPos + geomN * 0.002, Lenv, id.xy)) {
+                float3 H = normalize(V + Lenv);
+                float nDotH = max(dot(N, H), 0.0);
+                float vDotH = max(dot(V, H), 1e-4);
+                float3 F = lerp(fresnelSchlick(vDotH, dielectricF0), fresnelF82(vDotH, baseColor, specTint), metalness);
+                if (filmW > 0.001) {
+                    F = saturate(F * lerp(float3(1.0, 1.0, 1.0), thinFilmColor(nDotV, filmThick, filmIorEff) * 2.0, filmW));
+                }
+                float D = dGgx(nDotH, aSpec);
+                float Dpdf = D;
+                float aniso = clamp(((customFlags & 16) != 0) ? extraM.r : uCustomEffects0.w, 0.0, 0.98);
+                if (aniso > 0.001) {
+                    float tangAngle = (((customFlags & 32) != 0) ? extraM.g : uCustomEffects1.x) * 6.2831853;
+                    float ca = cos(tangAngle), sa = sin(tangAngle);
+                    float3 Ta = normalize(T * ca + B * sa);
+                    float3 Ba = normalize(cross(N, Ta));
+                    float aspect = sqrt(1.0 - 0.9 * aniso);
+                    float ax = max(aSpec / aspect, 0.001), ay = max(aSpec * aspect, 0.001);
+                    float hT = dot(H, Ta), hB = dot(H, Ba);
+                    float dA = (hT * hT) / (ax * ax) + (hB * hB) / (ay * ay) + nDotH * nDotH;
+                    D = 1.0 / max(PI * ax * ay * dA * dA, 1e-5);
+                }
+                float G = gSmith(nDotV, nDotL, roughness);
+                float3 spec = (D * G * F) / max(4.0 * nDotV * nDotL, 1e-4);
+                float onFactor = 1.0;
+                if (diffRoughEff > 0.001) {
+                    float sigma2 = diffRoughEff * diffRoughEff;
+                    float onA = 1.0 - 0.5 * (sigma2 / (sigma2 + 0.33));
+                    float onB = 0.45 * (sigma2 / (sigma2 + 0.09));
+                    float sOn = max(dot(Lenv, V) - nDotL * nDotV, 0.0);
+                    float tOn = (sOn > 0.0) ? max(nDotL, nDotV) : 1.0;
+                    onFactor = onA + onB * (sOn / max(tOn, 1e-4));
+                }
+                float3 diff = (1.0 - F) * (1.0 - metalness) * (1.0 - txW) * (baseColor / PI) * onFactor * ao;
+                if (sssW > 0.001 && sssScale > 0.001) {
+                    if (uSubsurfaceParams.x > 0.5) {
+                        float3 frontSss = 0.5 * sssColor * (1.0 - sssAnisoEff) / PI;
+                        diff = lerp(diff, (1.0 - F) * (1.0 - metalness) * (1.0 - txW) * frontSss * ao, sssW);
+                    } else {
+                        diff = lerp(diff, (1.0 - F) * (1.0 - metalness) * (1.0 - txW) * (sssColor / PI) * ao, sssW * 0.75);
+                    }
+                }
+                float3 brdf = diff + spec;
+
+                float pdfCoat = 0.0;
+                if (coatW > 0.001) {
+                    float cNdotV = max(dot(coatN, V), 1e-4);
+                    float cNdotL = max(dot(coatN, Lenv), 0.0);
+                    float cNdotH = max(dot(coatN, H), 0.0);
+                    float cF0 = pow((coatIorEff - 1.0) / (coatIorEff + 1.0), 2.0);
+                    float cF = cF0 + (1.0 - cF0) * pow(1.0 - vDotH, 5.0);
+                    float cD = dGgx(cNdotH, aCoat);
+                    float cDpdf = cD;
+                    if (coatAnisoEff > 0.001) {
+                        float cAsp = sqrt(1.0 - 0.9 * coatAnisoEff);
+                        float cAx = max(aCoat / cAsp, 0.001), cAy = max(aCoat * cAsp, 0.001);
+                        float3 cTa = normalize(T - coatN * dot(T, coatN));
+                        float3 cBa = normalize(cross(coatN, cTa));
+                        float hT = dot(H, cTa), hB = dot(H, cBa);
+                        float dA = (hT * hT) / (cAx * cAx) + (hB * hB) / (cAy * cAy) + cNdotH * cNdotH;
+                        cD = 1.0 / max(PI * cAx * cAy * dA * dA, 1e-5);
+                    }
+                    float cSpec = (cD * gSmith(cNdotV, cNdotL, coatRoughEff) * cF) / max(4.0 * cNdotV * cNdotL, 1e-4);
+                    brdf = brdf * coatTrans + coatW * cSpec * (cNdotL / max(nDotL, 1e-4));
+                    if (cNdotL > 0.0) pdfCoat = cDpdf * cNdotH / max(4.0 * vDotH, 1e-4);
+                }
+                if (fuzzWEff > 0.001) {
+                    float grazing = pow(1.0 - nDotV, lerp(5.0, 1.5, fuzzRoughEff));
+                    brdf = brdf * (1.0 - fuzzWEff * grazing * 0.5) + fuzzWEff * grazing * fuzzColEff * 0.5;
+                }
+                float pdfSpec = Dpdf * nDotH / max(4.0 * vDotH, 1e-4);
+                float pdfDiff = max(dot(bentN, Lenv), 0.0) / PI;
+                float pdfBsdf = coatProb * pdfCoat + remProb * specProb * pdfSpec + diffProb * pdfDiff;
+                float wMis = powerHeuristic(pdfEnv, pdfBsdf);
+                float3 envRad = sampleEnv(Lenv, 0.0);
+                float cap = max(pc.fireflyClamp * 4.0, 32.0);
+                radiance += throughput * min(brdf * envRad * (nDotL * wMis / pdfEnv), float3(cap, cap, cap));
+                if (rimInt > 0.001 && (rimMode == 1 || rimMode == 2)) {
+                    radiance += throughput * min(rimCol * rimInt * rimT * envRad * (nDotL * wMis / pdfEnv), float3(cap, cap, cap));
+                }
+            }
+        }
+
+        // Indirect bounce sampling (Coat / Specular GGX / Transmission Refraction / Subsurface / Fuzz / Diffuse)
         float xi = rand01(rng);
+        float2 uBsdf = r2Blue2D(id.xy, pc.sampleIndex, 2u + bounce * 3u);
 
         float3 wi;
         bool transmitted = false;
         bool backSideOrigin = false;
         prevSssTransmit = false;
         if (xi < coatProb) {
-            float3 H = sampleGgxHalfVector(coatN, coatRoughEff, rng);
+            float3 H = sampleGgxHalfVectorU(coatN, coatRoughEff, uBsdf);
             wi = reflect(-V, H);
             if (dot(wi, geomN) <= 0.0) break;
             float cF0 = pow((coatIorEff - 1.0) / (coatIorEff + 1.0), 2.0);
             float cF = cF0 + (1.0 - cF0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
             throughput *= (coatW * cF) / max(coatProb, 1e-3);
         } else if (xi < coatProb + remProb * specProb) {
-            float3 H = sampleGgxHalfVector(N, roughness, rng);
+            float3 H = sampleGgxHalfVectorU(N, roughness, uBsdf);
             wi = reflect(-V, H);
             if (dot(wi, geomN) <= 0.0) break;
             float nDotL = max(dot(N, wi), 1e-4);
@@ -922,7 +1130,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             float3 weight = F * (G * vDotH) / max(nDotV * nDotH * remProb * specProb, 1e-4);
             throughput *= min(weight, float3(6.0, 6.0, 6.0)) * coatTrans;
         } else if (xi < coatProb + remProb * specProb + txProb) {
-            float3 H = sampleGgxHalfVector(N, roughness, rng);
+            float3 H = sampleGgxHalfVectorU(N, roughness, uBsdf);
             float eta = frontFace ? (1.0 / max(ior, 1.01)) : max(ior, 1.01);
             wi = refract(-V, H, eta);
             if (dot(wi, wi) < 1e-4) {
@@ -934,7 +1142,6 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             }
             throughput *= ((1.0 - fView) * (1.0 - metalness) * txW * txTintEff) / max(txProb, 1e-3) * coatTrans;
         } else {
-            float diffProb = max(remProb * (1.0 - specProb) - txProb, 1e-3);
             float3 bodyWeight = ((1.0 - fView) * (1.0 - metalness) * (1.0 - txW) * coatTrans) / diffProb;
 
             // Subsurface scattering on indirect / EXR bounces (both thin-walled & thick)
@@ -944,7 +1151,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     // Thin-walled: sample back hemisphere (-bentN) for backlit EXR transmission!
                     float backFrac = clamp(sssW * 0.5 * (1.0 + sssAnisoEff), 0.02, 0.92);
                     if (rand01(rng) < backFrac) {
-                        float3 hemi = sampleCosineHemisphere(-bentN, rng);
+                        float3 hemi = sampleCosineHemisphereU(-bentN, uBsdf);
                         float fwdBias = saturate(sssAnisoEff * 0.5 + 0.45);
                         wi = normalize(lerp(hemi, -V, fwdBias * 0.65));
                         if (dot(wi, -geomN) <= 0.0) wi = hemi;
@@ -954,7 +1161,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                         prevSssTransmit = true;
                         didSssTransmit = true;
                     } else {
-                        wi = sampleCosineHemisphere(bentN, rng);
+                        wi = sampleCosineHemisphereU(bentN, uBsdf);
                         if (dot(wi, geomN) <= 0.0) break;
                         float3 frontAlbedo = lerp(baseColor, sssColor * 0.5 * (1.0 - sssAnisoEff), sssW);
                         throughput *= bodyWeight * frontAlbedo * ao / max(1.0 - backFrac, 0.08);
@@ -964,7 +1171,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                     // Thick / volumetric SSS: stochastic translucent scatter + soft subsurface albedo tint
                     float thickBackProb = clamp(sssW * 0.30 * min(sssScale, 2.0) * sssThickAtten, 0.0, 0.50);
                     if (thickBackProb > 0.01 && rand01(rng) < thickBackProb) {
-                        float3 hemi = sampleCosineHemisphere(-bentN, rng);
+                        float3 hemi = sampleCosineHemisphereU(-bentN, uBsdf);
                         wi = normalize(lerp(hemi, -V, 0.35));
                         if (dot(wi, -geomN) <= 0.0) wi = hemi;
                         throughput *= bodyWeight * (sssW * sssColor * min(sssScale, 2.5) * sssThickAtten * 0.45) / max(thickBackProb, 0.02);
@@ -972,7 +1179,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                         backSideOrigin = true;
                         didSssTransmit = true;
                     } else {
-                        wi = sampleCosineHemisphere(bentN, rng);
+                        wi = sampleCosineHemisphereU(bentN, uBsdf);
                         if (dot(wi, geomN) <= 0.0) break;
                         float3 sssAlbedo = lerp(baseColor, sssColor, sssW * 0.75);
                         throughput *= bodyWeight * sssAlbedo * ao / max(1.0 - thickBackProb, 0.5);
@@ -981,7 +1188,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 }
             }
             if (!didSssTransmit) {
-                wi = sampleCosineHemisphere(bentN, rng);
+                wi = sampleCosineHemisphereU(bentN, uBsdf);
                 if (dot(wi, geomN) <= 0.0) break;
                 float3 diffAlbedo = baseColor * ao;
                 if (fuzzWEff > 0.001) {
@@ -990,6 +1197,25 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
                 }
                 throughput *= bodyWeight * diffAlbedo;
             }
+        }
+
+        // Record combined BSDF PDF for next-bounce sky MIS (front-hemisphere reflection only)
+        if (!transmitted && !backSideOrigin && envMisActive) {
+            float3 Hw = normalize(V + wi);
+            float vDotHw = max(dot(V, Hw), 1e-4);
+            float nDotHw = max(dot(N, Hw), 0.0);
+            float pdfCoatW = (coatW > 0.001 && dot(coatN, wi) > 0.0)
+                ? (dGgx(max(dot(coatN, Hw), 0.0), aCoat) * max(dot(coatN, Hw), 0.0) / max(4.0 * vDotHw, 1e-4))
+                : 0.0;
+            float pdfSpecW = (dot(N, wi) > 0.0)
+                ? (dGgx(nDotHw, aSpec) * nDotHw / max(4.0 * vDotHw, 1e-4))
+                : 0.0;
+            float pdfDiffW = max(dot(bentN, wi), 0.0) / PI;
+            prevBsdfPdf = coatProb * pdfCoatW + remProb * specProb * pdfSpecW + diffProb * pdfDiffW;
+            prevWasEnvMis = (prevBsdfPdf > 1e-6);
+        } else {
+            prevBsdfPdf = 0.0;
+            prevWasEnvMis = false;
         }
 
         // Russian roulette after bounce 1

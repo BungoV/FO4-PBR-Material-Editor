@@ -215,6 +215,7 @@ private:
     bool createPipelines(QString* error);
     bool generateBrdfLut(QString* error);
     bool prefilterEnvironment(QString* error);
+    void buildEnvironmentCdf(const QVector<QImage>& faces);
     bool ensureRenderTargets(uint32_t width, uint32_t height, VkSampleCountFlagBits samples, bool hdr = false);
     void destroyRenderTargets();
     bool createDefaultGrid();
@@ -365,6 +366,7 @@ private:
     VkImageHandle m_brdfLut;
     VkImageHandle m_envSource;
     VkImageHandle m_envPrefilter;
+    VkBufferHandle m_envCdfBuffer;
     bool m_meshDescDirty = true;
     bool m_bgDescDirty = true;
 };
