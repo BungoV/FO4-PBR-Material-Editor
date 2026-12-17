@@ -83,7 +83,7 @@ QStringList collectMaterialFiles(const QStringList& targets, QStringList* missin
     for (const QString& target : targets) {
         const QFileInfo info(target);
         if (info.isDir()) {
-            QDirIterator it(info.absoluteFilePath(), {QStringLiteral("*.pbrm")}, QDir::Files, QDirIterator::Subdirectories);
+            QDirIterator it(info.absoluteFilePath(), {QStringLiteral("*.pbrm"), QStringLiteral("*.pbrmsrc")}, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext()) files.append(it.next());
         } else if (info.isFile()) {
             files.append(info.absoluteFilePath());
@@ -715,7 +715,11 @@ int runExportJson(const QStringList& args)
             findings.append({file, true, QStringLiteral("cannot write ") + target});
             continue;
         }
-        outFile.write(QJsonDocument(document.toJson()).toJson(QJsonDocument::Indented));
+        const QByteArray bytes = QJsonDocument(document.toJson()).toJson(QJsonDocument::Indented);
+        if (outFile.write(bytes) != bytes.size()) {
+            findings.append({file, true, QStringLiteral("failed writing ") + target});
+            continue;
+        }
         findings.append({file, false, QStringLiteral("exported ") + target});
     }
     return reportFindings(findings, files.size(), options.has(QStringLiteral("--json")), QStringLiteral("export-json"));
@@ -1063,7 +1067,10 @@ int runCompile(const QStringList& args)
             target.lastCompiledFiles.append(o.fileName);
             target.lastOutputHashes.insert(o.fileName, o.contentHash);
         }
-        TexturePacker::saveSourceFile(inputPath, doc, target);
+        if (!TexturePacker::saveSourceFile(inputPath, doc, target, &err)) {
+            out() << "error: failed to update source metadata in " << inputPath << ": " << err << "\n" << Qt::flush;
+            return 1;
+        }
     }
     out() << "wrote " << QDir::toNativeSeparators(destPbrm) << " (" << skipped << " skipped, " << removed.size() << " stale removed)\n" << Qt::flush;
     return 0;
@@ -1312,18 +1319,22 @@ int runDecompileMod(const QStringList& args)
     for (auto& w : workers) w.join();
 
     int srcWritten = 0;
+    int saveErrors = 0;
     for (const auto& rec : records) {
         QString err;
         if (TexturePacker::saveSourceFile(rec.srcPath, rec.doc, rec.target, &err))
             ++srcWritten;
-        else
+        else {
+            ++saveErrors;
             out() << "warning: failed to write " << rec.srcPath << ": " << err << "\n";
+        }
     }
 
+    const int totalErrors = loadErrors + pngErrors.load() + saveErrors;
     out() << modDir.dirName() << ": " << srcWritten << " .pbrmsrc, " << pngsWritten.load()
           << " unpacked PNGs (from " << ddsList.size() << " unique DDS), "
-          << (loadErrors + pngErrors.load()) << " error(s)\n" << Qt::flush;
-    return (loadErrors + pngErrors.load()) == 0 ? 0 : 1;
+          << totalErrors << " error(s)\n" << Qt::flush;
+    return totalErrors == 0 ? 0 : 1;
 }
 
 QString helpText()

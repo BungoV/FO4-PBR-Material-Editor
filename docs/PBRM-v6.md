@@ -99,9 +99,10 @@ physical inputs that the definitions read:
 - **Signed curvature** — Normal alpha when the slot's `alphaCarries` is
   `Curvature` (`Cone Map` reserves the alpha for a relaxed-cone parallax map
   and yields the derived curvature; `None` is the default)
-  (`0.5` neutral, below = convex edges that shed, above = concave cavities
-  that collect). There is no curvature constant; without the map the concave
-  half derives from AO (`0.5 + (1 − ao) × 0.5`), which feeds states only —
+  (`0.5` neutral, `< 0.5` = concave crevices/cavities that collect, `> 0.5` =
+  convex edges that shed). There is no curvature constant; without the map the
+  concave half derives from AO (`0.5 − (1 − ao) × 0.5`, i.e. `ao × 0.5`), which
+  feeds states only —
   lighting-side consumers (cavity specular occlusion via the slot's
   `cavitySpecOcclusion` weight, subsurface scatter broadening, the convex
   thickness fallback) require the authored map.
@@ -303,11 +304,12 @@ are authored:
 - **Multiple-scattering compensation** (spec line 425) is required, and both
   the runtime and the preview implement it.
 
-## OpenPBR key names (v7)
+## OpenPBR key names (v6 authoring schema)
 
-PBRM v7 renames texture-slot `values` keys to OpenPBR-style `snake_case` names.
-It is a **pure rename** with no value conversion, no unit change, and no
-envelope or `schemaVersion` bump (materials remain `schemaVersion: 6`).
+The OpenPBR key-name alignment renames texture-slot `values` keys to
+OpenPBR-style `snake_case` names while keeping the v6 authoring envelope and
+`schemaVersion: 6`. (The compiled runtime format is a separate envelope,
+`version: 7` / `schemaVersion: 7`, documented in `docs/PBRM-v7-OpenPBR.md`.)
 
 ### Rule and requirement
 
@@ -1083,23 +1085,20 @@ does not make the whole PBRM envelope unparsable.
 
 ## Errors, fallback, and migration
 
-Invalid magic, an envelope/schema version other than `4`, `5` or `6`, an invalid
-payload size, malformed/non-object JSON, an unknown schema, an empty shader
-name, wrong root field types, and malformed requirement versions are hard
+Invalid magic, an envelope/schema version other than `4`, `6`, or compiled `7`,
+an invalid payload size, malformed/non-object JSON, an unknown schema, an empty
+shader name, wrong root field types, and malformed requirement versions are hard
 parse errors. An unknown non-empty shader name is valid but
 runtime-unsupported.
 
-v4 and v5 read through in-memory migrations and save as v6. v5 constants
-migrate exactly (`specularWeight = min(f0 / 0.04, 1)`; an F0 above 0.04 moves
-its level into `primarySpecularColor.ior`), while texture alphas authored as F0 or tint
-weight cannot: the loader marks them (`legacyF0Alpha`, `legacyTintAlpha`) for
-the editor's validation quick-fix or `pbrm migrate`, which rewrite the
-textures beside a `.v5.bak` (PBRM-v6-Specular.md section 4).
-There is no implicit migration from PBRM versions 1-3 and no best-effort read
-of future versions. Additive optional fields, slots, and requirements remain
-v6. Existing names, channel meanings, and defaults are stable. Only an
-incompatible semantic or structural change may use a new envelope/schema
-version (v7), and that change requires an explicit migrator.
+Legacy v4 materials load for migration/extraction, and v6 materials carrying
+`"standard.openPbrNames": 1` load directly and can be compiled to v7. Materials
+saved before the OpenPBR key-name rename (missing `"standard.openPbrNames": 1`
+when texture slots are present) and versions 1–3/5 are not implicitly migrated;
+use `pbrm migrate` or re-author on the current schema. Additive optional fields,
+slots, and requirements remain v6. Existing names, channel meanings, and
+defaults are stable. Compiled runtime materials use envelope/schema version 7
+(`docs/PBRM-v7-OpenPBR.md`).
 
 PBRM is standalone. A NIF directly references its `.pbrm`; no same-name BGSM or
 BGEM is consulted. An invalid, unsupported, or requirements-incompatible PBRM

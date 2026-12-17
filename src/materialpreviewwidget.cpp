@@ -45,6 +45,7 @@
 #include <QPainterPath>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSettings>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -2065,7 +2066,9 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
         }
         int companionIndex = -1;
         if (targetSlot >= 0) {
+            QVector<int> prevSubmeshes = std::move(m_companions[targetSlot].submeshes);
             m_companions[targetSlot] = std::move(loaded);
+            m_companions[targetSlot].submeshes = std::move(prevSubmeshes);
             companionIndex = targetSlot;
         } else if (int(m_companions.size()) < 32) {
             companionIndex = int(m_companions.size());
@@ -2078,7 +2081,8 @@ void PbrPreviewGL::setCompanionMaterials(const QVector<QPair<QString, QString>>&
             m_companions[targetSlot] = std::move(loaded);
             companionIndex = targetSlot;
         }
-        m_companions[companionIndex].submeshes.append(submeshIndex);
+        if (!m_companions[companionIndex].submeshes.contains(submeshIndex))
+            m_companions[companionIndex].submeshes.append(submeshIndex);
     };
 
     const int gen = ++m_companionGen;
@@ -3880,6 +3884,8 @@ void PbrPreviewGL::setFlatView(bool enabled)
     m_flatView = enabled;
     if (enabled) {
         m_shapeBeforeFlat = m_shape;
+        if (m_shape == Shape::Custom && m_mesh.isValid())
+            m_meshBeforeFlat = m_mesh;
         setPlaneOptions(PreviewMeshes::PlaneOrientation::XY, true);
         setShape(Shape::Plane);
         setProjection(Projection::Orthographic);
@@ -3892,7 +3898,13 @@ void PbrPreviewGL::setFlatView(bool enabled)
         m_pitch = 0.0f;
         frameObject();
     } else {
-        setShape(m_shapeBeforeFlat);
+        if (m_shapeBeforeFlat == Shape::Custom && m_meshBeforeFlat.isValid()) {
+            m_shape = Shape::Custom;
+            setBaseMesh(m_meshBeforeFlat);
+            m_submesh = 0;
+        } else {
+            setShape(m_shapeBeforeFlat);
+        }
         setProjection(Projection::Perspective);
         frameObject();
     }
@@ -4897,6 +4909,11 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         stateHash.append(reinterpret_cast<const char*>(&gRgb), sizeof(gRgb));
         stateHash.append(reinterpret_cast<const char*>(&p.groundScale), sizeof(p.groundScale));
         stateHash.append(reinterpret_cast<const char*>(&m_materialGeneration), sizeof(int));
+        const qint64 texKeys[4] = {
+            m_baseImage.cacheKey(), m_normalImage.cacheKey(),
+            m_rmaosImage.cacheKey(), m_emissiveImage.cacheKey()
+        };
+        stateHash.append(reinterpret_cast<const char*>(texKeys), sizeof(texKeys));
         if (stateHash != m_traceStateHash) {
             m_traceStateHash = stateHash;
             m_accumSamples = 0;
@@ -4923,21 +4940,23 @@ QImage PbrPreviewGL::renderVulkanImage(int pixelWidth, int pixelHeight, bool for
         const QImage frame = m_vkRenderer->renderPathTracedFrame(
             p, m_accumSamples, m_traceBounces, m_traceFireflyClamp, frameDenoiser, batch);
         const double ms = double(batchTimer.nsecsElapsed()) * 1e-6;
-        if (!frame.isNull() && !forScreenshot) {
+        if (!frame.isNull()) {
             m_accumSamples += batch;
-            m_lastTraceFrame = frame;
-            // Adaptive batch sizing bounded by detected GPU tier (discrete vs iGPU + VRAM)
-            // and live measured ms/sample: stays 1-spp snappy while orbiting or on weak GPUs,
-            // and ramps up to 32-64 spp/frame on high-end discrete RT cards (e.g. Blackwell).
-            if (m_accumSamples > 0) {
-                const int maxBatch = m_vkRenderer->maxTraceBatchSize();
-                const double budgetMs = m_vkRenderer->targetTraceFrameMs();
-                const double msPerSample = std::max(ms / double(batch), 0.12);
-                const int target = std::clamp(int(std::round(budgetMs / msPerSample)), 1, maxBatch);
-                m_traceBatchSize = std::min(target, std::max(m_traceBatchSize * 2, 4));
-            }
-            if (m_accumSamples < m_traceMaxSamples) {
-                QTimer::singleShot(8, this, [this] { update(); });
+            if (!forScreenshot) {
+                m_lastTraceFrame = frame;
+                // Adaptive batch sizing bounded by detected GPU tier (discrete vs iGPU + VRAM)
+                // and live measured ms/sample: stays 1-spp snappy while orbiting or on weak GPUs,
+                // and ramps up to 32-64 spp/frame on high-end discrete RT cards (e.g. Blackwell).
+                if (m_accumSamples > 0) {
+                    const int maxBatch = m_vkRenderer->maxTraceBatchSize();
+                    const double budgetMs = m_vkRenderer->targetTraceFrameMs();
+                    const double msPerSample = std::max(ms / double(batch), 0.12);
+                    const int target = std::clamp(int(std::round(budgetMs / msPerSample)), 1, maxBatch);
+                    m_traceBatchSize = std::min(target, std::max(m_traceBatchSize * 2, 4));
+                }
+                if (m_accumSamples < m_traceMaxSamples) {
+                    QTimer::singleShot(8, this, [this] { update(); });
+                }
             }
         }
         return frame;
@@ -7114,6 +7133,10 @@ void MaterialPreviewWidget::loadSubmeshAssignments()
         for(auto it=assignments.begin();it!=assignments.end();++it){
             const QString stored=it.value().toString();
             if(stored.isEmpty())continue;
+            if(stored.contains(QStringLiteral("::"))){
+                m_submeshAssignments.insert(it.key(),stored);
+                continue;
+            }
             const QString resolved=QDir::isAbsolutePath(stored)?stored:QDir::cleanPath(meshDir.filePath(stored));
             if(QFileInfo::exists(resolved))
                 m_submeshAssignments.insert(it.key(),resolved);
@@ -7141,15 +7164,22 @@ void MaterialPreviewWidget::saveSubmeshAssignments() const
     const QDir meshDir=QFileInfo(m_assignmentsMeshPath).dir();
     QJsonObject assignments;
     for(auto it=m_submeshAssignments.begin();it!=m_submeshAssignments.end();++it){
-        const QString relative=meshDir.relativeFilePath(it.value());
-        assignments.insert(it.key(),relative.startsWith(QStringLiteral(".."))?it.value():relative);
+        if(it.value().contains(QStringLiteral("::"))){
+            assignments.insert(it.key(),it.value());
+        } else {
+            const QString relative=meshDir.relativeFilePath(it.value());
+            assignments.insert(it.key(),relative.startsWith(QStringLiteral(".."))?it.value():relative);
+        }
     }
     QJsonObject root;
     root.insert(QStringLiteral("schema"),QStringLiteral("FO4.PBRM.MaterialSet"));
     root.insert(QStringLiteral("version"),1);
     root.insert(QStringLiteral("assignments"),assignments);
-    QFile sidecar(sidecarPath);
-    if(sidecar.open(QIODevice::WriteOnly))sidecar.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    QSaveFile sidecar(sidecarPath);
+    if(sidecar.open(QIODevice::WriteOnly)){
+        const QByteArray payload=QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if(sidecar.write(payload)==payload.size()) sidecar.commit();
+    }
 }
 
 void MaterialPreviewWidget::applySubmeshAssignments()

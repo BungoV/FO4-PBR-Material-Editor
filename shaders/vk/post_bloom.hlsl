@@ -12,7 +12,7 @@
 [[vk::binding(0, 0)]] Texture2D<float4> uSrc0;
 [[vk::binding(1, 0)]] Texture2D<float4> uSrc1;
 [[vk::binding(2, 0)]] SamplerState uLinearClamp;
-[[vk::binding(3, 0)]] RWTexture2D<float4> uDst;
+[[vk::image_format("unknown")]] [[vk::binding(3, 0)]] RWTexture2D<float4> uDst;
 
 float3 srgbToLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 float3 linearToSrgb(float3 c) { return pow(max(c, 0.0), 1.0 / 2.2); }
@@ -61,7 +61,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     } else if (pc.mode == 4u) {
         // Symmetric-pair depth SSAO (uSrc0 = color, uSrc1 = D32F depth)
         float4 base = uSrc0.SampleLevel(uLinearClamp, uv, 0.0);
-        float rawD = uSrc1.SampleLevel(uLinearClamp, uv, 0.0).r;
+        int2 maxCoord = int2(pc.outSize) - int2(1, 1);
+        float rawD = uSrc1.Load(int3(clamp(int2(id.xy), int2(0, 0), maxCoord), 0)).r;
         if (rawD >= 0.9999) {
             uDst[id.xy] = base;
             return;
@@ -87,8 +88,10 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             if (uvA.x < 0.0 || uvA.x > 1.0 || uvA.y < 0.0 || uvA.y > 1.0 ||
                 uvB.x < 0.0 || uvB.x > 1.0 || uvB.y < 0.0 || uvB.y > 1.0)
                 continue;
-            float dA = uSrc1.SampleLevel(uLinearClamp, uvA, 0.0).r;
-            float dB = uSrc1.SampleLevel(uLinearClamp, uvB, 0.0).r;
+            int2 pA = clamp(int2(uvA * float2(pc.outSize)), int2(0, 0), maxCoord);
+            int2 pB = clamp(int2(uvB * float2(pc.outSize)), int2(0, 0), maxCoord);
+            float dA = uSrc1.Load(int3(pA, 0)).r;
+            float dB = uSrc1.Load(int3(pB, 0)).r;
             if (dA >= 0.9999 || dB >= 0.9999)
                 continue;
             float zA = linearizeDepth(dA);

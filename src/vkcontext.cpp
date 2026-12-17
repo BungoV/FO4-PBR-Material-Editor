@@ -207,6 +207,7 @@ bool VkContext::initialize(QString* error)
     enabledFeatures.fillModeNonSolid = features2.features.fillModeNonSolid;
     enabledFeatures.imageCubeArray = features2.features.imageCubeArray;
     enabledFeatures.independentBlend = features2.features.independentBlend;
+    enabledFeatures.shaderStorageImageWriteWithoutFormat = features2.features.shaderStorageImageWriteWithoutFormat;
 
     std::vector<const char*> enabledExtensions;
     VkPhysicalDeviceBufferDeviceAddressFeatures enableBda{};

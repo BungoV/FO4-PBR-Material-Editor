@@ -2,7 +2,7 @@
 
 [[vk::binding(0, 0)]] TextureCube<float4> srcEnv;
 [[vk::binding(1, 0)]] SamplerState srcSampler;
-[[vk::binding(2, 0)]] RWTexture2DArray<float4> dstMip;
+[[vk::image_format("rgba16f")]] [[vk::binding(2, 0)]] RWTexture2DArray<float4> dstMip;
 
 struct PushConstants {
     float roughness;

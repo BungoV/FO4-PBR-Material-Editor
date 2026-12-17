@@ -4910,7 +4910,10 @@ void MainWindow::applyDocumentChange(const QString& description, const std::func
 void MainWindow::restoreDocument(const Pbr::MaterialDocument& document)
 {
     const QString page = m_currentPage;
+    const QString currentPath = m_document.fileName();
     m_document = document;
+    if (!currentPath.isEmpty())
+        m_document.setFileName(currentPath);
     rebuildWorkspace(page);
     updateWindowTitle();
 }

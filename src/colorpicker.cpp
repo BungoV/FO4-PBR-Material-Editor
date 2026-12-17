@@ -704,19 +704,20 @@ ColorEdit::ColorEdit(const QColor& color, bool alphaEnabled, QWidget* parent)
             if (!live.isValid() || live == m_color) return;
             m_color = live;
             updateDisplay();
-            emit colorChanged(m_color);
         });
         if (dialog.exec() == QDialog::Accepted) {
             const QColor selected = dialog.selectedColor();
-            if (selected.isValid() && selected != m_color) {
+            if (selected.isValid() && selected != initial) {
                 m_color = selected;
                 updateDisplay();
                 emit colorChanged(m_color);
+            } else if (m_color != initial) {
+                m_color = initial;
+                updateDisplay();
             }
         } else if (m_color != initial) {
             m_color = initial;
             updateDisplay();
-            emit colorChanged(m_color);
         }
     });
     connect(m_lineEdit,&QLineEdit::editingFinished,this,[this]{QString text=m_lineEdit->text().trimmed();if(!text.startsWith('#'))text.prepend('#');QColor next(text);if(!next.isValid()){updateDisplay();return;}if(!m_alphaEnabled)next.setAlpha(255);if(next!=m_color){m_color=next;updateDisplay();emit colorChanged(m_color);}});

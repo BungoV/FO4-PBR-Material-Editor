@@ -220,24 +220,22 @@ pbrm pack --material <m.pbrm> --slot <key> --out <f.dds>
           [--set UV0] [--format bc1|bc4|bc5|bc7|bc7-srgb|rgba8]
           [--no-mips] [--toksvig <normal>] [--texture-root <dir>]
 pbrm inspect [--texture-root <dir>] <textures> # diagnostics + channel statistics
-pbrm convert --out <mod folder> [--texture-root <dir>] [--dry-run] [--json]
-             [--force] [--height-in-blue] [--no-detail-ao] [--metal-diagnostic]
-             [--recovery <0-1>] [--gloss-curve <v>] [--derivation-size <px>]
-             <.bgsm/.bgem files or folders>   # FO4/FO76 -> PBR conversion
-pbrm convert --out <mod folder> --clean       # roll back exactly the recorded output
+pbrm compile <file.pbrmsrc> [--out <file.pbrm>] [--texture-root <dir>]
+pbrm decompile <file.pbrm> [--out <file.pbrmsrc>] [--texture-root <dir>]
+pbrm decompile-mod <modDir> [--out <outDir>] [--texture-root <dir>]
+pbrm set-slot --slot <key> --path <tex> [--set UV0] <paths>
+pbrm disable-slot --slot <key> [--set UV0] <paths>
+pbrm copy-slot --from <src.pbrm> --slot <key> [--set UV0] <paths>
 pbrm material-info <.bgsm/.bgem files>        # parsed material field dump
 pbrm bake-ao --mesh <nif/fbx> --out <image>   # geometry AO from a reference mesh
              [--size <px>] [--directions <n>] [--strength <exp>]
+pbrm mcp                                      # run the JSON-RPC MCP server on stdio
 ```
 
-`convert` writes `Materials/` + `Textures/` mirrors, same-name sibling
-`.pbrm` files (sources untouched), and `pbrm-conversion-manifest.json`;
-identical source pairings dedup to one converted texture set, and
-divergent pairings get a hash suffix instead of a silent overwrite.
-Re-runs are incremental: materials whose source, options, and sibling are
-unchanged since the recorded run are skipped (`--force` re-runs them);
-`--clean` removes exactly the files the manifest records — foreign files
-in the output folder are never touched.
+`compile` packs loose source textures from `.pbrmsrc` into deduplicated BC7/BC5/BC4
+`.dds` maps and emits a compiled v7 `.pbrm`, skipping unchanged outputs and removing
+stale `.dds` files. `decompile` and `decompile-mod` unpack compiled v7 `.pbrm`
+materials and their `.dds` channels back into editable `.pbrmsrc` + lossless PNGs.
 
 Reporting verbs accept `--json`; exit codes are 0 (clean), 1 (findings or
 failures), 2 (usage). `--texture-root` overrides the editor's configured

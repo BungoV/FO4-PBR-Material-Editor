@@ -10,6 +10,7 @@
 #include <QVector3D>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <thread>
 #include <vector>
@@ -277,7 +278,9 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
     QVector<float> occlusion(size * size, 0.0f);
     QVector<float> weight(size * size, 0.0f);
     const int hwThreads = int(std::max(1u, std::thread::hardware_concurrency()));
-    const int threadCount = std::min(int(directions.size()), hwThreads);
+    const qint64 perThreadBytes = qint64(size) * qint64(size) * 8LL;
+    const int memCapThreads = int(std::max<qint64>(1, (256LL * 1024LL * 1024LL) / std::max<qint64>(perThreadBytes, 1)));
+    const int threadCount = std::min({int(directions.size()), hwThreads, memCapThreads});
     if (threadCount <= 1) {
         for (const QVector3D& direction : directions) {
             const DepthView view = renderDepth(mesh, direction, depthSize, owners, coverage);
@@ -301,38 +304,49 @@ QImage bake(const PreviewMesh& mesh, const Options& options, QStringList* notes)
         std::vector<QVector<float>> localW(static_cast<size_t>(threadCount));
         std::vector<std::thread> workers;
         workers.reserve(size_t(threadCount));
+        std::atomic<bool> workerFailed{false};
         for (int t = 0; t < threadCount; ++t) {
             const int dStart = (int(directions.size()) * t) / threadCount;
             const int dEnd = (int(directions.size()) * (t + 1)) / threadCount;
             workers.emplace_back([&, t, dStart, dEnd] {
-                QVector<float>& occ = localOcc[size_t(t)];
-                QVector<float>& w = localW[size_t(t)];
-                occ.fill(0.0f, size * size);
-                w.fill(0.0f, size * size);
-                for (int di = dStart; di < dEnd; ++di) {
-                    const QVector3D& direction = directions[di];
-                    const DepthView view = renderDepth(mesh, direction, depthSize, owners, coverage);
-                    for (int index = 0; index < texels.size(); ++index) {
-                        const Texel& texel = texels[index];
-                        if (!texel.valid) continue;
-                        const float facing = QVector3D::dotProduct(texel.normal, -direction);
-                        if (facing <= 0.0f) continue;
-                        const QVector3D projected = view.project(texel.position);
-                        const int px = std::clamp(int(projected.x()), 0, view.size - 1);
-                        const int py = std::clamp(int(projected.y()), 0, view.size - 1);
-                        const float nearest = view.depth[py * view.size + px];
-                        const float depthValue = (projected.z() * view.rangeZ);
-                        const float nearestValue = (nearest >= 1e29f) ? 1e30f : nearest * view.rangeZ;
-                        w[index] += facing;
-                        if (nearestValue < depthValue - bias) occ[index] += facing;
+                try {
+                    QVector<float>& occ = localOcc[size_t(t)];
+                    QVector<float>& w = localW[size_t(t)];
+                    occ.fill(0.0f, size * size);
+                    w.fill(0.0f, size * size);
+                    for (int di = dStart; di < dEnd; ++di) {
+                        if (workerFailed.load(std::memory_order_relaxed)) return;
+                        const QVector3D& direction = directions[di];
+                        const DepthView view = renderDepth(mesh, direction, depthSize, owners, coverage);
+                        for (int index = 0; index < texels.size(); ++index) {
+                            const Texel& texel = texels[index];
+                            if (!texel.valid) continue;
+                            const float facing = QVector3D::dotProduct(texel.normal, -direction);
+                            if (facing <= 0.0f) continue;
+                            const QVector3D projected = view.project(texel.position);
+                            const int px = std::clamp(int(projected.x()), 0, view.size - 1);
+                            const int py = std::clamp(int(projected.y()), 0, view.size - 1);
+                            const float nearest = view.depth[py * view.size + px];
+                            const float depthValue = (projected.z() * view.rangeZ);
+                            const float nearestValue = (nearest >= 1e29f) ? 1e30f : nearest * view.rangeZ;
+                            w[index] += facing;
+                            if (nearestValue < depthValue - bias) occ[index] += facing;
+                        }
                     }
+                } catch (...) {
+                    workerFailed.store(true, std::memory_order_relaxed);
                 }
             });
         }
         for (std::thread& worker : workers) worker.join();
+        if (workerFailed.load()) {
+            if (notes) notes->append(QStringLiteral("AO bake worker ran out of memory or failed."));
+            return {};
+        }
         for (int t = 0; t < threadCount; ++t) {
             const QVector<float>& occ = localOcc[size_t(t)];
             const QVector<float>& w = localW[size_t(t)];
+            if (occ.size() < size * size || w.size() < size * size) continue;
             for (int index = 0; index < size * size; ++index) {
                 occlusion[index] += occ[index];
                 weight[index] += w[index];

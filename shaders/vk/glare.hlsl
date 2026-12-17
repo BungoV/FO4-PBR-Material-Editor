@@ -23,7 +23,7 @@
 [[vk::binding(0, 0)]] Texture2D<float4> uSrc0;
 [[vk::binding(1, 0)]] Texture2D<float4> uSrc1;
 [[vk::binding(2, 0)]] SamplerState uLinearClamp;
-[[vk::binding(3, 0)]] RWTexture2D<float4> uDst;
+[[vk::image_format("unknown")]] [[vk::binding(3, 0)]] RWTexture2D<float4> uDst;
 
 static const int kMaxRadius = 8;
 

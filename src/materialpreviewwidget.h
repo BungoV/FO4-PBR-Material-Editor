@@ -326,6 +326,7 @@ private:
     bool m_flatView = false;
     int m_flatTiling = 1;
     Shape m_shapeBeforeFlat = Shape::Sphere; // restored when leaving the flat view
+    PreviewMesh m_meshBeforeFlat;
     bool m_syncTextureLoading = false;
     int m_accumSamples = 0;
     int m_traceBatchSize = 1;

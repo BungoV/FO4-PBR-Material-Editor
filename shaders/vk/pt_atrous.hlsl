@@ -16,7 +16,7 @@
 [[vk::binding(1, 0)]] Texture2D<float4> uAlbedoTex;
 [[vk::binding(2, 0)]] Texture2D<float4> uNormalDepthTex;
 [[vk::binding(3, 0)]] Texture2D<float4> uRawAccumTex;
-[[vk::binding(4, 0)]] RWTexture2D<float4> uDstImg;
+[[vk::image_format("unknown")]] [[vk::binding(4, 0)]] RWTexture2D<float4> uDstImg;
 
 #include "tonemap_ops.hlsli"
 

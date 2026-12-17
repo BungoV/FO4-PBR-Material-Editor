@@ -78,7 +78,8 @@ qmake6 MaterialDocumentTests.pro
 mingw32-make -j4
 ..\bin\MaterialDocumentTests.exe
 
-# package (from the project root); the user launches the publish copy
+# package (return to the project root first); the user launches the publish copy
+Set-Location ..
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 ```
 

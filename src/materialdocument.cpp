@@ -247,8 +247,8 @@ bool MaterialDocument::load(const QString& fileName, QString* error)
         if (error) *error = QStringLiteral("Not a PBRM material (invalid signature).");
         return false;
     }
-    if (version != Version && version != 7u) {
-        if (error) *error = QStringLiteral("Unsupported PBRM version %1; this editor reads version %2 and 7.").arg(version).arg(Version);
+    if (version != Version && version != 7u && version != 4u) {
+        if (error) *error = QStringLiteral("Unsupported PBRM version %1; this editor reads versions 4, %2, and 7.").arg(version).arg(Version);
         return false;
     }
     constexpr quint32 MaximumPayloadSize = 64u * 1024u * 1024u;

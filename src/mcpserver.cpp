@@ -394,6 +394,8 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
         const QString path = args.value(QStringLiteral("path")).toString();
         const QString uvSet = args.value(QStringLiteral("uvSet")).toString(QStringLiteral("UV0"));
         const QString slot = args.value(QStringLiteral("slot")).toString();
+        if (path.isEmpty() || uvSet.isEmpty() || slot.isEmpty())
+            return toolError(QStringLiteral("Missing required argument(s): path, uvSet, and slot must be non-empty."));
         Pbr::MaterialDocument doc;
         TexturePacker::SourceCompileTarget srcTarget;
         bool isSrc = false;
@@ -417,6 +419,8 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
         const QString path = args.value(QStringLiteral("path")).toString();
         const QString group = args.value(QStringLiteral("group")).toString();
         const QString key = args.value(QStringLiteral("key")).toString();
+        if (path.isEmpty() || group.isEmpty() || key.isEmpty() || !args.contains(QStringLiteral("value")))
+            return toolError(QStringLiteral("Missing required argument(s): path, group, key, and value are required."));
         Pbr::MaterialDocument doc;
         TexturePacker::SourceCompileTarget srcTarget;
         bool isSrc = false;
@@ -428,6 +432,8 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
     }
     if (name == QLatin1String("pbrm_set_thin_walled")) {
         const QString path = args.value(QStringLiteral("path")).toString();
+        if (path.isEmpty() || !args.contains(QStringLiteral("geometry_thin_walled")))
+            return toolError(QStringLiteral("Missing required argument(s): path and geometry_thin_walled are required."));
         Pbr::MaterialDocument doc;
         TexturePacker::SourceCompileTarget srcTarget;
         bool isSrc = false;
@@ -438,18 +444,32 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("geometry_thin_walled"), doc.thinWalled()}});
     }
     if (name == QLatin1String("pbrm_validate")) {
+        const QString path = args.value(QStringLiteral("path")).toString();
+        if (path.isEmpty())
+            return toolError(QStringLiteral("Missing required argument: path."));
         QStringList cliArgs;
         cliArgs << QStringLiteral("validate") << QStringLiteral("--json");
         const QString texRoot = args.value(QStringLiteral("textureRoot")).toString();
         if (!texRoot.isEmpty()) cliArgs << QStringLiteral("--texture-root") << texRoot;
-        cliArgs << args.value(QStringLiteral("path")).toString();
+        cliArgs << path;
         QProcess proc;
         proc.start(QCoreApplication::applicationFilePath(), cliArgs);
-        proc.waitForFinished(60000);
+        if (!proc.waitForFinished(60000)) {
+            proc.kill();
+            proc.waitForFinished(5000);
+            return toolError(QStringLiteral("pbrm validate timed out after 60s."));
+        }
         const QByteArray out = proc.readAllStandardOutput();
+        const QByteArray err = proc.readAllStandardError();
+        if (proc.exitStatus() != QProcess::NormalExit) {
+            return toolError(QStringLiteral("pbrm validate crashed: %1").arg(QString::fromUtf8(err)));
+        }
         const QJsonDocument parsed = QJsonDocument::fromJson(out);
         if (parsed.isObject()) return toolOk(parsed.object());
-        return toolOk(QJsonObject{{QStringLiteral("exitCode"), proc.exitCode()}, {QStringLiteral("stdout"), QString::fromUtf8(out)}, {QStringLiteral("stderr"), QString::fromUtf8(proc.readAllStandardError())}});
+        if (proc.exitCode() != 0) {
+            return toolError(QStringLiteral("pbrm validate failed (exit %1): %2").arg(proc.exitCode()).arg(QString::fromUtf8(err.isEmpty() ? out : err)));
+        }
+        return toolOk(QJsonObject{{QStringLiteral("exitCode"), proc.exitCode()}, {QStringLiteral("stdout"), QString::fromUtf8(out)}, {QStringLiteral("stderr"), QString::fromUtf8(err)}});
     }
     if (name == QLatin1String("pbrm_render_preview")) {
         return renderMaterialToPng(

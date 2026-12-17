@@ -1,6 +1,6 @@
 // Vulkan Compute Shader: GGX + Multi-Scatter BRDF Integration LUT (256x256 RGBA16F)
 
-[[vk::binding(0, 0)]] RWTexture2D<float4> outLut;
+[[vk::image_format("rgba16f")]] [[vk::binding(0, 0)]] RWTexture2D<float4> outLut;
 
 static const float PI = 3.14159265359;
 

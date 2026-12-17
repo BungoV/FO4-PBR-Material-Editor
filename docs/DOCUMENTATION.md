@@ -68,7 +68,7 @@ PBRM Editor separates **authoring files** (human-editable, lossless source textu
   - `textures[]`: Deduplicated array of portable relative `.dds` paths (forward slashes, relative to `Data/Textures/`). Each texture is loaded and bound once on the GPU.
   - `inputs{}`: Sparse map containing **only** the inputs used by this material. Omitted inputs use their OpenPBR 1.1 defaults. Adding or removing inputs in future versions never breaks existing `.pbrm` files.
   - Each entry in `inputs{}` is either:
-    - A **texture binding**: `{ "tex": <index>, "swizzle": "<r|g|b|a|rg|rgb|rgba>" }` (plus `"srgb": true` only for monochrome sRGB folded into linear BC4/BC5), **or**
+    - A **texture binding**: `{ "tex": <index>, "swizzle": "<r|g|b|a|rg|rgb|rgba|rrr|ggg|bbb|aaa>" }` (any 1–4 character `[rgba]` swizzle including repeated-channel swizzles such as `"rrr"` for monochrome RGB folded into a single channel, plus `"srgb": true` only for monochrome sRGB folded into linear BC4/BC5), **or**
     - A **constant**: number (`0.5`), hex color (`"#D8C4A0"`), or boolean (`true`).
   - Zero editor-only metadata (`swap*`, `texSettings_*`, `link_*`, `*_override`, `*_enabled`) ever appears in a compiled `.pbrm`.
 

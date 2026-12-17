@@ -99,7 +99,7 @@ PtVertex fetchVertex(uint idx) {
 [[vk::binding(10, 0)]] SamplerState uLinearWrap;
 [[vk::binding(11, 0)]] SamplerState uLinearClamp;
 [[vk::binding(12, 0)]] RWTexture2D<float4> uAccumImg;
-[[vk::binding(13, 0)]] RWTexture2D<float4> uOutImg;
+[[vk::image_format("rgba8")]] [[vk::binding(13, 0)]] RWTexture2D<float4> uOutImg;
 [[vk::binding(14, 0)]] Texture2D<float4> uSubsurfaceTex;
 [[vk::binding(15, 0)]] Texture2D<float4> uCoatTex;
 [[vk::binding(16, 0)]] Texture2D<float4> uSurfaceFxTex;
@@ -374,8 +374,8 @@ bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord) {
     int alphaField = int(uViewportSize.w + 0.5);
     int alphaMode = alphaField & 7;
     int texFlags2 = int(uSubsurfaceBaseShape.w + 0.5);
-    if (alphaMode != 1) return true;
-    float alpha = uBaseTintOpacity.w;
+    if (alphaMode == 0) return true;
+    float alpha = uBaseTintOpacity.w * uUvAnimExtra.w;
     if ((texFlags2 & 4) != 0) {
         float w0 = 1.0 - bary.x - bary.y;
         PtVertex v0 = fetchVertex(uIndices[prim * 3u + 0u]);
@@ -384,6 +384,7 @@ bool alphaTestPass(uint prim, float2 bary, uint2 pixCoord) {
         float2 uv = transformUv(v0.uv0 * w0 + v1.uv0 * bary.x + v2.uv0 * bary.y);
         alpha = uBaseTex.SampleLevel(uLinearWrap, uv, 0.0).a * uUvAnimExtra.w;
     }
+    if (alphaMode >= 2) return alpha > 0.001;
     if ((alphaField & 8) != 0) {
         static const float kBayer4[16] = {
              0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
@@ -445,6 +446,8 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     bool envMisActive = (uEnvCdf[0] > 0.0 && uKeyColor.w > 0.001);
     float3x3 nMat = (float3x3)uModel;
     uint bounces = max(pc.maxBounces, 1u);
+    uint transparentSteps = 0u;
+    static const uint kMaxTransparentSteps = 16u;
 
     for (uint bounce = 0; bounce < bounces; ++bounce) {
         RayDesc ray;
@@ -670,15 +673,17 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float3 baseColor = (uFlags0.x > 0.5 ? srgbToLinear(baseSample.rgb) : srgbToLinear(uBaseColorWeight.rgb))
                          * srgbToLinear(uBaseTintOpacity.rgb) * baseWeightEff;
         if (alphaModeEarly == 2) {
-            // Alpha Blend: stochastic pass-through
+            // Alpha Blend: stochastic pass-through (does not consume scattering bounce budget)
             if (rand01(rng) > opVal) {
                 ro = hitPos + rd * 0.002;
+                if (transparentSteps < kMaxTransparentSteps) { ++transparentSteps; --bounce; }
                 continue;
             }
         } else if (alphaModeEarly == 3) {
             // Premultiplied: body attenuates with pass-through
             if (rand01(rng) > opVal) {
                 ro = hitPos + rd * 0.002;
+                if (transparentSteps < kMaxTransparentSteps) { ++transparentSteps; --bounce; }
                 continue;
             }
             baseColor *= opVal;
@@ -686,11 +691,13 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             // Additive: emit glowing color*opacity and pass straight through
             radiance += throughput * baseColor * opVal * 1.25;
             ro = hitPos + rd * 0.002;
+            if (transparentSteps < kMaxTransparentSteps) { ++transparentSteps; --bounce; }
             continue;
         } else if (alphaModeEarly == 5) {
             // Multiply: tint background transmission by lerp(1, baseColor, opacity) and pass straight through
             throughput *= lerp(float3(1.0, 1.0, 1.0), baseColor, opVal);
             ro = hitPos + rd * 0.002;
+            if (transparentSteps < kMaxTransparentSteps) { ++transparentSteps; --bounce; }
             continue;
         }
         // Tint Masks 1..4

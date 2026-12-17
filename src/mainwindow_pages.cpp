@@ -753,13 +753,16 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     const Pbr::TextureSlotState st = m_document.textureSlot(uvSet, sk("BaseColor"));
                     auto* blendBox = new QComboBox(grid);
                     blendBox->addItems({QStringLiteral("Masked Replace"), QStringLiteral("Overlay"), QStringLiteral("Multiply"), QStringLiteral("Add"), QStringLiteral("Base")});
-                    const QString cur = st.values.value(QStringLiteral("layer_blend")).toString(QStringLiteral("Masked Replace"));
+                    const QString cur = st.values.contains(QStringLiteral("base_layer_blend"))
+                        ? st.values.value(QStringLiteral("base_layer_blend")).toString(QStringLiteral("Masked Replace"))
+                        : st.values.value(QStringLiteral("layer_blend")).toString(QStringLiteral("Masked Replace"));
                     const int idx = blendBox->findText(cur);
                     if (idx >= 0) blendBox->setCurrentIndex(idx);
                     installDefaultReset(blendBox, QStringLiteral("Masked Replace"));
                     connect(blendBox, &QComboBox::currentTextChanged, this, [this, uvSet, slotKey = sk("BaseColor")](const QString& mode) {
                         applyDocumentChange(tr("Change Layer Blend"), [this, uvSet, slotKey, mode] {
                             Pbr::TextureSlotState s = m_document.textureSlot(uvSet, slotKey);
+                            s.values.insert(QStringLiteral("base_layer_blend"), mode);
                             s.values.insert(QStringLiteral("layer_blend"), mode);
                             m_document.setTextureSlot(uvSet, slotKey, s);
                         });
@@ -1165,6 +1168,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     const QString foundPath = matched.value(sp.paramName);
                     Pbr::TextureSlotState s = m_document.textureSlot(uvSet, sp.slotKey);
                     s.enabled = true;
+                    s.values.remove(QStringLiteral("link_") + sp.paramName);
                     if (!sp.overrideKey.isEmpty()) s.values.insert(sp.overrideKey, false);
                     if (sp.swapKey.isEmpty()) {
                         s.path = foundPath;
@@ -1176,6 +1180,8 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                             s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
                         if (sp.paramName == QLatin1String("porosity"))
                             s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
+                        if (sp.paramName == QLatin1String("specular_weight"))
+                            s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("SpecularWeight"));
                     }
                     m_document.setTextureSlot(uvSet, sp.slotKey, s);
                     ++appliedCount;
@@ -1299,13 +1305,22 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                                 s.path = hasTex ? effectivePath : QString();
                             } else {
                                 if (hasTex) {
-                                    s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), effectivePath}, {QStringLiteral("channel"), QStringLiteral("R")}});
+                                    const QJsonObject prevSwap = s.values.value(swapKey).toObject();
+                                    const QString prevPath = prevSwap.value(QStringLiteral("path")).toString();
+                                    const QString keepCh = (prevPath == effectivePath && !prevSwap.value(QStringLiteral("channel")).toString().isEmpty())
+                                        ? prevSwap.value(QStringLiteral("channel")).toString()
+                                        : QStringLiteral("R");
+                                    if (prevPath != effectivePath)
+                                        s.values.remove(QStringLiteral("link_") + paramName);
+                                    s.values.insert(swapKey, QJsonObject{{QStringLiteral("path"), effectivePath}, {QStringLiteral("channel"), keepCh}});
                                     if (paramName == QLatin1String("geometry_height"))
                                         s.values.insert(QStringLiteral("geometry_height_in_blue"), true);
                                     if (paramName == QLatin1String("curvature"))
                                         s.values.insert(QStringLiteral("geometry_normal_alpha_carries"), QStringLiteral("Curvature"));
                                     if (paramName == QLatin1String("porosity"))
                                         s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("Porosity"));
+                                    if (paramName == QLatin1String("specular_weight"))
+                                        s.values.insert(QStringLiteral("rmaos_alpha_carries"), QStringLiteral("SpecularWeight"));
                                 } else {
                                     s.values.remove(swapKey);
                                 }
@@ -1575,15 +1590,19 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     fullCmd.replace(QStringLiteral("{output}"), QDir::toNativeSeparators(outPath));
                     fullCmd.replace(QStringLiteral("{model}"), QDir::toNativeSeparators(model));
 
+                    const bool existedBefore = QFileInfo::exists(outPath);
+                    const QDateTime prevMtime = existedBefore ? QFileInfo(outPath).lastModified() : QDateTime();
                     QApplication::setOverrideCursor(Qt::WaitCursor);
                     QProcess proc;
                     proc.startCommand(fullCmd);
                     const bool finished = proc.waitForFinished(300000);
                     QApplication::restoreOverrideCursor();
-                    if (!finished || proc.exitCode() != 0 || !QFileInfo::exists(outPath)) {
+                    const bool producedNew = QFileInfo::exists(outPath)
+                        && (!existedBefore || QFileInfo(outPath).lastModified() != prevMtime);
+                    if (!finished || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || !producedNew) {
                         const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
                         QMessageBox::critical(this, tr("AI Upscale Failed"),
-                            tr("Command failed:\n%1\n\n%2").arg(fullCmd, errOut.left(600)));
+                            tr("Command failed or did not write a new output file:\n%1\n\n%2").arg(fullCmd, errOut.left(600)));
                         return;
                     }
                     if (spec.isNormal && st.value(QStringLiteral("Upscaler/reconstructNormalZ"), true).toBool()) {
@@ -1726,6 +1745,8 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                     inactiveLay->addWidget(c);
                     cards->append(c);
                 }
+                if (isCompiledReadOnly())
+                    applyReadOnlyToPage(QString(), pagePtr);
                 *nextIdx = end;
                 if (*nextIdx < inactiveSpecs.size())
                     QTimer::singleShot(16, hostPtr, [pumpPtr]() { if (*pumpPtr) (*pumpPtr)(); });

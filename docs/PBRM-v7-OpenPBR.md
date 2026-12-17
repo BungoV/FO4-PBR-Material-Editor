@@ -167,4 +167,4 @@ Compiled `.dds` filenames join `<baseName>` + `_` + each packed channel's short 
 2. Either bind `textures[]` + swizzle uniforms into the OpenPBR `.gdshader`, or map directly to `StandardMaterial3D`'s built-in `roughness_texture_channel` / `metallic_texture_channel` / `ao_texture_channel` properties at import time.
 
 ### PBRM Editor (Vulkan 1.2)
-- Supports both `.pbrmsrc` (live preview directly from lossless unpacked sources) and compiled `.pbrm` v7 (hardware `VkComponentMapping` swizzle on `VkImageView`, zero shader overhead) plus lossless import of legacy v6 `.pbrm` files.
+- Supports both `.pbrmsrc` (live preview directly from lossless unpacked sources) and compiled `.pbrm` v7 (hardware `VkComponentMapping` swizzle on `VkImageView`, zero shader overhead), plus import of legacy v6 `.pbrm` files that carry `"standard.openPbrNames": 1`.

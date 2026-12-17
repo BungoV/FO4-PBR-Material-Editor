@@ -1036,6 +1036,27 @@ bool compileToBinary(const Material& sourceMaterial,
     const QImage glowImg = futGlow.get();
     const QImage greyImg = futGrey.get();
 
+    if (needDiff && diffImg.isNull()) {
+        if (error) *error = QStringLiteral("Failed to load diffuse/opacity source texture: %1").arg(diffSrcPath.isEmpty() ? opSrcPath : diffSrcPath);
+        return false;
+    }
+    if (needNrm && nrmImg.isNull()) {
+        if (error) *error = QStringLiteral("Failed to load normal source texture: %1").arg(nrmSrcPath);
+        return false;
+    }
+    if (needSmoothSpec && smoothSpecImg.isNull()) {
+        if (error) *error = QStringLiteral("Failed to load smoothness/specular source texture.");
+        return false;
+    }
+    if (needGlow && glowImg.isNull()) {
+        if (error) *error = QStringLiteral("Failed to load glow source texture: %1").arg(glowSrcPath);
+        return false;
+    }
+    if (needGrey && greyImg.isNull()) {
+        if (error) *error = QStringLiteral("Failed to load greyscale source texture: %1").arg(greySrcPath);
+        return false;
+    }
+
     if (!diffImg.isNull() && !writeDdsOut(diffImg, QStringLiteral("_d"), TextureWriter::DdsFormat::Bc7Srgb, false, &diffField))
         return false;
     if (!nrmImg.isNull() && !writeDdsOut(nrmImg, QStringLiteral("_n"), TextureWriter::DdsFormat::Bc5, true, &compiled.normalTexture))
@@ -1088,6 +1109,7 @@ bool decompileFromBinary(const Material& binaryMaterial,
     QDir().mkpath(texDirAbs);
 
     std::atomic<int> extracted{0};
+    std::atomic<int> writeFailures{0};
     auto savePng = [&](const QImage& img, const QString& suffix) -> QString {
         if (img.isNull()) return {};
         const QString fileName = baseName + suffix + QStringLiteral(".png");
@@ -1097,6 +1119,7 @@ bool decompileFromBinary(const Material& binaryMaterial,
             extracted.fetch_add(1, std::memory_order_relaxed);
             return absOut;
         }
+        writeFailures.fetch_add(1, std::memory_order_relaxed);
         return {};
     };
     auto extractChannel = [](const QImage& rgba, int ch) -> QImage {
@@ -1184,6 +1207,11 @@ bool decompileFromBinary(const Material& binaryMaterial,
     if (!gPath.isEmpty()) src.glowTexture = gPath;
     const QString gsPath = futGrey.get();
     if (!gsPath.isEmpty()) src.greyscaleTexture = gsPath;
+
+    if (writeFailures.load(std::memory_order_relaxed) > 0) {
+        if (error) *error = QStringLiteral("Failed to save %1 extracted PNG texture(s) to %2.").arg(writeFailures.load(std::memory_order_relaxed)).arg(texDirAbs);
+        return false;
+    }
 
     QFile outFile(outputSrcPath);
     if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
