@@ -1364,6 +1364,7 @@ QWidget* MainWindow::createUvPage(const QString& uvSet)
                                     if (!m_document.settingGroup(QStringLiteral("Transparency/Composition")).contains(QStringLiteral("threshold")))
                                         m_document.setSetting(QStringLiteral("Transparency/Composition"), QStringLiteral("threshold"), 0.5);
                                 }
+                                QTimer::singleShot(0, this, [this] { rebuildWorkspace(m_currentPage); });
                             }
                         } else {
                             if (swapKey.isEmpty()) {

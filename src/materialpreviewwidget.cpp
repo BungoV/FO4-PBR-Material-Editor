@@ -7777,8 +7777,15 @@ void MaterialPreviewWidget::previewSlotInput(const QString& descriptor)
     const bool isColor = (parts[3] == QLatin1String("1"));
     const QString& defVal = parts[4];
 
-    const QString uvSet = QStringLiteral("UV0");
-    const Pbr::TextureSlotState state = m_document.textureSlot(uvSet, slotKey);
+    const int layerIdx = m_uvSet ? m_uvSet->currentIndex() : 0;
+    const QString uvSet = (layerIdx == 1) ? QStringLiteral("UV1")
+        : (layerIdx == 2 ? QStringLiteral("UV2") : QStringLiteral("UV0"));
+    QString resolvedSlotKey = slotKey;
+    if (layerIdx == 1 && resolvedSlotKey.startsWith(QLatin1String("primary")))
+        resolvedSlotKey.replace(0, 7, QStringLiteral("secondary"));
+    else if (layerIdx == 2 && resolvedSlotKey.startsWith(QLatin1String("primary")))
+        resolvedSlotKey.replace(0, 7, QStringLiteral("tertiary"));
+    const Pbr::TextureSlotState state = m_document.textureSlot(uvSet, resolvedSlotKey);
     QImage img;
     QString path;
     QString channelHint;

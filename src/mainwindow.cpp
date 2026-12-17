@@ -8296,7 +8296,7 @@ void MainWindow::regenerateFromLegacySource(const QString& singleSlotKey, const 
         applyDocumentChange(tr("Regenerate All from Legacy Source"), [this, regen] {
             const QString curFile = m_document.fileName();
             const QJsonObject regenJson = regen.toJson();
-            const QJsonObject uv0 = regenJson.value(QStringLiteral("textures")).toObject().value(QStringLiteral("UV0")).toObject();
+            const QJsonObject uv0 = regen.textureSet(QStringLiteral("UV0"));
             for (auto it = uv0.constBegin(); it != uv0.constEnd(); ++it)
                 m_document.setTextureSlot(QStringLiteral("UV0"), it.key(), Pbr::TextureSlotState::fromJson(it.value().toObject()));
             const QJsonObject settings = regenJson.value(QStringLiteral("settings")).toObject();

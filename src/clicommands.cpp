@@ -78,16 +78,20 @@ QString effectiveTextureRoot(const Options& options)
     return root;
 }
 
-QStringList collectMaterialFiles(const QStringList& targets, QStringList* missing = nullptr)
+QStringList collectMaterialFiles(const QStringList& targets, QStringList* missing = nullptr, bool includeSource = false)
 {
     QStringList files;
+    const QStringList filters = includeSource
+        ? QStringList{QStringLiteral("*.pbrm"), QStringLiteral("*.pbrmsrc")}
+        : QStringList{QStringLiteral("*.pbrm")};
     for (const QString& target : targets) {
         const QFileInfo info(target);
         if (info.isDir()) {
-            QDirIterator it(info.absoluteFilePath(), {QStringLiteral("*.pbrm"), QStringLiteral("*.pbrmsrc")}, QDir::Files, QDirIterator::Subdirectories);
+            QDirIterator it(info.absoluteFilePath(), filters, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext()) files.append(it.next());
         } else if (info.isFile()) {
-            files.append(info.absoluteFilePath());
+            if (includeSource || !info.fileName().endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive))
+                files.append(info.absoluteFilePath());
         } else if (missing) {
             missing->append(target);
         }
@@ -144,7 +148,7 @@ int runValidate(const QStringList& args)
     const Options options = parseOptions(args, {QStringLiteral("--texture-root")});
     const QString textureRoot = effectiveTextureRoot(options);
     QStringList missing;
-    const QStringList files = collectMaterialFiles(options.paths, &missing);
+    const QStringList files = collectMaterialFiles(options.paths, &missing, true);
     QVector<Finding> findings;
     for (const QString& target : missing) findings.append({target, true, QStringLiteral("path does not exist")});
     if (files.isEmpty() && missing.isEmpty()) {
@@ -724,7 +728,7 @@ int runExportDefinitions(const QStringList& args)
 int runExportJson(const QStringList& args)
 {
     const Options options = parseOptions(args, {});
-    const QStringList files = collectMaterialFiles(options.paths);
+    const QStringList files = collectMaterialFiles(options.paths, nullptr, true);
     if (files.isEmpty()) { out() << "no .pbrm files found\n" << Qt::flush; return 1; }
     QVector<Finding> findings;
     for (const QString& file : files) {
