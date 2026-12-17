@@ -73,6 +73,7 @@ QMenu[barMenu="true"] {
 QMenu::item {
     padding: 5px 30px 5px 12px;
     border-radius: 4px;
+    margin: 1px 0px;
 }
 QMenu::right-arrow {
     right: 8px;
@@ -569,8 +570,12 @@ QComboBox QAbstractItemView::item {
     padding: 4px 8px 4px 3px;
     min-height: 20px;
     border-radius: 4px;
+    margin: 1px 0px;
 }
-QComboBox QAbstractItemView::item:hover,
+QComboBox QAbstractItemView::item:hover:!selected {
+    background: #32353b;
+    color: #e6e8eb;
+}
 QComboBox QAbstractItemView::item:selected {
     background: #334d80;
     color: #ffffff;
