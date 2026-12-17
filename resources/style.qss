@@ -77,7 +77,7 @@ QMenu::item {
 QMenu::right-arrow {
     right: 8px;
 }
-QMenu::item:selected { background: #3d6f9f; }
+QMenu::item:selected { background: #334d80; }
 QMenu::item:disabled { color: #6f7580; background: transparent; }
 QMenu::separator { height: 1px; background: #3a3d45; margin: 4px 6px; }
 QToolButton#CustomRemoveButton {
@@ -147,7 +147,7 @@ QLineEdit, QDoubleSpinBox, QSpinBox {
     min-height: 24px;
     max-height: 24px;
     padding: 0px 6px;
-    selection-background-color: #3d78ae;
+    selection-background-color: #334d80;
 }
 QLineEdit:hover, QDoubleSpinBox:hover, QSpinBox:hover {
     background: #43474e;
@@ -160,7 +160,7 @@ QPlainTextEdit, QTextEdit {
     border: 1px solid #444850;
     border-radius: 3px;
     padding: 6px;
-    selection-background-color: #3d78ae;
+    selection-background-color: #334d80;
     selection-color: #ffffff;
 }
 QPlainTextEdit:focus, QTextEdit:focus { border-color: #5d92c5; }
@@ -185,7 +185,7 @@ QComboBox {
     max-height: 24px;
     padding: 0px 24px 0px 10px;
     color: #e6e8eb;
-    selection-background-color: #3d78ae;
+    selection-background-color: #334d80;
     outline: none;
 }
 QComboBox:hover {
@@ -295,7 +295,7 @@ QTreeView, QTreeWidget {
 }
 QTreeView::item { min-height: 22px; }
 QTreeView::branch { background: transparent; }
-QTreeView::item:hover:!selected { background: #1e3b56; }
+QTreeView::item:hover:!selected { background: #1d314d; }
 QTreeView::item:selected, QTreeView::branch:selected { background: #334d80; color: #ffffff; }
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
@@ -555,7 +555,7 @@ QComboBox QAbstractItemView {
     border-top-right-radius: 0px;
     border-bottom-left-radius: 6px;
     border-bottom-right-radius: 6px;
-    selection-background-color: #3d6f9f;
+    selection-background-color: #334d80;
     selection-color: #ffffff;
     outline: 0;
     padding: 4px;
@@ -575,7 +575,7 @@ QComboBox QAbstractItemView::item {
 }
 QComboBox QAbstractItemView::item:hover,
 QComboBox QAbstractItemView::item:selected {
-    background: #3d6f9f;
+    background: #334d80;
     color: #ffffff;
 }
 QComboBox QAbstractItemView::item:disabled {
