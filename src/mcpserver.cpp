@@ -376,19 +376,37 @@ QJsonObject dispatchTool(const QString& name, const QJsonObject& args)
             doc.setThinWalled(args.value(QStringLiteral("geometry_thin_walled")).toBool(false));
         QDir().mkpath(QFileInfo(path).absolutePath());
         QString error;
-        if (!doc.save(path, &error)) return toolError(error);
+        if (path.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive)) {
+            TexturePacker::SourceCompileTarget srcTarget;
+            if (!TexturePacker::saveSourceFile(path, doc, srcTarget, &error)) return toolError(error);
+        } else {
+            if (!doc.save(path, &error)) return toolError(error);
+        }
         return toolOk(QJsonObject{{QStringLiteral("saved"), path}, {QStringLiteral("document"), doc.toJson()}});
     }
+    auto isCompiledV7Envelope = [](const QString& path) -> bool {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        const QByteArray hdr = f.read(8);
+        if (hdr.size() < 8 || hdr.left(4) != "PBRM") return false;
+        quint32 ver = 0;
+        std::memcpy(&ver, hdr.constData() + 4, 4);
+        return ver >= 7u;
+    };
     auto loadAnyMaterial = [](const QString& path, Pbr::MaterialDocument* doc, TexturePacker::SourceCompileTarget* srcTarget, bool* isSrc, QString* error) -> bool {
         *isSrc = path.endsWith(QStringLiteral(".pbrmsrc"), Qt::CaseInsensitive);
         return *isSrc
             ? TexturePacker::loadSourceFile(path, doc, srcTarget, error)
             : doc->load(path, error);
     };
-    auto saveAnyMaterial = [](const QString& path, const Pbr::MaterialDocument& doc, const TexturePacker::SourceCompileTarget& srcTarget, bool isSrc, QString* error) -> bool {
-        return isSrc
-            ? TexturePacker::saveSourceFile(path, doc, srcTarget, error)
-            : doc.save(path, error);
+    auto saveAnyMaterial = [isCompiledV7Envelope](const QString& path, const Pbr::MaterialDocument& doc, const TexturePacker::SourceCompileTarget& srcTarget, bool isSrc, QString* error) -> bool {
+        if (isSrc)
+            return TexturePacker::saveSourceFile(path, doc, srcTarget, error);
+        if (isCompiledV7Envelope(path)) {
+            if (error) *error = QStringLiteral("Refusing to overwrite compiled v7 .pbrm in place; edit the .pbrmsrc source and recompile instead.");
+            return false;
+        }
+        return doc.save(path, error);
     };
     if (name == QLatin1String("pbrm_set_slot_value")) {
         const QString path = args.value(QStringLiteral("path")).toString();

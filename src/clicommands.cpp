@@ -365,12 +365,18 @@ int runRepairPaths(const QStringList& args)
                 if (matches.size() == 1) {
                     chosen = matches.first();
                 } else if (matches.size() > 1) {
-                    // Narrow by matching trailing path segments if unique.
-                    const QString normOrig = QDir::fromNativeSeparators(state.path).toLower();
+                    // Narrow by matching trailing path segments at complete component boundaries if unique.
+                    auto hasComponentSuffix = [](const QString& full, const QString& suffix) {
+                        if (full == suffix) return true;
+                        if (full.size() > suffix.size() && full.endsWith(suffix))
+                            return full.at(full.size() - suffix.size() - 1) == QLatin1Char('/');
+                        return false;
+                    };
+                    const QString normOrig = QDir::cleanPath(QDir::fromNativeSeparators(state.path)).toLower();
                     QVector<const TextureImage::Resource*> suffixMatches;
                     for (const auto* r : matches) {
-                        const QString normCand = QDir::fromNativeSeparators(r->path).toLower();
-                        if (normCand.endsWith(normOrig) || normOrig.endsWith(normCand))
+                        const QString normCand = QDir::cleanPath(QDir::fromNativeSeparators(r->path)).toLower();
+                        if (hasComponentSuffix(normCand, normOrig) || hasComponentSuffix(normOrig, normCand))
                             suffixMatches.append(r);
                     }
                     if (suffixMatches.size() == 1) {
@@ -1089,10 +1095,7 @@ int runCompile(const QStringList& args)
         out() << "error: " << err << "\n" << Qt::flush;
         return 1;
     }
-    if (!TexturePacker::saveCompiledV7(destPbrm, doc, plan, &err)) {
-        out() << "error: " << err << "\n" << Qt::flush;
-        return 1;
-    }
+    Pbr::MaterialDocument compiledDoc = doc;
     {
         const QString hsSetting = doc.setting(QStringLiteral("Hotspots"), QStringLiteral("file"), QString()).toString().trimmed();
         if (!hsSetting.isEmpty()) {
@@ -1101,7 +1104,8 @@ int runCompile(const QStringList& args)
                 srcHs = fi.absoluteDir().filePath(hsSetting);
             if (QFileInfo::exists(srcHs)) {
                 const QFileInfo outPbrmFi(destPbrm);
-                const QString dstHs = outPbrmFi.absoluteDir().filePath(outPbrmFi.completeBaseName() + QStringLiteral(".hotspot"));
+                const QString dstHsName = outPbrmFi.completeBaseName() + QStringLiteral(".hotspot");
+                const QString dstHs = outPbrmFi.absoluteDir().filePath(dstHsName);
                 if (QFileInfo(srcHs).canonicalFilePath() != QFileInfo(dstHs).canonicalFilePath()) {
                     QFile inHs(srcHs);
                     QSaveFile outHs(dstHs);
@@ -1111,8 +1115,13 @@ int runCompile(const QStringList& args)
                         return 1;
                     }
                 }
+                compiledDoc.setSetting(QStringLiteral("Hotspots"), QStringLiteral("file"), dstHsName);
             }
         }
+    }
+    if (!TexturePacker::saveCompiledV7(destPbrm, compiledDoc, plan, &err)) {
+        out() << "error: " << err << "\n" << Qt::flush;
+        return 1;
     }
     if (isSrc) {
         target.outputPbrmPath = destPbrm;
@@ -1121,6 +1130,7 @@ int runCompile(const QStringList& args)
         target.lastCompiledFiles.clear();
         target.lastOutputHashes.clear();
         for (const auto& o : plan.outputs) {
+            if (o.linked) continue;
             target.lastCompiledFiles.append(o.fileName);
             target.lastOutputHashes.insert(o.fileName, o.contentHash);
         }

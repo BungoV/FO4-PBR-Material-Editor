@@ -341,6 +341,10 @@ QByteArray extract(const QString& archivePath, const QString& texturePath, QStri
     return index ? index->extract(texturePath, error) : QByteArray{};
 }
 
-void clearCache() { cache().clear(); }
+void clearCache()
+{
+    QMutexLocker lock(&cacheMutex());
+    cache().clear();
+}
 
 } // namespace TextureArchive

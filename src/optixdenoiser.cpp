@@ -24,7 +24,7 @@ using OptixDenoiser = void*;
 
 constexpr int kOptixAbi55 = 55;
 constexpr int kOptixDenoiserModelKindHdr = 0x2323;
-constexpr int kOptixPixelFormatFloat4 = 0x2194; // OPTIX_PIXEL_FORMAT_FLOAT4
+constexpr int kOptixPixelFormatFloat4 = 0x2204; // OPTIX_PIXEL_FORMAT_FLOAT4 (ABI 55)
 
 struct OptixDenoiserOptions55 {
     uint32_t guideAlbedo;
@@ -409,6 +409,7 @@ bool OptixDenoiserEngine::denoiseSharedBuffer(uint32_t width, uint32_t height,
             hDesc.type = kCuExtMemHandleTypeOpaqueWin32;
             hDesc.handle.win32.handle = win32MemHandle;
             hDesc.size = totalBytes;
+            hDesc.flags = 1; // CUDA_EXTERNAL_MEMORY_DEDICATED
             if (reinterpret_cast<FnCuImportExtMem>(m_cuImportExternalMemory)(&m_extMem, &hDesc) == 0 && m_extMem) {
                 CuExternalMemoryBufferDesc bDesc{};
                 bDesc.offset = 0;

@@ -157,8 +157,6 @@ QImage decodeDds(const QByteArray& data, QString* error)
         else if (dxgi == 98 || dxgi == 99) fourCc = QByteArrayLiteral("BC7 ");
     }
 
-    QImage image(width, height, QImage::Format_RGBA8888);
-    image.fill(Qt::transparent);
     const int blocksX = (width + 3) / 4;
     const int blocksY = (height + 3) / 4;
     int blockBytes = 0;
@@ -166,18 +164,24 @@ QImage decodeDds(const QByteArray& data, QString* error)
     else if (fourCc == QByteArrayLiteral("DXT3") || fourCc == QByteArrayLiteral("DXT5") || fourCc == QByteArrayLiteral("ATI2") || fourCc == QByteArrayLiteral("BC5U") || fourCc == QByteArrayLiteral("BC5S") || fourCc == QByteArrayLiteral("BC7 ")) blockBytes = 16;
 
     if (blockBytes) {
-        if (offset + blocksX * blocksY * blockBytes > data.size()) {
+        if (qint64(offset) + qint64(blocksX) * qint64(blocksY) * qint64(blockBytes) > qint64(data.size())) {
             if (error) *error = QStringLiteral("Truncated DDS image data.");
             return {};
         }
-        // Detach QImage buffer once before worker threads write disjoint 4-row strips.
-        (void)image.bits();
+        QImage image(width, height, QImage::Format_RGBA8888);
+        if (image.isNull()) {
+            if (error) *error = QStringLiteral("Out of memory allocating DDS image.");
+            return {};
+        }
+        image.fill(Qt::transparent);
+        uchar* imgBits = image.bits();
+        const qsizetype imgStride = image.bytesPerLine();
         const uchar* rawBase = reinterpret_cast<const uchar*>(data.constData() + offset);
         std::atomic<bool> failed{false};
         const auto decodeRows = [&](int yStart, int yEnd) {
             for (int by = yStart; by < yEnd && !failed.load(std::memory_order_relaxed); ++by) {
                 for (int bx = 0; bx < blocksX; ++bx) {
-                    const uchar* block = rawBase + (by * blocksX + bx) * blockBytes;
+                    const uchar* block = rawBase + (qint64(by) * blocksX + bx) * blockBytes;
                     QColor pixels[16];
                     if (fourCc == QByteArrayLiteral("DXT1")) {
                         decodeColorBlock(block, pixels, true);
@@ -220,7 +224,20 @@ QImage decodeDds(const QByteArray& data, QString* error)
                         for (int i = 0; i < 16; ++i)
                             pixels[i] = QColor(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]);
                     }
-                    writeBlock(image, bx, by, pixels);
+                    for (int py = 0; py < 4; ++py) {
+                        const int y = by * 4 + py;
+                        if (y >= height) break;
+                        uchar* row = imgBits + qsizetype(y) * imgStride;
+                        for (int px = 0; px < 4; ++px) {
+                            const int x = bx * 4 + px;
+                            if (x >= width) break;
+                            const QColor& c = pixels[py * 4 + px];
+                            row[x * 4 + 0] = uchar(c.red());
+                            row[x * 4 + 1] = uchar(c.green());
+                            row[x * 4 + 2] = uchar(c.blue());
+                            row[x * 4 + 3] = uchar(c.alpha());
+                        }
+                    }
                 }
             }
         };
@@ -244,6 +261,13 @@ QImage decodeDds(const QByteArray& data, QString* error)
         }
         return image;
     }
+
+    QImage image(width, height, QImage::Format_RGBA8888);
+    if (image.isNull()) {
+        if (error) *error = QStringLiteral("Out of memory allocating DDS image.");
+        return {};
+    }
+    image.fill(Qt::transparent);
 
     // DX10 uncompressed: RGBA8 / BGRA8 / BGRX8 (UNORM and sRGB) and R8 (as grey).
     if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 88 || dxgi == 91 || dxgi == 61) {

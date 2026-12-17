@@ -398,7 +398,8 @@ PreviewMesh loadStaticFbx(const QString& path, QString* error)
                     ? ufbx_get_vertex_vec2(&mesh->uv_sets.data[1].vertex_uv, index) : uv0;
                 const ufbx_vec4 color = mesh->vertex_color.exists ? ufbx_get_vertex_vec4(&mesh->vertex_color, index) : ufbx_vec4{1,1,1,1};
                 const ufbx_vec3 wp = ufbx_transform_position(&node->geometry_to_world, p);
-                const ufbx_vec3 wn = ufbx_transform_direction(&node->geometry_to_world, n);
+                const ufbx_matrix normalMat = ufbx_matrix_for_normals(&node->geometry_to_world);
+                const ufbx_vec3 wn = ufbx_transform_direction(&normalMat, n);
                 PreviewVertex v;
                 v.position = QVector3D(float(wp.x), float(wp.y), float(wp.z));
                 v.normal = QVector3D(float(wn.x), float(wn.y), float(wn.z)).normalized();
@@ -443,14 +444,22 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
         if(error)*error=QStringLiteral("Static preview currently supports Fallout 4 little-endian NIFs (20.2.0.7, BS 130+).");
         return result;
     }
-    reader.shortString();reader.shortString();reader.shortString();if(bsVersion>=130)reader.shortString();
-    const quint16 typeCount=reader.u16();QVector<QString> types;types.reserve(typeCount);
-    for(int i=0;i<typeCount;++i)types.push_back(reader.sized());
-    QVector<quint16> typeIndices;typeIndices.reserve(int(blockCount));for(quint32 i=0;i<blockCount;++i)typeIndices.push_back(reader.u16());
-    QVector<quint32> blockSizes;blockSizes.reserve(int(blockCount));for(quint32 i=0;i<blockCount;++i)blockSizes.push_back(reader.u32());
-    const quint32 stringCount=reader.u32();reader.u32();QVector<QString> strings;strings.reserve(int(stringCount));for(quint32 i=0;i<stringCount;++i)strings.push_back(reader.sized());
-    const quint32 groupCount=reader.u32();for(quint32 i=0;i<groupCount;++i)reader.u32();
     if(!reader.valid||blockCount>100000u){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF block table.");return {};}
+    reader.shortString();reader.shortString();reader.shortString();if(bsVersion>=130)reader.shortString();
+    const quint16 typeCount=reader.u16();
+    if(!reader.valid||qsizetype(typeCount)*4>data.size()-reader.offset){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF type table.");return {};}
+    QVector<QString> types;types.reserve(typeCount);
+    for(int i=0;i<typeCount&&reader.valid;++i)types.push_back(reader.sized());
+    if(!reader.valid||qsizetype(blockCount)*6>data.size()-reader.offset){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF block table.");return {};}
+    QVector<quint16> typeIndices;typeIndices.reserve(int(blockCount));for(quint32 i=0;i<blockCount&&reader.valid;++i)typeIndices.push_back(reader.u16());
+    QVector<quint32> blockSizes;blockSizes.reserve(int(blockCount));for(quint32 i=0;i<blockCount&&reader.valid;++i)blockSizes.push_back(reader.u32());
+    const quint32 stringCount=reader.u32();reader.u32();
+    if(!reader.valid||stringCount>500000u||qsizetype(stringCount)*4>data.size()-reader.offset){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF string table.");return {};}
+    QVector<QString> strings;strings.reserve(int(stringCount));for(quint32 i=0;i<stringCount&&reader.valid;++i)strings.push_back(reader.sized());
+    const quint32 groupCount=reader.u32();
+    if(!reader.valid||groupCount>100000u||qsizetype(groupCount)*4>data.size()-reader.offset){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF group table.");return {};}
+    for(quint32 i=0;i<groupCount&&reader.valid;++i)reader.u32();
+    if(!reader.valid){if(error)*error=QStringLiteral("Invalid or truncated Fallout 4 NIF block table.");return {};}
     QVector<qsizetype> blockOffsets;blockOffsets.reserve(int(blockCount));qsizetype blockOffset=reader.offset;
     for(quint32 i=0;i<blockCount;++i){blockOffsets.push_back(blockOffset);blockOffset+=blockSizes[int(i)];if(blockOffset>data.size()){if(error)*error=QStringLiteral("Truncated Fallout 4 NIF block data.");return {};}}
 
@@ -502,8 +511,12 @@ PreviewMesh loadStaticNif(const QString& path, QString* error)
         const QString type=types[typeIndex];
         if(type!=QStringLiteral("BSTriShape")&&type!=QStringLiteral("BSSubIndexTriShape")&&type!=QStringLiteral("BSMeshLODTriShape"))continue;
         NifReader shape{data,blockOffsets[int(block)]};
-        const quint32 nameIndex=shape.u32();const quint32 extraCount=shape.u32();for(quint32 i=0;i<extraCount;++i)shape.u32();shape.u32();shape.u32();
-        const QVector3D translation(shape.f32(),shape.f32(),shape.f32());float rotation[9];for(float& value:rotation)value=shape.f32();const float scale=shape.f32();
+        const qsizetype blockEnd=blockOffsets[int(block)]+blockSizes[int(block)];
+        const quint32 nameIndex=shape.u32();const quint32 extraCount=shape.u32();
+        if(!shape.valid||extraCount>4096u||qsizetype(extraCount)*4>blockEnd-shape.offset)continue;
+        for(quint32 i=0;i<extraCount;++i)shape.u32();shape.u32();shape.u32();
+        const float tx=shape.f32(),ty=shape.f32(),tz=shape.f32();
+        const QVector3D translation(tx,ty,tz);float rotation[9];for(float& value:rotation)value=shape.f32();const float scale=shape.f32();
         shape.u32();for(int i=0;i<4;++i)shape.f32();shape.u32();const quint32 shaderRef=shape.u32();const quint32 alphaRef=shape.u32();
         const quint64 descriptor=shape.u64();const quint32 triangleCount=shape.u32();const quint16 vertexCount=shape.u16();const quint32 dataSize=shape.u32();
         const quint64 flags=descriptor>>44u;const int stride=int(descriptor&0xfull)*4;
@@ -862,17 +875,23 @@ PreviewMesh loadStaticGltf(const QString& path, QString* error)
                         if (iType == 5121) return quint8(p[0]);
                         return quint32(posCount);
                     };
+                    const bool flipWinding = (xform.determinant() < 0.0f);
                     for (int k = 0; k + 2 < iCount; k += 3) {
                         const quint32 i0 = readIdx(k), i1 = readIdx(k + 1), i2 = readIdx(k + 2);
                         if (i0 < quint32(posCount) && i1 < quint32(posCount) && i2 < quint32(posCount)) {
                             result.indices.push_back(baseVert + i0);
-                            result.indices.push_back(baseVert + i1);
-                            result.indices.push_back(baseVert + i2);
+                            result.indices.push_back(baseVert + (flipWinding ? i2 : i1));
+                            result.indices.push_back(baseVert + (flipWinding ? i1 : i2));
                         }
                     }
                 }
             } else {
-                for (int k = 0; k < posCount; ++k) result.indices.push_back(baseVert + quint32(k));
+                const bool flipWinding = (xform.determinant() < 0.0f);
+                for (int k = 0; k + 2 < posCount; k += 3) {
+                    result.indices.push_back(baseVert + quint32(k));
+                    result.indices.push_back(baseVert + quint32(flipWinding ? (k + 2) : (k + 1)));
+                    result.indices.push_back(baseVert + quint32(flipWinding ? (k + 1) : (k + 2)));
+                }
             }
             sm.indexCount = result.indices.size() - sm.firstIndex;
             if (sm.indexCount >= 3) result.submeshes.push_back(sm);
@@ -880,11 +899,30 @@ PreviewMesh loadStaticGltf(const QString& path, QString* error)
     };
 
     bool anyNodeMesh = false;
-    for (int i = 0; i < nodes.size(); ++i) {
-        const QJsonObject n = nodes[i].toObject();
-        if (n.contains(QStringLiteral("mesh"))) {
-            anyNodeMesh = true;
-            appendMesh(n.value(QStringLiteral("mesh")).toInt(-1), n.value(QStringLiteral("name")).toString(), worldMatrix(i));
+    const QJsonArray scenes = root.value(QStringLiteral("scenes")).toArray();
+    const int defaultScene = root.value(QStringLiteral("scene")).toInt(0);
+    if (!scenes.isEmpty() && defaultScene >= 0 && defaultScene < scenes.size()) {
+        QSet<int> visited;
+        std::function<void(int)> visitNode = [&](int idx) {
+            if (idx < 0 || idx >= nodes.size() || visited.contains(idx)) return;
+            visited.insert(idx);
+            const QJsonObject n = nodes[idx].toObject();
+            if (n.contains(QStringLiteral("mesh"))) {
+                anyNodeMesh = true;
+                appendMesh(n.value(QStringLiteral("mesh")).toInt(-1), n.value(QStringLiteral("name")).toString(), worldMatrix(idx));
+            }
+            for (const QJsonValue& cv : n.value(QStringLiteral("children")).toArray())
+                visitNode(cv.toInt(-1));
+        };
+        for (const QJsonValue& rv : scenes[defaultScene].toObject().value(QStringLiteral("nodes")).toArray())
+            visitNode(rv.toInt(-1));
+    } else {
+        for (int i = 0; i < nodes.size(); ++i) {
+            const QJsonObject n = nodes[i].toObject();
+            if (n.contains(QStringLiteral("mesh"))) {
+                anyNodeMesh = true;
+                appendMesh(n.value(QStringLiteral("mesh")).toInt(-1), n.value(QStringLiteral("name")).toString(), worldMatrix(i));
+            }
         }
     }
     if (!anyNodeMesh) {

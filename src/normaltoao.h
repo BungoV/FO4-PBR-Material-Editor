@@ -982,11 +982,11 @@ inline QImage invertImage(const QImage& img, bool isColor)
 inline QImage flipGreenChannel(const QImage& img)
 {
     if (img.isNull()) return {};
-    QImage out = img.convertToFormat(QImage::Format_RGB888);
+    QImage out = img.convertToFormat(QImage::Format_RGBA8888);
     for (int y = 0; y < out.height(); ++y) {
         uchar* r = out.scanLine(y);
         for (int x = 0; x < out.width(); ++x)
-            r[x * 3 + 1] = uchar(255 - r[x * 3 + 1]);
+            r[x * 4 + 1] = uchar(255 - r[x * 4 + 1]);
     }
     return out;
 }
