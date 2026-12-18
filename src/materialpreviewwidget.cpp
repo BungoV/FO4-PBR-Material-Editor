@@ -30,6 +30,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QSet>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -46,6 +47,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSettings>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -2360,7 +2362,91 @@ void PbrPreviewGL::setNodeOutputImage(const QImage& image)
     update();
 }
 
-void PbrPreviewGL::setDebugSplit(float fraction) { m_debugSplit = std::clamp(fraction, 0.0f, 0.98f); update(); }
+namespace {
+class PbrmSplitPillOverlay final : public QWidget {
+public:
+    QString text;
+    bool dragging = false;
+    explicit PbrmSplitPillOverlay(QWidget* owner)
+        : QWidget(owner, Qt::Tool | Qt::FramelessWindowHint)
+    {
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAutoFillBackground(false);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        p.setBrush(QColor(32, 34, 38, 230));
+        p.setPen(QPen(dragging ? QColor(77, 140, 255, 255) : QColor(99, 105, 118, 235), 1.0));
+        p.drawRoundedRect(r, 6.0, 6.0);
+        QFont pf = font();
+        pf.setPointSizeF(8.5);
+        pf.setBold(true);
+        p.setFont(pf);
+        p.setPen(QColor(235, 238, 244));
+        p.drawText(r, Qt::AlignCenter, text);
+    }
+};
+} // namespace
+
+void PbrPreviewGL::setDebugSplit(float fraction)
+{
+    m_debugSplit = std::clamp(fraction, 0.0f, 0.98f);
+    if (m_debugSplit <= 0.001f) {
+        m_splitDrag = false;
+        updateSplitPill(false, 0.0, 0.0, false);
+    }
+    update();
+}
+
+void PbrPreviewGL::setSplitLabels(const QString& leftLabel, const QString& rightLabel)
+{
+    m_splitLabelLeft = leftLabel;
+    m_splitLabelRight = rightLabel;
+}
+
+void PbrPreviewGL::updateSplitPill(bool show, qreal splitX, qreal mouseY, bool dragging)
+{
+    if (!show || !dragging || !isVisible() || m_debugSplit <= 0.001f) {
+        if (m_splitPill && m_splitPill->isVisible())
+            m_splitPill->hide();
+        return;
+    }
+    if (!m_splitPill) {
+        m_splitPill = new PbrmSplitPillOverlay(window());
+    }
+    auto* pill = static_cast<PbrmSplitPillOverlay*>(m_splitPill);
+    pill->text = QStringLiteral("%1  |  %2").arg(m_splitLabelLeft, m_splitLabelRight);
+    pill->dragging = dragging;
+
+    QFont pf = pill->font();
+    pf.setPointSizeF(8.5);
+    pf.setBold(true);
+    const QFontMetricsF fm(pf);
+    const int pw = int(std::ceil(fm.horizontalAdvance(pill->text) + 18.0));
+    const int ph = 22;
+    const int lx = int(std::lround(std::clamp(splitX - pw * 0.5, 6.0, std::max(6.0, qreal(width()) - pw - 6.0))));
+    const qreal wantY = (mouseY - ph - 12.0 >= 6.0) ? (mouseY - ph - 12.0) : (mouseY + 14.0);
+    const int ly = int(std::lround(std::clamp(wantY, 6.0, std::max(6.0, qreal(height()) - ph - 6.0))));
+    const QPoint gpos = mapToGlobal(QPoint(lx, ly));
+    pill->setGeometry(gpos.x(), gpos.y(), pw, ph);
+    if (!pill->isVisible())
+        pill->show();
+    pill->raise();
+    pill->update();
+}
+
+void PbrPreviewGL::hideEvent(QHideEvent* event)
+{
+    m_splitDrag = false;
+    updateSplitPill(false, 0.0, 0.0, false);
+    QWidget::hideEvent(event);
+}
 
 double PbrPreviewGL::splitScreenX(double fraction) const
 {
@@ -2382,7 +2468,7 @@ bool PbrPreviewGL::nearDebugSplit(const QPointF& point) const
     // Only grabbable while a split is actually shown, and only within a few
     // pixels of the line so it never steals an orbit drag.
     if (m_debugSplit <= 0.001f) return false;
-    return std::abs(point.x() - splitScreenX(m_debugSplit)) <= 5.0;
+    return std::abs(point.x() - splitScreenX(m_debugSplit)) <= 8.0;
 }
 
 void PbrPreviewGL::dragDebugSplit(const QPointF& point)
@@ -2825,6 +2911,7 @@ void MaterialPreviewWidget::buildViewportOverlay()
     class SplitOverlayButton final : public QToolButton {
     public:
         using QToolButton::QToolButton;
+        bool swapped = false;
     protected:
         void paintEvent(QPaintEvent*) override {
             QStylePainter p(this);
@@ -2839,9 +2926,10 @@ void MaterialPreviewWidget::buildViewportOverlay()
             const int cx = width() / 2;
 
             const QColor col = opt.palette.color(QPalette::ButtonText);
+            const bool isSwapped = property("swapped").toBool();
             p.setPen(col);
-            p.drawText(QRect(0, 0, cx - gap, height()), Qt::AlignVCenter | Qt::AlignRight, QLatin1String("A"));
-            p.drawText(QRect(cx + 1 + gap, 0, width() - (cx + 1 + gap), height()), Qt::AlignVCenter | Qt::AlignLeft, QLatin1String("B"));
+            p.drawText(QRect(0, 0, cx - gap, height()), Qt::AlignVCenter | Qt::AlignRight, isSwapped ? QLatin1String("B") : QLatin1String("A"));
+            p.drawText(QRect(cx + 1 + gap, 0, width() - (cx + 1 + gap), height()), Qt::AlignVCenter | Qt::AlignLeft, isSwapped ? QLatin1String("A") : QLatin1String("B"));
 
             const int baseY = (height() + fm.ascent() - fm.descent()) / 2;
             const int yTop = baseY + tightA.top();
@@ -2849,25 +2937,34 @@ void MaterialPreviewWidget::buildViewportOverlay()
             p.fillRect(cx, yTop - 1, 1, barH, col);
         }
     };
-    m_overlaySplit = new SplitOverlayButton(m_materialCanvas);
+    m_viewA = int(PbrPreviewGL::DebugView::Shaded);
+    m_viewB = int(PbrPreviewGL::DebugView::BaseColor);
+
+    auto* splitBtn = new SplitOverlayButton(m_materialCanvas);
+    m_overlaySplit = splitBtn;
+    m_overlaySplit->setObjectName(QStringLiteral("ViewportSplitButton"));
     m_overlaySplit->setCheckable(true);
     m_overlaySplit->setText(tr("A|B"));
-    m_overlaySplit->setToolTip(tr("Toggle A | B split-screen comparison (drag the vertical divider in the viewport to wipe between Left and Right views)."));
+    m_overlaySplit->setFixedSize(38, 26);
+    m_overlaySplit->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_overlaySplit->setToolTip(tr("Toggle A | B split-screen comparison (drag the vertical divider in the viewport; right-click to swap A and B)."));
     m_overlaySplit->setCursor(Qt::ArrowCursor);
+    connect(m_overlaySplit, &QToolButton::customContextMenuRequested, this, [this](const QPoint&) {
+        swapSplitViews();
+    });
     connect(m_overlaySplit, &QToolButton::toggled, this, [this](bool on) {
         if (!m_debugSplit) return;
         if (on) {
-            if (m_pathTrace && m_pathTrace->isChecked()) m_pathTrace->setChecked(false);
-            if (m_debug && m_debugLeft && m_debug->currentData().toInt() == m_debugLeft->currentData().toInt()) {
-                const int valIdx = m_debug->findData(int(PbrPreviewGL::DebugView::Validation));
-                if (valIdx >= 0) m_debug->setCurrentIndex(valIdx);
+            if (m_pathTrace && m_pathTrace->isChecked()) {
+                QSignalBlocker pb(m_pathTrace);
+                m_pathTrace->setChecked(false);
+                m_materialCanvas->setPathTraced(false);
             }
             if (m_debugSplit->value() < 1.0) m_debugSplit->setValue(50.0);
-            if (!m_converterMode) setSplitPickerVisible(true);
         } else {
             m_debugSplit->setValue(0.0);
-            if (!m_converterMode) setSplitPickerVisible(false);
         }
+        syncSplitViewsToCanvas();
         layoutViewportOverlay();
     });
     if (m_debugSplit) {
@@ -2877,47 +2974,163 @@ void MaterialPreviewWidget::buildViewportOverlay()
                 QSignalBlocker b(m_overlaySplit);
                 m_overlaySplit->setChecked(active);
             }
-            if (!m_converterMode && m_overlayChannelLeft && m_overlayChannelLeft->isVisible() != active)
-                setSplitPickerVisible(active);
+            syncSplitViewsToCanvas();
         });
     }
 
-    m_overlayDimension=new QToolButton(m_materialCanvas);
+    m_overlayDimension = new QToolButton(m_materialCanvas);
     m_overlayDimension->setCheckable(true);
     m_overlayDimension->setText(tr("3D"));
+    m_overlayDimension->setFixedSize(38, 26);
     m_overlayDimension->setToolTip(tr("Switch between the 3D mesh and a flat 2D view of the material."));
     m_overlayDimension->setCursor(Qt::ArrowCursor);
-    connect(m_overlayDimension,&QToolButton::toggled,this,[this](bool flat){
-        m_overlayDimension->setText(flat?tr("2D"):tr("3D"));
+    connect(m_overlayDimension, &QToolButton::toggled, this, [this](bool flat) {
+        m_overlayDimension->setText(flat ? tr("2D") : tr("3D"));
         if (m_overlayTile) m_overlayTile->setVisible(flat);
-        if (m_flatView && m_flatView->isChecked()!=flat) m_flatView->setChecked(flat);
+        if (m_flatView && m_flatView->isChecked() != flat) m_flatView->setChecked(flat);
         layoutViewportOverlay();
     });
-    // Changing it from the Display page has to move the button too.
-    if (m_flatView) connect(m_flatView,&QCheckBox::toggled,this,[this](bool on){
-        if (m_overlayDimension && m_overlayDimension->isChecked()!=on) {
+    if (m_flatView) connect(m_flatView, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_overlayDimension && m_overlayDimension->isChecked() != on) {
             QSignalBlocker blocker(m_overlayDimension);
             m_overlayDimension->setChecked(on);
-            m_overlayDimension->setText(on?tr("2D"):tr("3D"));
+            m_overlayDimension->setText(on ? tr("2D") : tr("3D"));
         }
         if (m_overlayTile) m_overlayTile->setVisible(on);
         layoutViewportOverlay();
     });
 
-    // One picker per half of the split. The left one only appears while a node
-    // is selected, since that is the only time there are two surfaces to
-    // compare; the converter drives its visibility.
-    m_overlayChannelLeft=new QComboBox(m_materialCanvas);
+    // Converter-only left picker (hidden in normal editor mode; searchable A|B picker handles both sides)
+    m_overlayChannelLeft = new QComboBox(m_materialCanvas);
     m_overlayChannelLeft->setCursor(Qt::ArrowCursor);
-    m_overlayChannelLeft->setToolTip(tr("What the LEFT half shows — the node you have selected."));
+    m_overlayChannelLeft->setToolTip(tr("What the LEFT half shows - the node you have selected."));
     fillViewPicker(m_overlayChannelLeft);
     m_overlayChannelLeft->hide();
 
-    m_overlayChannel=new QComboBox(m_materialCanvas);
-    m_overlayChannel->setCursor(Qt::ArrowCursor);
-    m_overlayChannel->setToolTip(tr("What the RIGHT half shows — the comparison. "
-                                    "The shaded material, or one channel on its own."));
-    fillViewPicker(m_overlayChannel);
+    class ViewModeButton final : public QPushButton {
+    public:
+        using QPushButton::QPushButton;
+    protected:
+        void paintEvent(QPaintEvent*) override {
+            QPainter p(this);
+            QStyleOptionButton opt;
+            initStyleOption(&opt);
+            const QString savedText = opt.text;
+            opt.text.clear();
+            style()->drawControl(QStyle::CE_PushButton, &opt, &p, this);
+            const QRect textRect = rect().adjusted(7, 0, -25, 0);
+            p.setPen(isEnabled() ? QColor(0xe6, 0xe8, 0xeb) : QColor(0x77, 0x7c, 0x84));
+            const QString elided = fontMetrics().elidedText(savedText, Qt::ElideRight, std::max(0, textRect.width()));
+            p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+            static const QPixmap kChev(QStringLiteral(":/chevron_down.xpm"));
+            if (!kChev.isNull()) {
+                const int cx = width() - 17;
+                const int cy = (height() - kChev.height()) / 2;
+                p.drawPixmap(cx, cy, kChev);
+            }
+        }
+    };
+
+    m_overlayViewBtn = new ViewModeButton(m_materialCanvas);
+    m_overlayViewBtn->setObjectName(QStringLiteral("ViewportViewModeButton"));
+    m_overlayViewBtn->setCursor(Qt::ArrowCursor);
+    m_overlayViewBtn->setFixedHeight(26);
+    m_overlayViewBtn->setToolTip(tr("Select Primary (A) view or mark Secondary (B) view for A|B split comparison"));
+    m_overlayViewBtn->setStyleSheet(QStringLiteral(
+        "QPushButton#ViewportViewModeButton { background: #232529; color: #e6e8eb; "
+        "border: 1px solid #3c3f45; border-radius: 3px; min-height: 24px; max-height: 24px; "
+        "padding: 0px 24px 0px 6px; text-align: left; outline: none; } "
+        "QPushButton#ViewportViewModeButton:hover { background: #2e3239; border-color: #707887; } "
+        "QPushButton#ViewportViewModeButton[menuOpen=\"down\"] { background: #26282d; border: 1px solid #444850; "
+        "border-bottom-color: #26282d; border-top-left-radius: 3px; border-top-right-radius: 3px; "
+        "border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; color: #f2f3f5; } "
+        "QPushButton#ViewportViewModeButton[menuOpen=\"up\"] { background: #26282d; border: 1px solid #444850; "
+        "border-top-color: #26282d; border-top-left-radius: 0px; border-top-right-radius: 0px; "
+        "border-bottom-left-radius: 3px; border-bottom-right-radius: 3px; color: #f2f3f5; }"));
+
+    m_overlayViewPopup = new QFrame(m_overlayViewBtn, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    m_overlayViewPopup->setObjectName(QStringLiteral("ViewportViewModePopup"));
+    auto* vmPopLay = new QVBoxLayout(m_overlayViewPopup);
+    vmPopLay->setContentsMargins(3, 3, 3, 3);
+    vmPopLay->setSpacing(3);
+
+    m_overlayViewSearch = new QLineEdit(m_overlayViewPopup);
+    m_overlayViewSearch->setPlaceholderText(tr("Search views & channels..."));
+    m_overlayViewSearch->setClearButtonEnabled(true);
+    m_overlayViewSearch->setStyleSheet(QStringLiteral(
+        "QLineEdit { background: #1c1e22; border: 1px solid #3c3f45; border-radius: 3px; "
+        "color: #e6e8eb; padding: 3px 6px; margin: 0px; min-height: 20px; max-height: 22px; } "
+        "QLineEdit:focus { border-color: #528bff; }"));
+    vmPopLay->addWidget(m_overlayViewSearch);
+
+    m_overlayViewList = new QListWidget(m_overlayViewPopup);
+    m_overlayViewList->setFrameShape(QFrame::NoFrame);
+    m_overlayViewList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_overlayViewList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_overlayViewList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_overlayViewList->setFocusPolicy(Qt::NoFocus);
+    m_overlayViewList->setFixedHeight(340);
+    m_overlayViewList->setStyleSheet(QStringLiteral(
+        "QListWidget { background: transparent; border: none; outline: 0; padding: 0px; }"
+        "QListWidget::item { background: transparent; border: none; padding: 0px; margin: 0px; }"
+        "QScrollBar:vertical { width: 12px; background: transparent; border: none; margin: 0px 0px 0px 3px; }"));
+    vmPopLay->addWidget(m_overlayViewList);
+
+    struct VmPopupHideWatch final : public QObject {
+        QPointer<QPushButton> btn;
+        explicit VmPopupHideWatch(QPushButton* b, QObject* parent) : QObject(parent), btn(b) {}
+        bool eventFilter(QObject* o, QEvent* e) override {
+            if (e->type() == QEvent::Hide && btn) {
+                btn->setProperty("menuOpen", QString());
+                btn->style()->unpolish(btn);
+                btn->style()->polish(btn);
+                btn->update();
+            }
+            return QObject::eventFilter(o, e);
+        }
+    };
+    m_overlayViewPopup->installEventFilter(new VmPopupHideWatch(m_overlayViewBtn, m_overlayViewPopup));
+
+    connect(m_overlayViewBtn, &QPushButton::clicked, this, [this] {
+        if (!m_overlayViewPopup || !m_overlayViewBtn) return;
+        if (m_overlayViewPopup->isVisible()) {
+            m_overlayViewPopup->hide();
+            return;
+        }
+        m_overlayViewPopup->setFixedWidth(m_overlayViewBtn->width());
+        if (m_overlayViewSearch) {
+            QSignalBlocker b(m_overlayViewSearch);
+            m_overlayViewSearch->clear();
+        }
+        rebuildOverlayViewList();
+        m_overlayViewPopup->adjustSize();
+        const int popH = m_overlayViewPopup->sizeHint().height();
+        const QPoint below = m_overlayViewBtn->mapToGlobal(QPoint(0, m_overlayViewBtn->height() - 1));
+        QScreen* scr = m_overlayViewBtn->screen();
+        const bool openBelow = !scr || (below.y() + popH <= scr->availableGeometry().bottom() - 4);
+        m_overlayViewBtn->setProperty("menuOpen", openBelow ? QStringLiteral("down") : QStringLiteral("up"));
+        m_overlayViewBtn->style()->unpolish(m_overlayViewBtn);
+        m_overlayViewBtn->style()->polish(m_overlayViewBtn);
+        m_overlayViewBtn->update();
+        if (openBelow) {
+            m_overlayViewPopup->setStyleSheet(QStringLiteral(
+                "QFrame#ViewportViewModePopup { background: #26282d; border: 1px solid #444850; border-top: none; "
+                "border-top-left-radius: 0px; border-top-right-radius: 0px; "
+                "border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }"));
+            m_overlayViewPopup->move(below);
+        } else {
+            m_overlayViewPopup->setStyleSheet(QStringLiteral(
+                "QFrame#ViewportViewModePopup { background: #26282d; border: 1px solid #444850; border-bottom: none; "
+                "border-top-left-radius: 6px; border-top-right-radius: 6px; "
+                "border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; }"));
+            m_overlayViewPopup->move(m_overlayViewBtn->mapToGlobal(QPoint(0, -popH + 1)));
+        }
+        m_overlayViewPopup->show();
+        if (m_overlayViewSearch) m_overlayViewSearch->setFocus();
+    });
+    connect(m_overlayViewSearch, &QLineEdit::textChanged, this, [this](const QString&) {
+        rebuildOverlayViewList();
+    });
 
     // Single PBR / Legacy toggle button in the 3D viewport (top-left):
     // switches all submeshes between PBR (.pbrmsrc / .pbrm) and Legacy FO4 (.bgsm / .bgem).
@@ -2931,109 +3144,369 @@ void MaterialPreviewWidget::buildViewportOverlay()
     });
     m_overlayMaterialMode->hide();
 
-    connect(m_overlayChannelLeft,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-        const QVariant mode=m_overlayChannelLeft->itemData(index);
+    connect(m_overlayChannelLeft, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        const QVariant mode = m_overlayChannelLeft->itemData(index);
         if (!mode.isValid()) return;
-        // Outside Views mode the value belongs to the selected node — a channel
-        // mask or a map's port id — so it goes to the converter, not m_debugLeft.
-        if (m_splitPickerMode==SplitPicker::Channels) { emit splitChannelsChanged(mode.toInt()); return; }
-        if (m_splitPickerMode==SplitPicker::Maps) { emit splitMapChanged(mode.toString()); return; }
+        if (m_splitPickerMode == SplitPicker::Channels) { emit splitChannelsChanged(mode.toInt()); return; }
+        if (m_splitPickerMode == SplitPicker::Maps) { emit splitMapChanged(mode.toString()); return; }
         if (!m_debugLeft) return;
-        const int target=m_debugLeft->findData(mode.toInt());
-        if (target>=0 && m_debugLeft->currentIndex()!=target) m_debugLeft->setCurrentIndex(target);
+        const int target = m_debugLeft->findData(mode.toInt());
+        if (target >= 0 && m_debugLeft->currentIndex() != target) m_debugLeft->setCurrentIndex(target);
     });
-    if (m_debugLeft) connect(m_debugLeft,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-        if (!m_overlayChannelLeft || !m_debugLeft || m_splitPickerMode!=SplitPicker::Views) return;
-        const int target=m_overlayChannelLeft->findData(m_debugLeft->itemData(index).toInt());
-        QSignalBlocker blocker(m_overlayChannelLeft);
-        if (target>=0) m_overlayChannelLeft->setCurrentIndex(target);
+    if (m_debugLeft) connect(m_debugLeft, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (m_overlayChannelLeft && m_splitPickerMode == SplitPicker::Views) {
+            const int target = m_overlayChannelLeft->findData(m_debugLeft->itemData(index).toInt());
+            QSignalBlocker blocker(m_overlayChannelLeft);
+            if (target >= 0) m_overlayChannelLeft->setCurrentIndex(target);
+        }
+    });
+    if (m_debug) connect(m_debug, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        const bool splitOn = m_debugSplit && m_debugSplit->value() > 0.5;
+        if (!splitOn && !(m_pathTrace && m_pathTrace->isChecked())) {
+            m_viewA = m_debug->itemData(index);
+            if (m_overlayViewBtn) m_overlayViewBtn->setText(viewModeLabel(m_viewA));
+            if (m_overlayViewPopup && m_overlayViewPopup->isVisible()) rebuildOverlayViewList();
+        }
     });
 
-    connect(m_overlayChannel,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-        const QVariant mode=m_overlayChannel->itemData(index);
-        if (!mode.isValid() || !m_debug) return;
-        if (mode.typeId() == QMetaType::QString && mode.toString() == QLatin1String("pathtraced")) {
-            const int shadedIdx = m_debug->findData(int(PbrPreviewGL::DebugView::Shaded));
-            if (shadedIdx >= 0 && m_debug->currentIndex() != shadedIdx) m_debug->setCurrentIndex(shadedIdx);
-            if (m_pathTrace && !m_pathTrace->isChecked()) m_pathTrace->setChecked(true);
-            else m_materialCanvas->setPathTraced(true);
-            return;
-        }
-        if (m_pathTrace && m_pathTrace->isChecked()) {
-            m_pathTrace->setChecked(false);
-        }
-        if (mode.typeId() == QMetaType::QString && mode.toString().startsWith(QLatin1String("slot:"))) {
-            previewSlotInput(mode.toString().mid(5));
-            return;
-        }
-        const int target=m_debug->findData(mode.toInt());
-        if (target>=0 && m_debug->currentIndex()!=target) m_debug->setCurrentIndex(target);
-        else m_materialCanvas->setDebugView(static_cast<PbrPreviewGL::DebugView>(mode.toInt()));
-    });
-    if (m_debug) connect(m_debug,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-        if (!m_overlayChannel || !m_debug) return;
-        const int target=m_overlayChannel->findData(m_debug->itemData(index).toInt());
-        QSignalBlocker blocker(m_overlayChannel);
-        // A mode with no overlay entry leaves the picker where it was rather
-        // than snapping to something that is not what the viewport shows.
-        if (target>=0) m_overlayChannel->setCurrentIndex(target);
-    });
-
+    m_overlayViewBtn->setText(viewModeLabel(m_viewA));
     m_materialCanvas->installEventFilter(this);
     layoutViewportOverlay();
 }
 
+QString MaterialPreviewWidget::viewModeLabel(const QVariant& view) const
+{
+    if (view.typeId() == QMetaType::QString) {
+        const QString s = view.toString();
+        if (s == QLatin1String("pathtraced")) return tr("Path Traced");
+        for (const auto& entry : m_customViewEntries) {
+            if (entry.second == view) return entry.first;
+        }
+        return s;
+    }
+    switch (static_cast<PbrPreviewGL::DebugView>(view.toInt())) {
+    case PbrPreviewGL::DebugView::Shaded:           return tr("Real-Time");
+    case PbrPreviewGL::DebugView::Validation:       return tr("PBR Validation (Albedo)");
+    case PbrPreviewGL::DebugView::NativeFo4:        return tr("Original (FO4)");
+    case PbrPreviewGL::DebugView::NativeFo76:       return tr("Original (FO76)");
+    case PbrPreviewGL::DebugView::BaseColor:        return tr("Base Color / Diffuse");
+    case PbrPreviewGL::DebugView::Metallic:         return tr("Base Metalness");
+    case PbrPreviewGL::DebugView::Roughness:        return tr("Specular Roughness");
+    case PbrPreviewGL::DebugView::F0:               return tr("Specular Weight");
+    case PbrPreviewGL::DebugView::Normals:          return tr("Geometry Normal");
+    case PbrPreviewGL::DebugView::AmbientOcclusion: return tr("Ambient Occlusion");
+    case PbrPreviewGL::DebugView::Opacity:          return tr("Geometry Opacity");
+    case PbrPreviewGL::DebugView::Emissive:         return tr("Emission Luminance");
+    case PbrPreviewGL::DebugView::EmissiveColor:    return tr("Emission Color");
+    case PbrPreviewGL::DebugView::EmissiveMask:     return tr("Emissive Mask");
+    case PbrPreviewGL::DebugView::TangentNormal:    return tr("Tangent-Space Normal");
+    case PbrPreviewGL::DebugView::Height:           return tr("Height / Parallax");
+    case PbrPreviewGL::DebugView::Curvature:        return tr("Curvature");
+    case PbrPreviewGL::DebugView::RoughnessMetallic:return tr("Roughness / Metallic");
+    case PbrPreviewGL::DebugView::Rmaos:            return tr("Packed RMAOS");
+    case PbrPreviewGL::DebugView::LayerCoverage:    return tr("Layer Coverage");
+    case PbrPreviewGL::DebugView::UvChecker:        return tr("UV Checker");
+    case PbrPreviewGL::DebugView::Wireframe:        return tr("Wireframe");
+    case PbrPreviewGL::DebugView::TangentBasis:     return tr("Tangent Basis");
+    case PbrPreviewGL::DebugView::SourceDiffuse:    return tr("Source Diffuse");
+    case PbrPreviewGL::DebugView::SourceSpec:       return tr("Source Specular");
+    case PbrPreviewGL::DebugView::SourceNormal:     return tr("Source Normal");
+    default:                                        return tr("Real-Time");
+    }
+}
+
+void MaterialPreviewWidget::syncSplitViewsToCanvas()
+{
+    if (!m_materialCanvas) return;
+    const bool splitOn = m_debugSplit && m_debugSplit->value() > 0.5;
+    auto toDebugView = [](const QVariant& v) -> PbrPreviewGL::DebugView {
+        if (v.typeId() == QMetaType::QString) {
+            if (v.toString() == QLatin1String("pathtraced")) return PbrPreviewGL::DebugView::Shaded;
+            return PbrPreviewGL::DebugView::NodeOutput;
+        }
+        return static_cast<PbrPreviewGL::DebugView>(v.toInt());
+    };
+    const QString lblA = viewModeLabel(m_viewA);
+    const QString lblB = viewModeLabel(m_viewB);
+    m_materialCanvas->setSplitLabels(lblA, lblB);
+    if (m_overlayViewBtn) m_overlayViewBtn->setText(lblA);
+
+    if (splitOn) {
+        if (m_pathTrace && m_pathTrace->isChecked()) {
+            QSignalBlocker pb(m_pathTrace);
+            m_pathTrace->setChecked(false);
+        }
+        m_materialCanvas->setPathTraced(false);
+        if (m_viewA.typeId() == QMetaType::QString && m_viewA.toString().startsWith(QLatin1String("slot:")))
+            previewSlotInput(m_viewA.toString().mid(5));
+        else if (m_viewB.typeId() == QMetaType::QString && m_viewB.toString().startsWith(QLatin1String("slot:")))
+            previewSlotInput(m_viewB.toString().mid(5));
+        const auto leftView = toDebugView(m_viewA);
+        const auto rightView = toDebugView(m_viewB);
+        if (m_debugLeft) {
+            QSignalBlocker lb(m_debugLeft);
+            const int li = m_debugLeft->findData(int(leftView));
+            if (li >= 0) m_debugLeft->setCurrentIndex(li);
+        }
+        if (m_debug) {
+            QSignalBlocker rb(m_debug);
+            const int ri = m_debug->findData(int(rightView));
+            if (ri >= 0) m_debug->setCurrentIndex(ri);
+        }
+        m_materialCanvas->setDebugViewLeft(leftView);
+        m_materialCanvas->setDebugView(rightView);
+    } else {
+        if (m_viewA.typeId() == QMetaType::QString && m_viewA.toString() == QLatin1String("pathtraced")) {
+            if (m_debug) {
+                QSignalBlocker rb(m_debug);
+                const int si = m_debug->findData(int(PbrPreviewGL::DebugView::Shaded));
+                if (si >= 0) m_debug->setCurrentIndex(si);
+            }
+            m_materialCanvas->setDebugView(PbrPreviewGL::DebugView::Shaded);
+            m_materialCanvas->setDebugViewLeft(PbrPreviewGL::DebugView::Shaded);
+            if (m_pathTrace && !m_pathTrace->isChecked()) m_pathTrace->setChecked(true);
+            else m_materialCanvas->setPathTraced(true);
+        } else {
+            if (m_pathTrace && m_pathTrace->isChecked()) m_pathTrace->setChecked(false);
+            else m_materialCanvas->setPathTraced(false);
+            if (m_viewA.typeId() == QMetaType::QString && m_viewA.toString().startsWith(QLatin1String("slot:"))) {
+                previewSlotInput(m_viewA.toString().mid(5));
+            } else {
+                const auto v = toDebugView(m_viewA);
+                if (m_debug) {
+                    QSignalBlocker rb(m_debug);
+                    const int ri = m_debug->findData(int(v));
+                    if (ri >= 0) m_debug->setCurrentIndex(ri);
+                }
+                m_materialCanvas->setDebugView(v);
+                m_materialCanvas->setDebugViewLeft(v);
+            }
+        }
+    }
+    if (m_overlayViewPopup && m_overlayViewPopup->isVisible())
+        rebuildOverlayViewList();
+}
+
+void MaterialPreviewWidget::applyPrimaryView(const QVariant& view)
+{
+    m_viewA = view;
+    syncSplitViewsToCanvas();
+    savePreviewSettings();
+}
+
+void MaterialPreviewWidget::applySecondaryView(const QVariant& view)
+{
+    m_viewB = view;
+    syncSplitViewsToCanvas();
+    savePreviewSettings();
+}
+
+void MaterialPreviewWidget::swapSplitViews()
+{
+    std::swap(m_viewA, m_viewB);
+    m_splitSwapped = !m_splitSwapped;
+    if (m_overlaySplit) {
+        // Flip painted A|B <-> B|A label via dynamic property read or cast
+        m_overlaySplit->setProperty("swapped", m_splitSwapped);
+        // Update SplitOverlayButton::swapped directly via repaint helper below
+        m_overlaySplit->update();
+    }
+    syncSplitViewsToCanvas();
+    savePreviewSettings();
+}
+
+void MaterialPreviewWidget::rebuildOverlayViewList()
+{
+    if (!m_overlayViewList) return;
+    const QString filter = m_overlayViewSearch ? m_overlayViewSearch->text().trimmed() : QString();
+    m_overlayViewList->clear();
+
+    const QString kPillBase = QStringLiteral(
+        "QToolButton { border-radius: 3px; font-size: 7.5pt; font-weight: 700; padding: 0px; "
+        "min-width: 18px; max-width: 18px; min-height: 16px; max-height: 16px; } ");
+    const QString kPillOff = kPillBase + QStringLiteral(
+        "QToolButton { background: #2d3036; border: 1px solid #444850; color: #8c929c; } "
+        "QToolButton:hover { background: #3d414a; border-color: #6b7280; color: #ffffff; } "
+        "QToolButton:pressed { background: #484c54; border-color: #707887; color: #ffffff; }");
+    const QString kPillOn = kPillBase + QStringLiteral(
+        "QToolButton { background: #4772b3; border: 1px solid #5d8cd4; color: #ffffff; } "
+        "QToolButton:hover { background: #5280c7; border-color: #7aa6eb; color: #ffffff; } "
+        "QToolButton:pressed { background: #3a5d94; border-color: #4d79bd; color: #ffffff; }");
+
+    auto addSectionHeader = [this](const QString& title) {
+        auto* it = new QListWidgetItem(m_overlayViewList);
+        it->setFlags(Qt::NoItemFlags);
+        auto* lbl = new QLabel(title, m_overlayViewList);
+        lbl->setStyleSheet(QStringLiteral(
+            "color: #8c929c; font-size: 7.5pt; font-weight: 700; padding: 6px 6px 3px 6px; background: transparent;"));
+        it->setSizeHint(QSize(0, 24));
+        m_overlayViewList->setItemWidget(it, lbl);
+    };
+
+    auto addRow = [&](const QString& label, const QVariant& viewId) {
+        const bool isPrimary = (m_viewA == viewId);
+        const bool isSecondary = (m_viewB == viewId);
+        auto* it = new QListWidgetItem(m_overlayViewList);
+        it->setFlags(Qt::ItemIsEnabled);
+        it->setSizeHint(QSize(0, 26));
+
+        auto* row = new QWidget(m_overlayViewList);
+        row->setObjectName(QStringLiteral("VmRow"));
+        row->setAttribute(Qt::WA_Hover, true);
+        row->setMouseTracking(true);
+        row->setStyleSheet(isPrimary
+            ? QStringLiteral("QWidget#VmRow { background: #334d80; border-radius: 3px; }")
+            : QStringLiteral("QWidget#VmRow { background: transparent; border-radius: 3px; } QWidget#VmRow:hover { background: #32353b; }"));
+        auto* hl = new QHBoxLayout(row);
+        hl->setContentsMargins(6, 3, 3, 3);
+        hl->setSpacing(3);
+
+        auto* nameBtn = new QPushButton(label, row);
+        nameBtn->setFlat(true);
+        nameBtn->setCursor(Qt::PointingHandCursor);
+        nameBtn->setStyleSheet(isPrimary
+            ? QStringLiteral("QPushButton { background: transparent; border: none; color: #ffffff; text-align: left; padding: 0px; min-height: 0px; max-height: 20px; }")
+            : QStringLiteral("QPushButton { background: transparent; border: none; color: #e6e8eb; text-align: left; padding: 0px; min-height: 0px; max-height: 20px; }"));
+        connect(nameBtn, &QPushButton::clicked, row, [this, viewId] {
+            applyPrimaryView(viewId);
+            if (m_overlayViewPopup) m_overlayViewPopup->hide();
+        });
+        hl->addWidget(nameBtn, 1);
+
+        auto* pillA = new QToolButton(row);
+        pillA->setText(QStringLiteral("A"));
+        pillA->setAttribute(Qt::WA_Hover, true);
+        pillA->setCursor(Qt::PointingHandCursor);
+        pillA->setToolTip(tr("Set as Primary (A) view"));
+        pillA->setStyleSheet(isPrimary ? kPillOn : kPillOff);
+        connect(pillA, &QToolButton::clicked, row, [this, viewId] {
+            applyPrimaryView(viewId);
+        });
+        hl->addWidget(pillA, 0);
+
+        auto* pillB = new QToolButton(row);
+        pillB->setText(QStringLiteral("B"));
+        pillB->setAttribute(Qt::WA_Hover, true);
+        pillB->setCursor(Qt::PointingHandCursor);
+        pillB->setToolTip(tr("Set as Secondary (B) view for A|B split comparison"));
+        pillB->setStyleSheet(isSecondary ? kPillOn : kPillOff);
+        connect(pillB, &QToolButton::clicked, row, [this, viewId] {
+            applySecondaryView(viewId);
+        });
+        hl->addWidget(pillB, 0);
+
+        m_overlayViewList->setItemWidget(it, row);
+    };
+
+    const QVector<QPair<QString, QVariant>> shadingModes = [this] {
+        QVector<QPair<QString, QVariant>> list{
+            {tr("Real-Time"), int(PbrPreviewGL::DebugView::Shaded)},
+            {tr("Path Traced"), QStringLiteral("pathtraced")},
+            {tr("PBR Validation (Albedo)"), int(PbrPreviewGL::DebugView::Validation)},
+        };
+        if (m_converterMode) {
+            list.append({tr("Original (FO4)"), int(PbrPreviewGL::DebugView::NativeFo4)});
+            list.append({tr("Original (FO76)"), int(PbrPreviewGL::DebugView::NativeFo76)});
+        }
+        return list;
+    }();
+
+    bool addedShadingHdr = false;
+    for (const auto& entry : shadingModes) {
+        if (!filter.isEmpty() && !entry.first.contains(filter, Qt::CaseInsensitive)) continue;
+        if (!addedShadingHdr) {
+            addedShadingHdr = true;
+            addSectionHeader(tr("SHADING"));
+        }
+        addRow(entry.first, entry.second);
+    }
+
+    QVector<QPair<QString, QVariant>> channels{
+        {tr("Base Color / Diffuse"), int(PbrPreviewGL::DebugView::BaseColor)},
+        {tr("Base Metalness"), int(PbrPreviewGL::DebugView::Metallic)},
+        {tr("Specular Roughness"), int(PbrPreviewGL::DebugView::Roughness)},
+        {tr("Specular Weight"), int(PbrPreviewGL::DebugView::F0)},
+        {tr("Geometry Normal"), int(PbrPreviewGL::DebugView::Normals)},
+        {tr("Tangent-Space Normal"), int(PbrPreviewGL::DebugView::TangentNormal)},
+        {tr("Ambient Occlusion"), int(PbrPreviewGL::DebugView::AmbientOcclusion)},
+        {tr("Geometry Opacity"), int(PbrPreviewGL::DebugView::Opacity)},
+        {tr("Height / Parallax"), int(PbrPreviewGL::DebugView::Height)},
+        {tr("Curvature"), int(PbrPreviewGL::DebugView::Curvature)},
+        {tr("Emission Luminance"), int(PbrPreviewGL::DebugView::Emissive)},
+        {tr("Emission Color"), int(PbrPreviewGL::DebugView::EmissiveColor)},
+        {tr("Emissive Mask"), int(PbrPreviewGL::DebugView::EmissiveMask)},
+        {tr("Roughness / Metallic"), int(PbrPreviewGL::DebugView::RoughnessMetallic)},
+        {tr("Packed RMAOS"), int(PbrPreviewGL::DebugView::Rmaos)},
+        {tr("Layer Coverage"), int(PbrPreviewGL::DebugView::LayerCoverage)},
+        {tr("UV Checker"), int(PbrPreviewGL::DebugView::UvChecker)},
+        {tr("Wireframe"), int(PbrPreviewGL::DebugView::Wireframe)},
+        {tr("Tangent Basis"), int(PbrPreviewGL::DebugView::TangentBasis)},
+    };
+    if (m_converterMode) {
+        channels.append({tr("Source Diffuse"), int(PbrPreviewGL::DebugView::SourceDiffuse)});
+        channels.append({tr("Source Specular"), int(PbrPreviewGL::DebugView::SourceSpec)});
+        channels.append({tr("Source Normal"), int(PbrPreviewGL::DebugView::SourceNormal)});
+    }
+    for (const auto& entry : m_customViewEntries)
+        channels.append(entry);
+
+    bool addedChanHdr = false;
+    for (const auto& entry : channels) {
+        if (!filter.isEmpty() && !entry.first.contains(filter, Qt::CaseInsensitive)) continue;
+        if (!addedChanHdr) {
+            addedChanHdr = true;
+            addSectionHeader(tr("CHANNELS"));
+        }
+        addRow(entry.first, entry.second);
+    }
+}
+
 void MaterialPreviewWidget::layoutViewportOverlay()
 {
-    if (!m_overlayDimension || !m_overlayChannel || !m_materialCanvas) return;
-    const int margin=10,spacing=6;
-    const QSize dimension=m_overlayDimension->sizeHint();
-    const int dimensionWidth=std::max(dimension.width(),38);
-    const int channelWidth=std::max(m_overlayChannel->sizeHint().width(),150);
-    const int height=std::max(dimension.height(),m_overlayChannel->sizeHint().height());
-    // Each control sits over the half it drives: the selected node's picker top
-    // left, the comparison picker and the 2D/3D switch top right. Putting them
-    // together read as one toolbar and gave no clue which side each affected.
+    if (!m_overlayDimension || !m_overlayViewBtn || !m_materialCanvas) return;
+    const int margin = 10, spacing = 6;
+    const int rowH = 26;
+    const int dimensionWidth = 38;
+    const int splitWidth = 38;
+    const int tileWidth = (m_overlayTile && m_overlayTile->isVisible()) ? 38 : 0;
+    const int fixedOthers = dimensionWidth + spacing + splitWidth + spacing
+        + (tileWidth > 0 ? (tileWidth + spacing) : 0);
+    const int maxAvail = std::max(120, m_materialCanvas->width() - margin * 2 - fixedOthers);
+    const int channelWidth = std::min(240, maxAvail);
+
     if (m_overlayChannelLeft && m_overlayChannelLeft->isVisible()) {
-        m_overlayChannelLeft->setGeometry(margin,margin,channelWidth,height);
+        m_overlayChannelLeft->setGeometry(margin, margin, channelWidth, rowH);
         m_overlayChannelLeft->raise();
     }
     if (m_overlayMaterialMode && m_overlayMaterialMode->isVisible()) {
         const int leftX = (m_overlayChannelLeft && m_overlayChannelLeft->isVisible())
             ? (margin + channelWidth + spacing) : margin;
         const int modeW = std::max(m_overlayMaterialMode->sizeHint().width(), 54);
-        m_overlayMaterialMode->resize(modeW, height);
+        m_overlayMaterialMode->resize(modeW, rowH);
         m_overlayMaterialMode->move(leftX, margin);
         m_overlayMaterialMode->raise();
     }
-    const int right=m_materialCanvas->width()-margin;
-    m_overlayChannel->resize(channelWidth,height);
-    m_overlayDimension->resize(dimensionWidth,height);
-    const int actualChanH=m_overlayChannel->height();
-    const int actualDimH=m_overlayDimension->height();
-    const int rowH=std::max(actualChanH,actualDimH);
-    const int bottomY=m_materialCanvas->height()-margin-rowH;
-    m_overlayChannel->move(right-channelWidth,bottomY+(rowH-actualChanH)/2);
-    const int dimX = right-channelWidth-spacing-dimensionWidth;
-    m_overlayDimension->move(dimX,bottomY+(rowH-actualDimH)/2);
+    const int right = m_materialCanvas->width() - margin;
+    const int bottomY = m_materialCanvas->height() - margin - rowH;
+    m_overlayViewBtn->setFixedSize(channelWidth, rowH);
+    m_overlayViewBtn->move(right - channelWidth, bottomY);
+    const int dimX = right - channelWidth - spacing - dimensionWidth;
+    m_overlayDimension->setFixedSize(dimensionWidth, rowH);
+    m_overlayDimension->move(dimX, bottomY);
     int nextLeftX = dimX;
     if (m_overlaySplit) {
-        const int splitW = std::max(m_overlaySplit->sizeHint().width(), 36);
-        m_overlaySplit->resize(splitW, height);
-        const int actualSplitH = m_overlaySplit->height();
-        nextLeftX -= (spacing + splitW);
-        m_overlaySplit->move(nextLeftX, bottomY + (rowH - actualSplitH) / 2);
+        m_overlaySplit->setFixedSize(splitWidth, rowH);
+        nextLeftX -= (spacing + splitWidth);
+        m_overlaySplit->move(nextLeftX, bottomY);
         m_overlaySplit->raise();
     }
     if (m_overlayTile) {
-        const int tileW = std::max(m_overlayTile->sizeHint().width(), 34);
-        m_overlayTile->resize(tileW, height);
-        const int actualTileH = m_overlayTile->height();
-        m_overlayTile->move(nextLeftX - spacing - tileW, bottomY + (rowH - actualTileH) / 2);
+        m_overlayTile->setFixedSize(38, rowH);
+        m_overlayTile->move(nextLeftX - spacing - 38, bottomY);
         m_overlayTile->raise();
     }
     m_overlayDimension->raise();
-    m_overlayChannel->raise();
+    m_overlayViewBtn->raise();
 
     // Supplied toolbar along the bottom, centred. Bottom because the top
     // corners are taken and because a brush strip belongs near the thing being
@@ -3263,35 +3736,33 @@ void PbrPreviewGL::drawViewportOverlays(QPainter& painter)
     if (m_screenshotMode) return; // captures show the clean render only
     drawSelectionOutlines(painter);
     drawNavGizmo(painter); // orientation lives in the gizmo; the grid stays label-free
-    if((m_debugView!=m_debugViewLeft)&&m_debugView!=DebugView::Wireframe&&m_debugSplit>0.001f){
+    if (m_debugView != DebugView::Wireframe && m_debugSplit > 0.001f) {
         // Divider between the two halves of the split view. In flat view the
         // shader splits on the texture's U, so the line is projected from the
         // plane rather than parked at a screen fraction — otherwise the drawn
         // line and the actual seam drift apart the moment the view moves.
-        int splitX=int(width()*m_debugSplit);
-        int top=0,bottom=height();
-        if(m_flatView){
-            // The XY plane spans -1..1 in object space for u,v = 0..1. Project
-            // the split's top and bottom corners so the line both tracks the
-            // texture AND stops at its edges — running the full viewport height
-            // drew a divider through empty background the split does not touch.
-            const QMatrix4x4 mvp=projectionMatrix()*viewMatrix()*objectModelMatrix();
-            const float u=float(m_debugSplit)*2.0f-1.0f;
-            const auto project=[&](const QVector4D& point){
-                const QVector4D clip=mvp*point;
-                return std::abs(clip.w())>1e-6f
-                    ? QPointF((clip.x()/clip.w()*0.5f+0.5f)*width(),
-                              (0.5f-clip.y()/clip.w()*0.5f)*height())
-                    : QPointF(splitX,0);
+        int splitX = int(std::lround(width() * m_debugSplit));
+        int top = 0, bottom = height();
+        if (m_flatView) {
+            const QMatrix4x4 mvp = projectionMatrix() * viewMatrix() * objectModelMatrix();
+            const float u = float(m_debugSplit) * 2.0f - 1.0f;
+            const auto project = [&](const QVector4D& point) {
+                const QVector4D clip = mvp * point;
+                return std::abs(clip.w()) > 1e-6f
+                    ? QPointF((clip.x() / clip.w() * 0.5f + 0.5f) * width(),
+                              (0.5f - clip.y() / clip.w() * 0.5f) * height())
+                    : QPointF(splitX, 0);
             };
-            const QPointF a=project(QVector4D(u,1,0,1)),b=project(QVector4D(u,-1,0,1));
-            splitX=int(splitScreenX(m_debugSplit)); // same source as the hit test
-            Q_UNUSED(a);
-            top=int(std::min(a.y(),b.y()));
-            bottom=int(std::max(a.y(),b.y()));
+            const QPointF a = project(QVector4D(u, 1, 0, 1)), b = project(QVector4D(u, -1, 0, 1));
+            splitX = int(std::lround(splitScreenX(m_debugSplit)));
+            top = int(std::min(a.y(), b.y()));
+            bottom = int(std::max(a.y(), b.y()));
         }
-        painter.setPen(QPen(QColor(240,196,80,220),1.0));
-        painter.drawLine(splitX,top,splitX,bottom);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QPen(QColor(0, 0, 0, 170), 3.0));
+        painter.drawLine(splitX, top, splitX, bottom);
+        painter.setPen(QPen(m_splitDrag ? QColor(0x4d, 0x8c, 0xff) : QColor(0xe8, 0xec, 0xf2), 1.0));
+        painter.drawLine(splitX, top, splitX, bottom);
     }
     int bottomLeftStackY = height() - 10;
     if (m_vkRenderer && m_vkRenderer->isReady()) {
@@ -5135,7 +5606,14 @@ void PbrPreviewGL::mousePressEvent(QMouseEvent* event)
         }
         if(hit==6){m_navDrag=true;m_lastMouse=event->position();update();event->accept();return;}
         // The split divider is a handle: grab it and it follows the cursor.
-        if(nearDebugSplit(event->position())){m_splitDrag=true;event->accept();return;}
+        if (nearDebugSplit(event->position())) {
+            m_splitDrag = true;
+            setCursor(Qt::SplitHCursor);
+            updateSplitPill(true, splitScreenX(m_debugSplit), event->position().y(), true);
+            update();
+            event->accept();
+            return;
+        }
     }
     if (event->button() == Qt::LeftButton) {
         m_clickStartPos = event->position();
@@ -5159,7 +5637,15 @@ void PbrPreviewGL::mouseMoveEvent(QMouseEvent* event)
         }
         event->accept();return;
     }
-    if(m_splitDrag){dragDebugSplit(event->position());m_lastMouse=event->position();event->accept();return;}
+    if (m_splitDrag) {
+        dragDebugSplit(event->position());
+        m_lastMouse = event->position();
+        setCursor(Qt::SplitHCursor);
+        updateSplitPill(true, splitScreenX(m_debugSplit), event->position().y(), true);
+        event->accept();
+        return;
+    }
+    updateSplitPill(false, 0.0, 0.0, false);
     if(m_maskPaint){
         // The ring tracks whether or not a button is down, so the brush size is
         // visible before committing to a stroke.
@@ -5221,7 +5707,11 @@ void PbrPreviewGL::mouseReleaseEvent(QMouseEvent* event)
                            && !m_trianglePicking && !m_maskPaint);
     if(m_painting&&event->button()==Qt::LeftButton){m_painting=false;update();}
     if(m_navDrag&&event->button()==Qt::LeftButton){m_navDrag=false;update();}
-    if(m_splitDrag&&event->button()==Qt::LeftButton)m_splitDrag=false;
+    if (m_splitDrag && event->button() == Qt::LeftButton) {
+        m_splitDrag = false;
+        updateSplitPill(false, 0.0, 0.0, false);
+        update();
+    }
     if(event->button()==m_dragButton)m_dragButton=Qt::NoButton;
     if (wasClick) {
         const int hit = pickSubmeshAt(event->position());
@@ -6692,13 +7182,10 @@ void MaterialPreviewWidget::buildPreviewControls(QVBoxLayout* layout)
         m_traceBouncesEdit->setEnabled(checked);
         m_traceMaxSamplesEdit->setEnabled(checked);
         m_traceFireflyEdit->setEnabled(checked);
-        if (m_overlayChannel) {
-            QSignalBlocker blocker(m_overlayChannel);
-            const int target = checked
-                ? m_overlayChannel->findData(QStringLiteral("pathtraced"))
-                : m_overlayChannel->findData(m_debug ? m_debug->currentData().toInt() : int(PbrPreviewGL::DebugView::Shaded));
-            if (target >= 0) m_overlayChannel->setCurrentIndex(target);
-        }
+        if (checked) m_viewA = QStringLiteral("pathtraced");
+        else m_viewA = m_debug ? m_debug->currentData() : QVariant(int(PbrPreviewGL::DebugView::Shaded));
+        if (m_overlayViewBtn) m_overlayViewBtn->setText(viewModeLabel(m_viewA));
+        if (m_overlayViewPopup && m_overlayViewPopup->isVisible()) rebuildOverlayViewList();
         savePreviewSettings();
     });
     const auto applyPathTraceSettings = [this] {
@@ -7496,7 +7983,7 @@ void MaterialPreviewWidget::loadPreviewSettings()
             m_referenceCanvas->setGroundScale(float(m_groundScale->value()));
         }
     }
-    m_grid->setChecked(s.value(QStringLiteral("Preview/grid"),true).toBool());m_materialCanvas->setGridEnabled(m_grid->isChecked());m_referenceCanvas->setGridEnabled(m_grid->isChecked());{QSignalBlocker splitBlocker(m_debugSplit);m_debugSplit->setValue(m_converterMode?50.0:s.value(QStringLiteral("Preview/debugSplit"),0.0).toDouble());}m_materialCanvas->setDebugSplit(float(m_debugSplit->value())/100.0f);{QSignalBlocker leftBlocker(m_debugLeft);const int leftIndex=m_debugLeft->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),0).toInt(),0,24));m_debugLeft->setCurrentIndex(leftIndex>=0?leftIndex:0);}m_materialCanvas->setDebugViewLeft(static_cast<PbrPreviewGL::DebugView>(m_debugLeft->currentData().toInt()));{QSignalBlocker bloomBlocker(m_bloom),bloomStrengthBlocker(m_bloomStrength);m_bloom->setChecked(s.value(QStringLiteral("Preview/bloom"),true).toBool());m_bloomStrength->setValue(s.value(QStringLiteral("Preview/bloomStrength"),0.4).toDouble());}{QSignalBlocker glareBlocker(m_glare),glareFBlocker(m_glareFNumber);m_glare->setChecked(s.value(QStringLiteral("Preview/glare"),false).toBool());m_glareFNumber->setValue(s.value(QStringLiteral("Preview/glareFNumber"),8.0).toDouble());}m_bloomStrength->setEnabled(m_bloom->isChecked()&&!m_glare->isChecked());m_glare->setEnabled(m_bloom->isChecked());m_glareFNumber->setEnabled(m_bloom->isChecked()&&m_glare->isChecked());m_materialCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_referenceCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_materialCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));m_referenceCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));{QSignalBlocker tonemapBlocker(m_tonemap);m_tonemap->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/tonemap"),4).toInt(),0,4));}m_materialCanvas->setTonemapOperator(m_tonemap->currentIndex());m_referenceCanvas->setTonemapOperator(m_tonemap->currentIndex());{QSignalBlocker ssaoBlocker(m_ssao),ssaoStrengthBlocker(m_ssaoStrength);m_ssao->setChecked(s.value(QStringLiteral("Preview/ssao"),true).toBool());m_ssaoStrength->setValue(s.value(QStringLiteral("Preview/ssaoStrength"),0.5).toDouble());}m_ssaoStrength->setEnabled(m_ssao->isChecked());m_materialCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));m_referenceCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));{QSignalBlocker pathTraceBlocker(m_pathTrace),traceDenoiseBlocker(m_traceDenoiser),bouncesBlocker(m_traceBouncesEdit),samplesBlocker(m_traceMaxSamplesEdit),fireflyBlocker(m_traceFireflyEdit);m_pathTrace->setChecked(s.value(QStringLiteral("Preview/pathTraced"),false).toBool());const int dMode=std::clamp(s.value(QStringLiteral("Preview/traceDenoiserMode"),0).toInt(),0,3);const int dIdx=m_traceDenoiser->findData(dMode);m_traceDenoiser->setCurrentIndex(dIdx>=0?dIdx:0);m_traceBouncesEdit->setValue(s.value(QStringLiteral("Preview/traceBounces"),4).toInt());m_traceMaxSamplesEdit->setValue(s.value(QStringLiteral("Preview/traceMaxSamples"),512).toInt());m_traceFireflyEdit->setValue(s.value(QStringLiteral("Preview/traceFireflyClamp"),20.0).toDouble());}m_materialCanvas->setPathTraced(m_pathTrace->isChecked());m_materialCanvas->setTraceDenoiserMode(m_traceDenoiser->currentData().toInt());m_materialCanvas->setPathTraceSettings(int(std::lround(m_traceBouncesEdit->value())),int(std::lround(m_traceMaxSamplesEdit->value())),float(m_traceFireflyEdit->value()));const bool ptOn=m_pathTrace->isChecked();m_traceDenoiser->setEnabled(ptOn);m_traceBouncesEdit->setEnabled(ptOn);m_traceMaxSamplesEdit->setEnabled(ptOn);m_traceFireflyEdit->setEnabled(ptOn);if(ptOn&&m_overlayChannel){QSignalBlocker ob(m_overlayChannel);const int ti=m_overlayChannel->findData(QStringLiteral("pathtraced"));if(ti>=0)m_overlayChannel->setCurrentIndex(ti);}m_compare->setChecked(s.value(QStringLiteral("Preview/compare"),false).toBool());m_allSubmeshes->setChecked(s.value(QStringLiteral("Preview/allSubmeshes"),true).toBool());m_uvSet->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/layers"),0).toInt(),0,3));m_landscapeLayer->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/landscapeLayer"),0).toInt(),0,15));m_materialCanvas->setLandscapeLayer(m_landscapeLayer->currentIndex());
+    m_grid->setChecked(s.value(QStringLiteral("Preview/grid"),true).toBool());m_materialCanvas->setGridEnabled(m_grid->isChecked());m_referenceCanvas->setGridEnabled(m_grid->isChecked());{QSignalBlocker splitBlocker(m_debugSplit);m_debugSplit->setValue(m_converterMode?50.0:s.value(QStringLiteral("Preview/debugSplit"),0.0).toDouble());}m_materialCanvas->setDebugSplit(float(m_debugSplit->value())/100.0f);{QSignalBlocker leftBlocker(m_debugLeft);const int leftIndex=m_debugLeft->findData(std::clamp(s.value(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),0).toInt(),0,24));m_debugLeft->setCurrentIndex(leftIndex>=0?leftIndex:0);}m_materialCanvas->setDebugViewLeft(static_cast<PbrPreviewGL::DebugView>(m_debugLeft->currentData().toInt()));{QSignalBlocker bloomBlocker(m_bloom),bloomStrengthBlocker(m_bloomStrength);m_bloom->setChecked(s.value(QStringLiteral("Preview/bloom"),true).toBool());m_bloomStrength->setValue(s.value(QStringLiteral("Preview/bloomStrength"),0.4).toDouble());}{QSignalBlocker glareBlocker(m_glare),glareFBlocker(m_glareFNumber);m_glare->setChecked(s.value(QStringLiteral("Preview/glare"),false).toBool());m_glareFNumber->setValue(s.value(QStringLiteral("Preview/glareFNumber"),8.0).toDouble());}m_bloomStrength->setEnabled(m_bloom->isChecked()&&!m_glare->isChecked());m_glare->setEnabled(m_bloom->isChecked());m_glareFNumber->setEnabled(m_bloom->isChecked()&&m_glare->isChecked());m_materialCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_referenceCanvas->setGlare(m_glare->isChecked(),float(m_glareFNumber->value()));m_materialCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));m_referenceCanvas->setBloom(m_bloom->isChecked(),float(m_bloomStrength->value()));{QSignalBlocker tonemapBlocker(m_tonemap);m_tonemap->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/tonemap"),4).toInt(),0,4));}m_materialCanvas->setTonemapOperator(m_tonemap->currentIndex());m_referenceCanvas->setTonemapOperator(m_tonemap->currentIndex());{QSignalBlocker ssaoBlocker(m_ssao),ssaoStrengthBlocker(m_ssaoStrength);m_ssao->setChecked(s.value(QStringLiteral("Preview/ssao"),true).toBool());m_ssaoStrength->setValue(s.value(QStringLiteral("Preview/ssaoStrength"),0.5).toDouble());}m_ssaoStrength->setEnabled(m_ssao->isChecked());m_materialCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));m_referenceCanvas->setSsao(m_ssao->isChecked(),float(m_ssaoStrength->value()));{QSignalBlocker pathTraceBlocker(m_pathTrace),traceDenoiseBlocker(m_traceDenoiser),bouncesBlocker(m_traceBouncesEdit),samplesBlocker(m_traceMaxSamplesEdit),fireflyBlocker(m_traceFireflyEdit);m_pathTrace->setChecked(s.value(QStringLiteral("Preview/pathTraced"),false).toBool());const int dMode=std::clamp(s.value(QStringLiteral("Preview/traceDenoiserMode"),0).toInt(),0,3);const int dIdx=m_traceDenoiser->findData(dMode);m_traceDenoiser->setCurrentIndex(dIdx>=0?dIdx:0);m_traceBouncesEdit->setValue(s.value(QStringLiteral("Preview/traceBounces"),4).toInt());m_traceMaxSamplesEdit->setValue(s.value(QStringLiteral("Preview/traceMaxSamples"),512).toInt());m_traceFireflyEdit->setValue(s.value(QStringLiteral("Preview/traceFireflyClamp"),20.0).toDouble());}m_materialCanvas->setPathTraced(m_pathTrace->isChecked());m_materialCanvas->setTraceDenoiserMode(m_traceDenoiser->currentData().toInt());m_materialCanvas->setPathTraceSettings(int(std::lround(m_traceBouncesEdit->value())),int(std::lround(m_traceMaxSamplesEdit->value())),float(m_traceFireflyEdit->value()));const bool ptOn=m_pathTrace->isChecked();m_traceDenoiser->setEnabled(ptOn);m_traceBouncesEdit->setEnabled(ptOn);m_traceMaxSamplesEdit->setEnabled(ptOn);m_traceFireflyEdit->setEnabled(ptOn);if(ptOn){m_viewA=QStringLiteral("pathtraced");}else{m_viewA=m_debug?m_debug->currentData():QVariant(int(PbrPreviewGL::DebugView::Shaded));}m_viewB=s.value(QStringLiteral("Preview/viewB"),int(PbrPreviewGL::DebugView::BaseColor));if(m_overlayViewBtn)m_overlayViewBtn->setText(viewModeLabel(m_viewA));m_materialCanvas->setSplitLabels(viewModeLabel(m_viewA),viewModeLabel(m_viewB));m_compare->setChecked(s.value(QStringLiteral("Preview/compare"),false).toBool());m_allSubmeshes->setChecked(s.value(QStringLiteral("Preview/allSubmeshes"),true).toBool());m_uvSet->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/layers"),0).toInt(),0,3));m_landscapeLayer->setCurrentIndex(std::clamp(s.value(QStringLiteral("Preview/landscapeLayer"),0).toInt(),0,15));m_materialCanvas->setLandscapeLayer(m_landscapeLayer->currentIndex());
     const int aaIndex=m_antiAliasing->findData(s.value(QStringLiteral("Preview/antiAliasing"),4).toInt());m_antiAliasing->setCurrentIndex(aaIndex>=0?aaIndex:2);m_materialCanvas->setMsaaSamples(m_antiAliasing->currentData().toInt());
     {
         const auto restoreField=[&s](DragNumericEdit* field,const QString& key){QSignalBlocker blocker(field);field->setValue(s.value(key,0.0).toDouble());};
@@ -7620,7 +8107,7 @@ void MaterialPreviewWidget::writePreviewSettingsNow() const
 {
     const bool preserveManual=m_manualLightStored&&m_deriveExrLighting->isChecked();
     QSettings s;s.setValue(QStringLiteral("Preview/settingsVersion"),1);s.setValue(QStringLiteral("Preview/shape"),m_shape->currentData().toInt());s.setValue(QStringLiteral("Preview/cubeBevel"),m_cubeBevel->value());s.setValue(QStringLiteral("Preview/planeOrientation"),m_planeOrientation->currentIndex());s.setValue(QStringLiteral("Preview/twoSided"),m_twoSided->isChecked());s.setValue(m_converterMode?QStringLiteral("Preview/convProjection")
-        :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/glare"),m_glare->isChecked());s.setValue(QStringLiteral("Preview/glareFNumber"),m_glareFNumber->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoiserMode"),m_traceDenoiser->currentData().toInt());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
+        :QStringLiteral("Preview/projection"),m_projection->currentIndex());s.setValue(QStringLiteral("Preview/background"),m_background->currentIndex());s.setValue(m_converterMode?QStringLiteral("Preview/convDebug"):QStringLiteral("Preview/debug"),m_debug->currentData());s.setValue(QStringLiteral("Preview/ground"),m_ground->isChecked());s.setValue(QStringLiteral("Preview/grid"),m_grid->isChecked());if(!m_converterMode)s.setValue(QStringLiteral("Preview/debugSplit"),m_debugSplit->value());s.setValue(QStringLiteral("Preview/viewB"),m_viewB);s.setValue(m_converterMode?QStringLiteral("Preview/convDebugLeft"):QStringLiteral("Preview/debugLeft"),m_debugLeft->currentData());s.setValue(QStringLiteral("Preview/bloom"),m_bloom->isChecked());s.setValue(QStringLiteral("Preview/bloomStrength"),m_bloomStrength->value());s.setValue(QStringLiteral("Preview/glare"),m_glare->isChecked());s.setValue(QStringLiteral("Preview/glareFNumber"),m_glareFNumber->value());s.setValue(QStringLiteral("Preview/tonemap"),m_tonemap->currentIndex());s.setValue(QStringLiteral("Preview/ssao"),m_ssao->isChecked());s.setValue(QStringLiteral("Preview/ssaoStrength"),m_ssaoStrength->value());s.setValue(QStringLiteral("Preview/pathTraced"),m_pathTrace->isChecked());s.setValue(QStringLiteral("Preview/traceDenoiserMode"),m_traceDenoiser->currentData().toInt());s.setValue(QStringLiteral("Preview/traceBounces"),int(std::lround(m_traceBouncesEdit->value())));s.setValue(QStringLiteral("Preview/traceMaxSamples"),int(std::lround(m_traceMaxSamplesEdit->value())));s.setValue(QStringLiteral("Preview/traceFireflyClamp"),m_traceFireflyEdit->value());s.setValue(QStringLiteral("Preview/compare"),m_compare->isChecked());s.setValue(QStringLiteral("Preview/allSubmeshes"),m_allSubmeshes->isChecked());s.setValue(QStringLiteral("Preview/layers"),m_uvSet->currentIndex());s.setValue(QStringLiteral("Preview/landscapeLayer"),m_landscapeLayer->currentIndex());s.setValue(QStringLiteral("Preview/antiAliasing"),m_antiAliasing->currentData());s.setValue(m_converterMode?QStringLiteral("Preview/convFlatView"):QStringLiteral("Preview/flatView"),m_flatView->isChecked());s.setValue(QStringLiteral("Preview/flatTiling"),m_flatTiling->isChecked());s.setValue(QStringLiteral("Preview/objectRotationX"),m_objectRotationX->value());s.setValue(QStringLiteral("Preview/objectRotationY"),m_objectRotationY->value());s.setValue(QStringLiteral("Preview/objectRotationZ"),m_objectRotationZ->value());s.setValue(QStringLiteral("Preview/objectPositionX"),m_objectPositionX->value());s.setValue(QStringLiteral("Preview/objectPositionY"),m_objectPositionY->value());s.setValue(QStringLiteral("Preview/objectPositionZ"),m_objectPositionZ->value());s.setValue(QStringLiteral("Preview/keyIntensity"),preserveManual?m_manualKeyIntensity:m_keyIntensity->value());s.setValue(QStringLiteral("Preview/keyYaw"),preserveManual?m_manualKeyYaw:m_keyYaw->value());s.setValue(QStringLiteral("Preview/keyPitch"),preserveManual?m_manualKeyPitch:m_keyPitch->value());s.setValue(QStringLiteral("Preview/temperature"),preserveManual?m_manualTemperature:m_temperature->currentData());s.setValue(QStringLiteral("Preview/keyColor"),(preserveManual?m_manualKeyColor:m_keyColor->color()).name());s.setValue(QStringLiteral("Preview/shadows"),preserveManual?m_manualShadows:m_shadows->isChecked());s.setValue(QStringLiteral("Preview/shadowIntensity"),m_shadowIntensity->value());s.setValue(QStringLiteral("Preview/environmentIntensity"),m_environmentIntensity->value());s.setValue(QStringLiteral("Preview/environmentYaw"),m_environmentYaw->value());s.setValue(QStringLiteral("Preview/exposure"),m_exposure->value());s.setValue(QStringLiteral("Preview/deriveExrLighting"),m_deriveExrLightingPreferred);
     s.setValue(QStringLiteral("Preview/fov"),m_fov->value());
     s.setValue(QStringLiteral("Preview/groundColor"),m_groundColor->color().name());
     if (m_groundScale) s.setValue(QStringLiteral("Preview/groundScale"),m_groundScale->value());
@@ -7859,15 +8346,7 @@ void MaterialPreviewWidget::previewSlotInput(const QString& descriptor)
 
 void MaterialPreviewWidget::refreshCustomViewPickerEntries()
 {
-    if (!m_overlayChannel) return;
-    const QVariant prevData = m_overlayChannel->currentData();
-    QSignalBlocker blocker(m_overlayChannel);
-    // Remove any previously appended custom entries
-    for (int i = m_overlayChannel->count() - 1; i >= 0; --i) {
-        const QVariant d = m_overlayChannel->itemData(i);
-        if (d.typeId() == QMetaType::QString && d.toString().startsWith(QLatin1String("slot:primaryCustom_")))
-            m_overlayChannel->removeItem(i);
-    }
+    m_customViewEntries.clear();
     const QJsonObject uv0 = m_document.textureSet(QStringLiteral("UV0"));
     for (auto it = uv0.constBegin(); it != uv0.constEnd(); ++it) {
         if (!it.key().startsWith(QLatin1String("primaryCustom_"))) continue;
@@ -7880,15 +8359,13 @@ void MaterialPreviewWidget::refreshCustomViewPickerEntries()
             : (isCol ? QStringLiteral("#FFFFFF") : QStringLiteral("1.0"));
         const QString desc = QStringLiteral("slot:%1||custom_%2|%3|%4")
             .arg(it.key(), rawName, isCol ? QStringLiteral("1") : QStringLiteral("0"), defV);
-        m_overlayChannel->addItem(tr("Custom: %1").arg(rawName), desc);
+        m_customViewEntries.append({tr("Custom: %1").arg(rawName), desc});
     }
-    if (prevData.isValid()) {
-        const int idx = m_overlayChannel->findData(prevData);
-        if (idx >= 0) m_overlayChannel->setCurrentIndex(idx);
-    }
-    if (m_overlayChannel->currentData().typeId() == QMetaType::QString
-        && m_overlayChannel->currentData().toString().startsWith(QLatin1String("slot:"))) {
-        previewSlotInput(m_overlayChannel->currentData().toString().mid(5));
+    if (m_overlayViewPopup && m_overlayViewPopup->isVisible())
+        rebuildOverlayViewList();
+    if (m_viewA.typeId() == QMetaType::QString
+        && m_viewA.toString().startsWith(QLatin1String("slot:"))) {
+        previewSlotInput(m_viewA.toString().mid(5));
     }
 }
 

@@ -26,6 +26,7 @@ class QGroupBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QSlider;
 class QStackedWidget;
@@ -145,6 +146,7 @@ public:
     void setDebugView(DebugView view);
     void setDebugViewLeft(DebugView view);
     void setDebugSplit(float fraction);
+    void setSplitLabels(const QString& leftLabel, const QString& rightLabel);
     // Converter comparison: the pre-conversion source maps (diffuse, spec or
     // reflectance, normal, lighting/greyscale) shown by the Source* views.
     void setSourceComparisonImages(const QImage& diffuse, const QImage& spec, const QImage& normal,
@@ -499,6 +501,11 @@ private:
     bool m_nodeOutputDirty = false;
     float m_debugSplit = 0.0f; // 0 = the map fills the view; else shaded left of the divider
     bool m_splitDrag = false;  // the divider is being dragged
+    QString m_splitLabelLeft = QStringLiteral("Real-Time");
+    QString m_splitLabelRight = QStringLiteral("Base Color / Diffuse");
+    QWidget* m_splitPill = nullptr;
+    void updateSplitPill(bool show, qreal splitX, qreal mouseY, bool dragging);
+    void hideEvent(QHideEvent* event) override;
     bool m_liveMaterial = false; // primary maps come from the graph, not paths
     // Screen X of a split fraction. Flat view anchors the split to the
     // texture, so drawing, hit-testing and dragging must all ask here
@@ -693,7 +700,20 @@ private:
     QToolButton* m_overlayDimension = nullptr;
     QToolButton* m_overlayTile = nullptr;
     QToolButton* m_overlaySplit = nullptr;
-    QComboBox* m_overlayChannel = nullptr;
+    QPushButton* m_overlayViewBtn = nullptr;
+    QFrame* m_overlayViewPopup = nullptr;
+    QLineEdit* m_overlayViewSearch = nullptr;
+    QListWidget* m_overlayViewList = nullptr;
+    QVariant m_viewA;
+    QVariant m_viewB;
+    bool m_splitSwapped = false;
+    QVector<QPair<QString, QVariant>> m_customViewEntries;
+    QString viewModeLabel(const QVariant& view) const;
+    void applyPrimaryView(const QVariant& view);
+    void applySecondaryView(const QVariant& view);
+    void swapSplitViews();
+    void syncSplitViewsToCanvas();
+    void rebuildOverlayViewList();
     QComboBox* m_overlayChannelLeft = nullptr;
     QToolButton* m_overlayMaterialMode = nullptr;
     void togglePbrLegacyMode(bool legacy);
